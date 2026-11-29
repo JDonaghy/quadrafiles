@@ -8,8 +8,8 @@ step through the places. Uses `sidebar_fm` -- a fixed "Favorites" section
 import pytest
 
 from conftest import click, find_row, let_double_click_window_pass
-from quadraui_files import FileManager
-from quadraui_files.app import DOWN_KEY, UP_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DOWN_KEY, UP_KEY, _key_event
 
 TAB_KEY = {"Named": "Tab"}
 

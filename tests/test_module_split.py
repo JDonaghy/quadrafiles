@@ -3,12 +3,12 @@ leaves split out of `app.py` -- the fs model, the search worker, the per-OS
 sidebar places, and the macOS tag reader. None of them imports `quadraui`,
 so each has to load fine even with no `quadraui` wheel installed at all.
 `app.py` still re-exports every moved name, so a plain
-`from quadraui_files.app import ...` keeps working for everything else in
+`from quadrafiles.app import ...` keeps working for everything else in
 this suite (and for `--reload`, which snapshots/restores that module's
 whole `__dict__`).
 
 Run in a subprocess, not in-process: by the time this test runs,
-`quadraui_files` (and `quadraui`) are already imported and cached in
+`quadrafiles` (and `quadraui`) are already imported and cached in
 `sys.modules` from collecting the rest of the suite, so poking
 `sys.modules["quadraui"]` here wouldn't exercise a fresh import at all."""
 
@@ -23,10 +23,10 @@ _BLOCK_QUADRAUI_AND_IMPORT = """
 import sys
 sys.path.insert(0, {src!r})
 sys.modules["quadraui"] = None
-import quadraui_files.fs
-import quadraui_files.search
-import quadraui_files.places
-import quadraui_files.tags
+import quadrafiles.fs
+import quadrafiles.search
+import quadrafiles.places
+import quadrafiles.tags
 print("ok")
 """
 
@@ -52,11 +52,11 @@ def test_fs_search_places_tags_import_with_quadraui_blocked():
 def test_app_still_reexports_the_moved_names():
     """`app.py` needs a real `quadraui`, but once that's available every
     name `fs`/`search`/`places`/`tags` define is still reachable straight
-    off `quadraui_files.app`, unchanged for every other test in this suite."""
+    off `quadrafiles.app`, unchanged for every other test in this suite."""
     script = f"""
 import sys
 sys.path.insert(0, {str(SRC)!r})
-from quadraui_files import app
+from quadrafiles import app
 for name in (
     "Node", "load_children", "ensure_loaded", "build_root", "FS_WATCH_WAKE",
     "SearchState", "SEARCH_WAKE",

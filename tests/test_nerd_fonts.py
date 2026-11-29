@@ -3,7 +3,7 @@ their plain-Unicode fallback by default and their codicon once nerd fonts
 are on, and `detect_nerd_fonts` guesses from the terminal's environment
 (Ghostty/kitty/WezTerm bundle the symbols) with an env override."""
 
-from quadraui_files.app import FileManager, Place, PlaceSection, _key_event, detect_nerd_fonts
+from quadrafiles.app import FileManager, Place, PlaceSection, _key_event, detect_nerd_fonts
 
 
 def _fm(root) -> FileManager:
@@ -39,5 +39,12 @@ def test_detect_nerd_fonts_from_the_terminal_environment():
 
 
 def test_detect_nerd_fonts_env_override_wins():
+    assert detect_nerd_fonts({"QUADRAFILES_NERD_FONTS": "1", "TERM_PROGRAM": "Apple_Terminal"})
+    assert not detect_nerd_fonts({"QUADRAFILES_NERD_FONTS": "0", "TERM_PROGRAM": "ghostty"})
+
+
+def test_detect_nerd_fonts_reads_the_pre_rename_variable_as_a_fallback():
     assert detect_nerd_fonts({"QUADRAUI_FILES_NERD_FONTS": "1", "TERM_PROGRAM": "Apple_Terminal"})
-    assert not detect_nerd_fonts({"QUADRAUI_FILES_NERD_FONTS": "0", "TERM_PROGRAM": "ghostty"})
+    assert not detect_nerd_fonts(
+        {"QUADRAFILES_NERD_FONTS": "0", "QUADRAUI_FILES_NERD_FONTS": "1", "TERM_PROGRAM": "Apple_Terminal"}
+    )

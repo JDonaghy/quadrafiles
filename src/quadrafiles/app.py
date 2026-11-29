@@ -187,7 +187,7 @@ from quadraui.app.hot_reload import (
 # `fs.py` (the lazily-scanned model + fs-watch), `search.py` (the search
 # worker), `places.py` (per-OS sidebar places), `tags.py` (macOS color
 # tags). None of those four modules imports `quadraui`; every name below is
-# imported here purely so `from quadraui_files.app import ...` and
+# imported here purely so `from quadrafiles.app import ...` and
 # `enable_hot_reload`'s module-`__dict__` snapshot keep working unchanged.
 from .fs import (
     FS_WATCH_WAKE,
@@ -394,17 +394,19 @@ def _styled_text(text: str) -> dict:
 # `$TERM`, or of tmux's `client_termname`/`client_termtype` when running
 # inside tmux (which hides the outer terminal from the environment).
 _NERD_FONT_TERMINALS = ("ghostty", "kitty", "wezterm")
-NERD_FONTS_ENV = "QUADRAUI_FILES_NERD_FONTS"
+NERD_FONTS_ENV = "QUADRAFILES_NERD_FONTS"
+# Read when NERD_FONTS_ENV is unset: the variable's name before the app was renamed.
+LEGACY_NERD_FONTS_ENV = "QUADRAUI_FILES_NERD_FONTS"
 
 
 def detect_nerd_fonts(env: dict[str, str] | None = None) -> bool:
     """Whether this terminal can paint Nerd Font glyphs. A terminal can't
-    report its font, so this is a best guess: `$QUADRAUI_FILES_NERD_FONTS`
+    report its font, so this is a best guess: `$QUADRAFILES_NERD_FONTS`
     (`1`/`0`) decides outright; otherwise yes for terminals that bundle the
     symbols (Ghostty, kitty, WezTerm) -- seen through tmux too -- and no
     otherwise, which keeps the plain-Unicode fallbacks."""
     env = dict(os.environ) if env is None else env
-    override = env.get(NERD_FONTS_ENV)
+    override = env.get(NERD_FONTS_ENV, env.get(LEGACY_NERD_FONTS_ENV))
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no", "off")
     if env.get("GHOSTTY_RESOURCES_DIR") or env.get("KITTY_WINDOW_ID") or env.get("WEZTERM_EXECUTABLE"):
@@ -745,7 +747,7 @@ def unreadable_leaf(folder: Node, widget_id: str) -> dict:
         lines += [
             "",
             "macOS is blocking access to this folder. Allow the app",
-            "running quadraui-files (your terminal, for --tui) under",
+            "running quadrafiles (your terminal, for --tui) under",
             "System Settings › Privacy & Security › Files and Folders",
             "(or Full Disk Access), then restart that app.",
         ]
@@ -1459,7 +1461,7 @@ def _tooltip_payload(widget_id: str, node: Node) -> dict:
 
 
 def _window_title(path: Path) -> str:
-    """`~/Documents — quadraui-files`-style window title for `path`: `~`
+    """`~/Documents — quadrafiles`-style window title for `path`: `~`
     relative to the user's home directory when `path` is under it (the
     bare home directory itself renders as `~`, not `~/`), the full path
     otherwise."""
@@ -1471,7 +1473,7 @@ def _window_title(path: Path) -> str:
             label = f"~/{path.relative_to(home)}"
         except ValueError:
             label = str(path)
-    return f"{label} — quadraui-files"
+    return f"{label} — quadrafiles"
 
 
 def _tray_icon_png() -> bytes:
@@ -1890,7 +1892,7 @@ class FileManager:
         when the *displayed* title would actually change (not, e.g., on
         every keystroke that leaves the cursor on the same node)."""
         search = _search_of(self.cursor)
-        title = f"Search: {search.query} — quadraui-files" if search is not None else _window_title(self.cursor.path)
+        title = f"Search: {search.query} — quadrafiles" if search is not None else _window_title(self.cursor.path)
         if title == self._title_cache:
             return
         self._title_cache = title
@@ -1925,7 +1927,7 @@ class FileManager:
         if self.native_tray:
             try:
                 self.actions.set_tray_icon({"Bytes": _tray_icon_png()})
-                self.actions.set_tray_tooltip("quadraui-files")
+                self.actions.set_tray_tooltip("quadrafiles")
                 self.actions.set_tray_menu(_tray_menu_items())
             except QuadrauiError:
                 pass
@@ -2609,7 +2611,7 @@ class FileManager:
         threading.Thread(
             target=_search_worker,
             args=(state, self.waker, spotlight),
-            name="quadraui-files-search",
+            name="quadrafiles-search",
             daemon=True,
         ).start()
 
@@ -3375,7 +3377,7 @@ class FileManager:
 
     # --- hot reload ----------------------------------------------------------
     #
-    # Off by default; `quadraui-files --reload` turns it on (see cli.py). The
+    # Off by default; `quadrafiles --reload` turns it on (see cli.py). The
     # building blocks come from `quadraui.app.hot_reload` (shipped inside the
     # `quadraui` wheel): a `ModuleWatcher` stats the watched modules' source
     # files, a daemon thread posts `HOT_RELOAD_WAKE` through the app's waker
@@ -3422,7 +3424,7 @@ class FileManager:
             thread = threading.Thread(
                 target=self._watch_loop,
                 args=(self.waker, interval, stop),
-                name="quadraui-files-hot-reload",
+                name="quadrafiles-hot-reload",
                 daemon=True,
             )
             self._hr_thread = (stop, thread)
@@ -3575,7 +3577,7 @@ class FileManager:
             thread = threading.Thread(
                 target=self._fs_watch_loop,
                 args=(self.waker, interval, stop),
-                name="quadraui-files-fs-watch",
+                name="quadrafiles-fs-watch",
                 daemon=True,
             )
             self._fw_thread = (stop, thread)

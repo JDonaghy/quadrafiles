@@ -1,8 +1,8 @@
 """Core smoke set — the critical flows guarded on every change. Feature tranches
 add their own black-box tests alongside these."""
 
-from quadraui_files import FileManager
-from quadraui_files.app import DOWN_KEY, ENTER_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DOWN_KEY, ENTER_KEY, _key_event
 
 
 def test_app_opens_and_lists_subfolders(sample_tree):

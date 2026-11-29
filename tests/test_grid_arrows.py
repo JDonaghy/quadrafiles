@@ -12,8 +12,8 @@ mirrors is covered by test_detail_click/test_keys_after_click."""
 from pathlib import Path
 
 from conftest import pointer
-from quadraui_files import FileManager
-from quadraui_files.app import DOWN_KEY, LEFT_KEY, RIGHT_KEY, UP_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DOWN_KEY, LEFT_KEY, RIGHT_KEY, UP_KEY, _key_event
 
 
 def test_arrows_move_the_grids_selection_from_the_start(sample_tree):

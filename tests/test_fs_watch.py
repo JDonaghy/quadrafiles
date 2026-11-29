@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from quadraui_files import FileManager
-from quadraui_files.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, LEFT_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, LEFT_KEY, _key_event
 
 
 def _touch(path: Path) -> None:

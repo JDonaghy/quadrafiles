@@ -49,7 +49,7 @@ fi
 pin=${requirement#quadraui==}
 
 cache_home=${XDG_CACHE_HOME:-$HOME/.cache}
-venv=${QUADRAUI_FILES_VENV:-$cache_home/quadraui-files/venv-$pin}
+venv=${QUADRAFILES_VENV:-${QUADRAUI_FILES_VENV:-$cache_home/quadrafiles/venv-$pin}}
 
 # `pyvenv.cfg` is what makes the interpreter below resolve to this prefix; a
 # `bin/python` without it would quietly install into the system environment.

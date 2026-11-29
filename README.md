@@ -1,4 +1,4 @@
-# quadraui-files
+# quadrafiles
 
 A cross-backend **file manager** built on [quadraui](https://github.com/JDonaghy/quadraui)'s
 Python bindings. One set of descriptors drives the whole UI; the **same Python code**
@@ -13,11 +13,11 @@ Seeded from quadraui-py's `examples/file_manager.py` and grown into a standalone
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"          # pulls the pinned quadraui wheel from PyPI (prebuilt, no Rust)
-quadraui-files                   # headless: Python drives the loop, prints the final screen
-quadraui-files ~/some/dir --tui  # real terminal
-quadraui-files ~/some/dir --native   # native OS window (macOS/Windows wheels; Linux is TUI-only)
-quadraui-files ~/some/dir --tui --reload  # hot-reload edits to the app's own source
-quadraui-files ~/some/dir --dump # descriptor dump
+quadrafiles                   # headless: Python drives the loop, prints the final screen
+quadrafiles ~/some/dir --tui  # real terminal
+quadrafiles ~/some/dir --native   # native OS window (macOS/Windows wheels; Linux is TUI-only)
+quadrafiles ~/some/dir --tui --reload  # hot-reload edits to the app's own source
+quadrafiles ~/some/dir --dump # descriptor dump
 ```
 
 ### As a macOS app
@@ -27,9 +27,9 @@ quadraui-files ~/some/dir --dump # descriptor dump
 yield focus (Ghostty) keeps its own menu bar in front. A real `.app` bundle fixes both:
 
 ```bash
-sh scripts/build-macos-app.sh           # dist/Quadraui Files.app (PyInstaller)
-sh scripts/build-macos-app.sh --dmg     # + dist/Quadraui-Files-<version>.dmg
-open "dist/Quadraui Files.app"          # opens on ~; or: open -a "dist/Quadraui Files.app" --args ~/src
+sh scripts/build-macos-app.sh           # dist/Quadrafiles.app (PyInstaller)
+sh scripts/build-macos-app.sh --dmg     # + dist/Quadrafiles-<version>.dmg
+open "dist/Quadrafiles.app"          # opens on ~; or: open -a "dist/Quadrafiles.app" --args ~/src
 ```
 
 The bundle has its own privacy grants, so the first look at Desktop/Documents/Downloads
@@ -151,7 +151,7 @@ on the home folder. See [`docs/VISION.md`](docs/VISION.md) for the intended UX.
 In the TUI, codicon glyphs (sidebar places, grid markers) need Nerd Font
 symbols. `--tui` turns them on automatically in terminals that bundle them (Ghostty,
 kitty, WezTerm; detected through tmux too); force it with `--nerd-fonts` /
-`--no-nerd-fonts` or `QUADRAUI_FILES_NERD_FONTS=1`/`0`. Without them, sidebar places
+`--no-nerd-fonts` or `QUADRAFILES_NERD_FONTS=1`/`0`. Without them, sidebar places
 show plain-Unicode symbols (`⌂` home, `↓` Downloads, `▤` volumes...).
 
 With a Nerd Font available, each grid row leads its name with a type-specific

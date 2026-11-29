@@ -6,8 +6,8 @@ like every other feature tranche's tests."""
 
 from pathlib import Path
 
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 
 
 def _make_tree(root: Path) -> Path:

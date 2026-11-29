@@ -7,8 +7,8 @@ coverage; this file is the "fuller context menu" VISION.md backlog item."""
 from conftest import pointer as _pointer
 from quadraui.testing import Harness
 
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, MENU_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, MENU_KEY, _key_event
 
 ESCAPE_KEY = {"Named": "Escape"}
 

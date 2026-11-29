@@ -7,8 +7,8 @@ session's pump performs per event, deferred-action drain included (see
 import pytest
 from conftest import activate_child as _activate_child
 
-from quadraui_files import FileManager
-from quadraui_files.app import (
+from quadrafiles import FileManager
+from quadrafiles.app import (
     DELETE_KEY,
     DOWN_KEY,
     ENTER_KEY,

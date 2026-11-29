@@ -1,4 +1,4 @@
-# quadraui-files
+# quadrafiles
 
 A cross-backend **file manager** built on [quadraui](https://github.com/JDonaghy/quadraui)'s
 Python bindings (`quadraui-py`). One set of descriptors drives the whole UI; the **same
@@ -12,11 +12,11 @@ get filed.
 
 ## Architecture
 
-- `src/quadraui_files/app.py` — the whole app: a `FileManager` that owns a `QuiApp`, a
+- `src/quadrafiles/app.py` — the whole app: a `FileManager` that owns a `QuiApp`, a
   lazily-scanned `Node` model, a `render()` callback that returns a **layout tree**
   descriptor, and a `_handle()` event handler. Plain Python attributes hold what changes;
   the handler mutates them; `render()` rebuilds the tree every frame.
-- `src/quadraui_files/cli.py` — the `quadraui-files` console entry (`PATH`, `--tui`,
+- `src/quadrafiles/cli.py` — the `quadrafiles` console entry (`PATH`, `--tui`,
   `--native`, `--dump`).
 
 ## Key design rules (a diff can violate these)
@@ -60,6 +60,6 @@ core smoke set (`tests/test_smoke.py`) green.
 - Quadraui engine gaps go on JDonaghy/quadraui. Substantial app-level
   follow-ups are filed as issues on this repo's own tracker and tracked
   through coord — queue the ones ready for dispatch (`coord drive-queue add
-  quadraui-files <issue>`), leave the rest filed but untracked for manual/
+  quadrafiles <issue>`), leave the rest filed but untracked for manual/
   out-of-band pickup.
 - Commit and push before your final message.

@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from quadraui.testing import Harness
 
-from quadraui_files import FileManager
-from quadraui_files.app import Place, PlaceSection
+from quadrafiles import FileManager
+from quadrafiles.app import Place, PlaceSection
 
 
 class _FakeTrash:

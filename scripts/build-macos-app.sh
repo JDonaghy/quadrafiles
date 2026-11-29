@@ -1,10 +1,10 @@
 #!/bin/sh
-# Build `dist/Quadraui Files.app` (and, with --dmg, a disk image) from the
+# Build `dist/Quadrafiles.app` (and, with --dmg, a disk image) from the
 # in-tree virtualenv with PyInstaller.
 #
 #     sh scripts/build-macos-app.sh            # .app only
-#     sh scripts/build-macos-app.sh --dmg      # .app + dist/Quadraui-Files-<ver>.dmg
-#     open "dist/Quadraui Files.app"
+#     sh scripts/build-macos-app.sh --dmg      # .app + dist/Quadrafiles-<ver>.dmg
+#     open "dist/Quadrafiles.app"
 #
 # Signing: unset CODESIGN_IDENTITY gives the ad-hoc signature PyInstaller
 # applies by default, which runs on this Mac but which Gatekeeper rejects on
@@ -35,23 +35,23 @@ if ! "$PYTHON" -c 'import PyInstaller' >/dev/null 2>&1; then
     "$PYTHON" -m pip install -q 'pyinstaller>=6'
 fi
 
-QUADRAUI_FILES_VERSION=$("$PYTHON" -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
-export QUADRAUI_FILES_VERSION
+QUADRAFILES_VERSION=$("$PYTHON" -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+export QUADRAFILES_VERSION
 
 "$PYTHON" -m PyInstaller --noconfirm --clean \
     --distpath dist --workpath build/pyinstaller \
-    packaging/macos/quadraui-files.spec
+    packaging/macos/quadrafiles.spec
 
-app="dist/Quadraui Files.app"
-echo "Built $app (version $QUADRAUI_FILES_VERSION)" >&2
+app="dist/Quadrafiles.app"
+echo "Built $app (version $QUADRAFILES_VERSION)" >&2
 
 if [ "${1:-}" = --dmg ]; then
-    dmg="dist/Quadraui-Files-$QUADRAUI_FILES_VERSION.dmg"
+    dmg="dist/Quadrafiles-$QUADRAFILES_VERSION.dmg"
     staging=build/dmg
     rm -rf "$staging" "$dmg"
     mkdir -p "$staging"
     cp -R "$app" "$staging/"
     ln -s /Applications "$staging/Applications"
-    hdiutil create -quiet -volname "Quadraui Files" -srcfolder "$staging" -ov -format UDZO "$dmg"
+    hdiutil create -quiet -volname "Quadrafiles" -srcfolder "$staging" -ov -format UDZO "$dmg"
     echo "Built $dmg" >&2
 fi

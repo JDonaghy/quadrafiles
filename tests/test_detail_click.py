@@ -12,8 +12,8 @@ distinction the installed quadraui build now reports (see `conftest.py`'s
 from conftest import click as _click
 from conftest import double_click as _double_click
 from conftest import find_row as _find_row
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 
 
 def _open_root_tab(fm: FileManager) -> None:

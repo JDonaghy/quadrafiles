@@ -4,7 +4,7 @@ enable_fs_watch` diffs against. Framework-free -- no `quadraui` import, so
 it loads (and is unit-testable) even on a host with no quadraui wheel
 installed at all.
 
-`quadraui_files.app` re-exports every public name here; tests and
+`quadrafiles.app` re-exports every public name here; tests and
 `--reload` keep importing them from there.
 """
 
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 # through the waker on a filesystem change -- the same shape `HOT_RELOAD_WAKE`
 # is for hot reload, just this app's own sentinel rather than one imported
 # from `quadraui.app.hot_reload`.
-FS_WATCH_WAKE = "quadraui_files.fs_watch"
+FS_WATCH_WAKE = "quadrafiles.fs_watch"
 
 
 @dataclass

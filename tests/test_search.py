@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from conftest import activate_child, click, find_row
 
-from quadraui_files import FileManager
-from quadraui_files.app import MENU_FILE_FIND_ID, SEARCH_WAKE, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import MENU_FILE_FIND_ID, SEARCH_WAKE, _key_event
 
 ESCAPE_KEY = {"Named": "Escape"}
 BACKSPACE_KEY = {"Named": "Backspace"}
