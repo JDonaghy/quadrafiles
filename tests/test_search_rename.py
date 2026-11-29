@@ -8,8 +8,8 @@ from conftest import activate_child as _activate_file
 from conftest import click as _click
 from conftest import find_row as _find_row
 
-from quadraui_files import FileManager
-from quadraui_files.app import DELETE_KEY, ENTER_KEY, UNDO_SUPPORTED, _key_event, ensure_loaded
+from quadrafiles import FileManager
+from quadrafiles.app import DELETE_KEY, ENTER_KEY, UNDO_SUPPORTED, _key_event, ensure_loaded
 
 ESCAPE_KEY = {"Named": "Escape"}
 BACKSPACE_KEY = {"Named": "Backspace"}

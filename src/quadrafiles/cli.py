@@ -1,4 +1,4 @@
-"""Console entry point: `quadraui-files [PATH] [--tui|--native|--dump|--reload]
+"""Console entry point: `quadrafiles [PATH] [--tui|--native|--dump|--reload]
 [--nerd-fonts|--no-nerd-fonts]`.
 
 The only platform-specific line is the `run_*` call — the same `FileManager`
@@ -22,7 +22,7 @@ def _quadraui_requirement() -> str:
     """The pinned `quadraui @ git+...` requirement this install was built
     from, so the rebuild hint names the exact commit."""
     try:
-        for req in metadata.requires("quadraui-files") or []:
+        for req in metadata.requires("quadrafiles") or []:
             if "@" in req and req.split("@", 1)[0].strip() == "quadraui":
                 return req.split(";")[0].strip()
     except metadata.PackageNotFoundError:
@@ -36,7 +36,7 @@ def _native_unavailable_message() -> str:
     passed to maturin, and pip's wheel cache will hand back the
     featureless build unless it is bypassed."""
     return (
-        "quadraui-files: --native needs quadraui built with a native backend, "
+        "quadrafiles: --native needs quadraui built with a native backend, "
         "but the installed build is terminal-only.\n"
         "Rebuild it with the native feature for this platform:\n\n"
         f'    MATURIN_PEP517_ARGS="--features {_NATIVE_FEATURE}" pip install '

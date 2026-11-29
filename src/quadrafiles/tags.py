@@ -13,7 +13,7 @@ The colored dot itself needs no quadraui descriptor seam: `details_table`'s
 Name cell is already a `StyledText` with an arbitrary per-span `fg`, so the
 dot is just one more colored glyph span ahead of the name -- `_tag_dot_span`
 below builds that span, but is otherwise framework-free, no `quadraui`
-import. `quadraui_files.app` re-exports every public name here; tests keep
+import. `quadrafiles.app` re-exports every public name here; tests keep
 importing them from there.
 """
 

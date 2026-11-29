@@ -2,7 +2,7 @@
 native backend compiled in, the CLI explains how to rebuild instead of
 crashing with an `AttributeError` on `run_native`."""
 
-from quadraui_files import cli
+from quadrafiles import cli
 
 
 class _TerminalOnlyQuiApp:

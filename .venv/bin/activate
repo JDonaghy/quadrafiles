@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# quadraui-files environment bootstrap -- a sourceable stand-in for a generated
+# quadrafiles environment bootstrap -- a sourceable stand-in for a generated
 # virtualenv, tracked in git on purpose.
 #
 # `quadraui` is a third-party install, so it only ever lives inside a
@@ -25,55 +25,58 @@
 # shell options or exit, since it runs in the caller's shell.
 
 # The repo root. Sourced as `. .venv/bin/activate` from there, so $PWD is it;
-# QUADRAUI_FILES_ROOT overrides that for anyone sourcing from elsewhere.
-if [ -n "${QUADRAUI_FILES_ROOT-}" ]; then
-    _quadraui_files_root=$QUADRAUI_FILES_ROOT
+# QUADRAFILES_ROOT overrides that for anyone sourcing from elsewhere.
+if [ -n "${QUADRAFILES_ROOT-}" ]; then
+    _quadrafiles_root=$QUADRAFILES_ROOT
+elif [ -n "${QUADRAUI_FILES_ROOT-}" ]; then
+    # The variable's name before the app was renamed.
+    _quadrafiles_root=$QUADRAUI_FILES_ROOT
 else
-    _quadraui_files_root=$PWD
+    _quadrafiles_root=$PWD
 fi
 
-if [ ! -f "$_quadraui_files_root/scripts/bootstrap-env.sh" ]; then
-    echo "activate: cannot find the quadraui-files checkout containing this" \
-         "script; source it from the repo root, or set QUADRAUI_FILES_ROOT" >&2
-    unset _quadraui_files_root
+if [ ! -f "$_quadrafiles_root/scripts/bootstrap-env.sh" ]; then
+    echo "activate: cannot find the quadrafiles checkout containing this" \
+         "script; source it from the repo root, or set QUADRAFILES_ROOT" >&2
+    unset _quadrafiles_root
     return 1 2>/dev/null || exit 1
 fi
 
-_quadraui_files_python=$(sh "$_quadraui_files_root/scripts/bootstrap-env.sh")
-if [ -z "$_quadraui_files_python" ] || [ ! -x "$_quadraui_files_python" ]; then
+_quadrafiles_python=$(sh "$_quadrafiles_root/scripts/bootstrap-env.sh")
+if [ -z "$_quadrafiles_python" ] || [ ! -x "$_quadrafiles_python" ]; then
     echo "activate: scripts/bootstrap-env.sh did not produce a usable" \
          "interpreter -- see its output above" >&2
-    unset _quadraui_files_root _quadraui_files_python
+    unset _quadrafiles_root _quadrafiles_python
     return 1 2>/dev/null || exit 1
 fi
 
-_quadraui_files_bin=$(dirname "$_quadraui_files_python")
+_quadrafiles_bin=$(dirname "$_quadrafiles_python")
 
 # Keep one saved PATH per activation so repeated sourcing stays idempotent.
-if [ -z "${_QUADRAUI_FILES_OLD_PATH-}" ]; then
-    _QUADRAUI_FILES_OLD_PATH=$PATH
-    export _QUADRAUI_FILES_OLD_PATH
+if [ -z "${_QUADRAFILES_OLD_PATH-}" ]; then
+    _QUADRAFILES_OLD_PATH=$PATH
+    export _QUADRAFILES_OLD_PATH
 fi
-PATH="$_quadraui_files_bin:$PATH"
+PATH="$_quadrafiles_bin:$PATH"
 export PATH
 
 # Only a genuine virtualenv gets announced as one; an ambient interpreter that
 # already had the dependencies (a developer's live venv, CI after `pip install
 # -e ".[dev]"`) is left to describe itself.
-if [ -f "$(dirname "$_quadraui_files_bin")/pyvenv.cfg" ]; then
-    VIRTUAL_ENV=$(dirname "$_quadraui_files_bin")
+if [ -f "$(dirname "$_quadrafiles_bin")/pyvenv.cfg" ]; then
+    VIRTUAL_ENV=$(dirname "$_quadrafiles_bin")
     export VIRTUAL_ENV
     unset PYTHONHOME
 fi
 
 deactivate() {
-    if [ -n "${_QUADRAUI_FILES_OLD_PATH-}" ]; then
-        PATH=$_QUADRAUI_FILES_OLD_PATH
+    if [ -n "${_QUADRAFILES_OLD_PATH-}" ]; then
+        PATH=$_QUADRAFILES_OLD_PATH
         export PATH
-        unset _QUADRAUI_FILES_OLD_PATH
+        unset _QUADRAFILES_OLD_PATH
     fi
     unset VIRTUAL_ENV
     unset -f deactivate 2>/dev/null || true
 }
 
-unset _quadraui_files_root _quadraui_files_python _quadraui_files_bin
+unset _quadrafiles_root _quadrafiles_python _quadrafiles_bin

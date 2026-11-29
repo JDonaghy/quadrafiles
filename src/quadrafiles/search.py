@@ -15,7 +15,7 @@ UI thread. Anything that needs the real model node -- navigating into a
 folder result, rename, trash, Get Info -- resolves it by path
 (`FileManager._resolve_result`).
 
-Framework-free -- no `quadraui` import. `quadraui_files.app` re-exports
+Framework-free -- no `quadraui` import. `quadrafiles.app` re-exports
 every public name here; tests and `--reload` keep importing them from
 there.
 """
@@ -33,7 +33,7 @@ from typing import Callable, Iterable, Iterator
 
 from .fs import Node, _is_under
 
-SEARCH_WAKE = "quadraui_files.search"
+SEARCH_WAKE = "quadrafiles.search"
 SEARCH_SCOPE_FOLDER = "folder"
 SEARCH_SCOPE_MAC = "mac"
 SEARCH_SCOPE_ACTION_PREFIX = "fm:search:scope:"

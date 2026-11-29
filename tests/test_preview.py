@@ -13,8 +13,8 @@ from pathlib import Path
 
 from conftest import activate_child as _activate_child
 
-from quadraui_files import FileManager
-from quadraui_files.app import DELETE_KEY, ENTER_KEY, PREVIEW_MAX_BYTES, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DELETE_KEY, ENTER_KEY, PREVIEW_MAX_BYTES, _key_event
 
 
 def _open_root_tab(fm: FileManager) -> None:

@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from conftest import activate_child, double_click, find_row
-from quadraui_files import FileManager
-from quadraui_files.app import DELETE_KEY, LEFT_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
 
 BACKSPACE_KEY = {"Named": "Backspace"}
 

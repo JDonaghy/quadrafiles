@@ -21,10 +21,10 @@ from quadraui import QuiApp
 
 from conftest import find_row as _find_row
 from conftest import sample_sections
-from quadraui_files import app as _app_module
-from quadraui_files import cli as _cli_module
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, _key_event
+from quadrafiles import app as _app_module
+from quadrafiles import cli as _cli_module
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 
 # Short enough that this suite stays fast, long enough to never flake against
 # a loaded CI box's wall-clock scheduling.

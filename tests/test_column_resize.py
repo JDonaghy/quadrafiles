@@ -10,8 +10,8 @@ everything else in this file."""
 
 from quadraui.testing import Harness
 
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 
 _NO_MODS = {"shift": False, "ctrl": False, "alt": False, "cmd": False}
 
@@ -97,7 +97,7 @@ def test_direct_callers_that_pass_no_overrides_get_the_plain_flex_columns(sample
     """`details_table` itself, called directly (as `--dump` does) without
     ever passing `column_overrides`, must not require it -- defaults to
     "no overrides", not a crash."""
-    from quadraui_files.app import details_table
+    from quadrafiles.app import details_table
 
     fm = FileManager(sample_tree)
     descriptor = details_table(fm.cursor, 0)

@@ -1,9 +1,9 @@
-# PyInstaller spec for `Quadraui Files.app`. Build it with
+# PyInstaller spec for `Quadrafiles.app`. Build it with
 # `scripts/build-macos-app.sh`, not by calling pyinstaller directly: that
 # script sets the version and checks that quadraui was built with the macOS
 # backend.
 #
-# Why a bundle at all: an unbundled `python -m quadraui_files --native` gets
+# Why a bundle at all: an unbundled `python -m quadrafiles --native` gets
 # its name from Homebrew's `Python.app` (so the app menu says "Python"), and
 # since macOS 14 it can't take focus from a terminal that won't hand it over
 # (Ghostty). Inside a real bundle with its own executable in
@@ -16,9 +16,9 @@ from PyInstaller.utils.hooks import collect_data_files
 
 repo_root = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 
-APP_NAME = "Quadraui Files"
-BUNDLE_ID = "io.github.jdonaghy.quadraui-files"
-VERSION = os.environ.get("QUADRAUI_FILES_VERSION", "0.0.0")
+APP_NAME = "Quadrafiles"
+BUNDLE_ID = "io.github.jdonaghy.quadrafiles"
+VERSION = os.environ.get("QUADRAFILES_VERSION", "0.0.0")
 
 a = Analysis(
     [os.path.join(SPECPATH, "launcher.py")],
@@ -38,14 +38,14 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="quadraui-files",
+    name="quadrafiles",
     console=False,
     argv_emulation=False,
     target_arch=None,  # the quadraui wheel is arm64-only today
     codesign_identity=os.environ.get("CODESIGN_IDENTITY") or None,
     entitlements_file=None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="quadraui-files")
+coll = COLLECT(exe, a.binaries, a.datas, name="quadrafiles")
 
 app = BUNDLE(
     coll,
@@ -66,10 +66,10 @@ app = BUNDLE(
         # inheriting the terminal's, so the first listing of ~/Desktop,
         # ~/Documents, etc. blocks on a consent prompt. These strings are
         # the reason that prompt shows.
-        "NSDesktopFolderUsageDescription": "Quadraui Files shows the contents of your Desktop folder.",
-        "NSDocumentsFolderUsageDescription": "Quadraui Files shows the contents of your Documents folder.",
-        "NSDownloadsFolderUsageDescription": "Quadraui Files shows the contents of your Downloads folder.",
-        "NSRemovableVolumesUsageDescription": "Quadraui Files shows the contents of removable drives.",
-        "NSNetworkVolumesUsageDescription": "Quadraui Files shows the contents of network volumes.",
+        "NSDesktopFolderUsageDescription": "Quadrafiles shows the contents of your Desktop folder.",
+        "NSDocumentsFolderUsageDescription": "Quadrafiles shows the contents of your Documents folder.",
+        "NSDownloadsFolderUsageDescription": "Quadrafiles shows the contents of your Downloads folder.",
+        "NSRemovableVolumesUsageDescription": "Quadrafiles shows the contents of removable drives.",
+        "NSNetworkVolumesUsageDescription": "Quadrafiles shows the contents of network volumes.",
     },
 )

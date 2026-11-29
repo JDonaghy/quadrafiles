@@ -13,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
-import quadraui_files.app as app
-import quadraui_files.tags as tags
+import quadrafiles.app as app
+import quadrafiles.tags as tags
 from conftest import click as _click
 from conftest import find_row as _find_row
 
-from quadraui_files import FileManager
-from quadraui_files.app import (
+from quadrafiles import FileManager
+from quadrafiles.app import (
     DOWN_KEY,
     ENTER_KEY,
     MENU_KEY,

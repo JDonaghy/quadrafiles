@@ -86,7 +86,7 @@ def test_sourcing_activate_outside_the_checkout_fails_loudly(tmp_path):
     done = _sh(f". {ACTIVATE} && echo should-not-get-here", cwd=tmp_path)
     assert done.returncode != 0
     assert "should-not-get-here" not in done.stdout
-    assert "QUADRAUI_FILES_ROOT" in done.stderr
+    assert "QUADRAFILES_ROOT" in done.stderr
 
 
 def test_bootstrap_env_prints_a_usable_interpreter():

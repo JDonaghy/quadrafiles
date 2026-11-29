@@ -25,8 +25,8 @@ from pathlib import Path
 
 import pytest
 
-from quadraui_files import FileManager
-from quadraui_files.app import TRAY_MENU_OPEN_HOME_ID, TRAY_MENU_QUIT_ID, _key_event, _window_title
+from quadrafiles import FileManager
+from quadrafiles.app import TRAY_MENU_OPEN_HOME_ID, TRAY_MENU_QUIT_ID, _key_event, _window_title
 
 F2_KEY = {"Named": {"F": 2}}
 ESCAPE_KEY = {"Named": "Escape"}
@@ -97,7 +97,7 @@ def test_window_title_tracks_the_root_folder_at_construction(sample_tree):
     fm = FileManager(sample_tree, width=60, height=20)
     assert fm.window_title == _window_title(sample_tree)
     assert sample_tree.name in fm.window_title
-    assert fm.window_title.endswith("quadraui-files")
+    assert fm.window_title.endswith("quadrafiles")
 
 
 def test_window_title_tracks_navigation_into_a_folder(sample_tree):

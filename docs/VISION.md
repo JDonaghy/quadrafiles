@@ -1,6 +1,6 @@
-# What quadraui-files is (read this first)
+# What quadrafiles is (read this first)
 
-**quadraui-files is a test app for [quadraui](https://github.com/JDonaghy/quadraui).**
+**quadrafiles is a test app for [quadraui](https://github.com/JDonaghy/quadraui).**
 It's a real, usable file manager, but its job is to exercise quadraui's Python
 bindings (`quadraui` on PyPI). Use it to find what's missing or awkward, and
 to show the pitch: **write one set of Python descriptors and run it as a
@@ -88,8 +88,8 @@ slightly off.
 
 ## How to work on it
 
-- Everything is in `src/quadraui_files/app.py` (see `CLAUDE.md` for the
-  architecture rules). Run `.venv/bin/quadraui-files [PATH] --tui --reload`
+- Everything is in `src/quadrafiles/app.py` (see `CLAUDE.md` for the
+  architecture rules). Run `.venv/bin/quadrafiles [PATH] --tui --reload`
   and edit while it runs. `__init__` and `cli.py` changes need a restart.
 - **If quadraui can't do something cleanly, file an issue on
   JDonaghy/quadraui** with a minimal Python repro. Then work around it in the

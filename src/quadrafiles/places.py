@@ -4,7 +4,7 @@ The sidebar is navigation only, like Finder's: `default_sections` picks
 Finder's own default sidebar on macOS, Explorer's on Windows, Nautilus's
 elsewhere -- decided by the host OS, not the backend, so the TUI on a Mac
 shows Finder's places too. Framework-free -- no `quadraui` import.
-`quadraui_files.app` re-exports every public name here; tests keep
+`quadrafiles.app` re-exports every public name here; tests keep
 importing them from there.
 """
 

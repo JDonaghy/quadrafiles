@@ -8,8 +8,8 @@ from conftest import activate_child as _activate_child
 
 from quadraui import InvalidDescriptorError
 
-from quadraui_files import FileManager
-from quadraui_files.app import DELETE_KEY, DOWN_KEY, ENTER_KEY, QuiApp, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import DELETE_KEY, DOWN_KEY, ENTER_KEY, QuiApp, _key_event
 
 F2_KEY = {"Named": {"F": 2}}
 CTRL_F_EVENT = {

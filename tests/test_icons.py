@@ -5,8 +5,8 @@ other suite in this repo exercises the ASCII-fallback half of these markers
 (`"/"` for a folder, `" "` for a file) without ever turning a Nerd Font on.
 This file is the one place that flips it, to cover the glyph half too."""
 
-from quadraui_files import FileManager
-from quadraui_files.app import (
+from quadrafiles import FileManager
+from quadrafiles.app import (
     _CODICON_CODE_GLYPH,
     _CODICON_FILE_GLYPH,
     _CODICON_FOLDER_GLYPH,

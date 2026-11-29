@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "quadraui-files"
+name = "quadrafiles"
 version = "0.1.0"
 description = "A cross-backend file manager built on quadraui's Python bindings — the same code runs in the terminal (TUI) and as a native desktop window."
 readme = "README.md"
@@ -24,14 +24,16 @@ dependencies = [
 dev = ["pytest>=8"]
 
 [project.scripts]
-quadraui-files = "quadraui_files.cli:main"
+quadrafiles = "quadrafiles.cli:main"
+# Pre-rename command name, kept as an alias.
+quadraui-files = "quadrafiles.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/JDonaghy/quadraui-files"
+Homepage = "https://github.com/JDonaghy/quadrafiles"
 quadraui = "https://github.com/JDonaghy/quadraui"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/quadraui_files"]
+packages = ["src/quadrafiles"]
 
 [tool.pytest.ini_options]
 # `pythonpath` keeps a bare `pytest -q` from the repo root working off the

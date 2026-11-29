@@ -7,8 +7,8 @@ same mouse events a terminal click produces."""
 import pytest
 
 from conftest import click as _click
-from quadraui_files import FileManager
-from quadraui_files.app import _Quit, _wrap_quit
+from quadrafiles import FileManager
+from quadrafiles.app import _Quit, _wrap_quit
 
 NO_MODS = {"shift": False, "ctrl": False, "alt": False, "cmd": False}
 

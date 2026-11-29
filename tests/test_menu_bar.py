@@ -13,8 +13,8 @@ from pathlib import Path
 from conftest import click as _click
 from conftest import find_row as _find_row
 
-from quadraui_files import FileManager
-from quadraui_files.app import (
+from quadrafiles import FileManager
+from quadrafiles.app import (
     ENTER_KEY,
     MENU_EDIT_COPY_ID,
     MENU_EDIT_PASTE_ID,

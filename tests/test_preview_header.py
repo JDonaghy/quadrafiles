@@ -4,8 +4,8 @@ whole pane, giving its width back to the details table."""
 
 from conftest import activate_child as _activate_child
 
-from quadraui_files import FileManager
-from quadraui_files.app import ENTER_KEY, _key_event
+from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 
 
 def _open_root_tab(fm: FileManager) -> None:
