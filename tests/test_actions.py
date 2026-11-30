@@ -73,17 +73,18 @@ def test_delete_dialog_button_spec_carries_a_danger_variant_matching_its_own_lab
     _activate_child(fm, "readme.txt")
 
     calls = []
-    real_show_message_dialog = fm.actions.show_message_dialog
+    real_show_overlay = fm.actions.show_overlay
 
-    def recording(**kwargs):
-        calls.append(kwargs)
-        return real_show_message_dialog(**kwargs)
+    def recording(kind, descriptor, anchor=None):
+        if kind == "message_dialog":
+            calls.append(descriptor)
+        return real_show_overlay(kind, descriptor, anchor)
 
-    fm.actions.show_message_dialog = recording
+    fm.actions.show_overlay = recording
 
     fm.step(_key_event(DELETE_KEY))
 
-    assert calls, "show_message_dialog was never called"
+    assert calls, "show_overlay(\"message_dialog\", ...) was never called"
     delete_button = next(b for b in calls[0]["buttons"] if b["id"] == "delete")
     assert delete_button["spec"]["label"] == delete_button["label"]
     assert delete_button["spec"]["variant"] == "Danger"

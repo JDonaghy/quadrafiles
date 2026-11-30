@@ -58,7 +58,13 @@ def test_clicking_a_section_header_collapses_and_expands_it(sidebar_fm):
 
 
 def test_tab_moves_key_focus_to_the_sidebar(sidebar_fm):
+    """Two Tabs, not one: the installed quadraui build's own `MenuBar` is a
+    tab stop itself now (its own widget-contract `Interactive` impl), ahead
+    of the sidebar tree in the natural cycle -- the first `Tab` from a
+    fresh session lands there (`fm:menubar`), which this app has no
+    `table_focus`-equivalent state for; the second reaches `fm:tree`."""
     fm = sidebar_fm
+    fm.step(_key_event(TAB_KEY))
     fm.step(_key_event(TAB_KEY))
     assert fm.table_focus is False
 

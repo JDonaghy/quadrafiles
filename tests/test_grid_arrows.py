@@ -7,7 +7,11 @@ filesystem root, hands key focus to the sidebar.
 The engine only rewrites Up/Down into `RowSelected` (and Enter into
 `RowActivated`) once a real mouse `MouseDown` focused the table, so the
 keyboard path is app-side (`_on_grid_arrow`); the clicked-focus path it
-mirrors is covered by test_detail_click/test_keys_after_click."""
+mirrors is covered by test_detail_click/test_keys_after_click. Once a real
+click *has* given the table engine focus, the installed quadraui build's
+own `DataTable` claims Left/Right itself first, for its own column cursor
+(`DataTableEvent::ColumnFocused`) -- `test_left_after_a_row_click_still_goes_up`
+covers that case."""
 
 from pathlib import Path
 
@@ -73,9 +77,15 @@ def test_right_on_a_file_row_only_hints_at_enter(sample_tree):
     assert "press Enter" in fm.message
 
 
-def test_left_after_a_row_click_still_goes_up(sample_tree, h):
-    """Left/Right are the two arrows the engine never rewrites, so they reach
-    the app even with the table focused by a real click."""
+def test_left_after_a_row_click_stays_put_for_the_tables_own_column_cursor(sample_tree, h):
+    """Once a real click gives the `DataTable` widget engine focus, the
+    installed quadraui build's own column cursor
+    (`DataTableEvent::ColumnFocused`) claims Left/Right first, the same way
+    its type-to-jump claims a bare `o`
+    (`test_detail_click.py`'s own module doc) -- neither reaches `_on_key`,
+    so neither "go up"/"drill in" nor anything else here moves the
+    browsed folder. The keyboard-only path (no real click) still does,
+    covered above by `test_right_opens_the_selected_folder_in_place_and_left_goes_back_up`."""
     fm = FileManager(sample_tree, width=120, height=30)
     ui = h(fm)
     fm.step(_key_event(DOWN_KEY))
@@ -83,5 +93,6 @@ def test_left_after_a_row_click_still_goes_up(sample_tree, h):
 
     pointer(ui, "notes.txt")  # a real MouseDown/MouseUp, focuses alpha's table
     fm.step(_key_event(LEFT_KEY))
+    fm.step(_key_event(RIGHT_KEY))
 
-    assert fm.cursor.path == sample_tree, "Left did not go up"
+    assert fm.cursor.name == "alpha", "neither arrow should have moved the browsed folder"
