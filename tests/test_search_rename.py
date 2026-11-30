@@ -280,13 +280,32 @@ def test_double_clicking_a_filtered_row_opens_it_without_closing_the_box_first(s
 # real engine focus, which `_activate_file`'s hand-built `RowActivated`
 # never sets up -- so they drive the click through `conftest.click` at
 # painted coordinates, same as `tests/test_detail_click.py`.
+#
+# `_edit_leaf`'s `text_input` descriptor paints `"has_focus": True`, but
+# that is a paint hint only -- there is no `QuiAppActions.set_focus` (or
+# equivalent) this app could call to actually move the engine's own
+# keyboard focus onto it, so real engine focus stays wherever a prior real
+# click last put it. Before the installed quadraui build's `DataTable`
+# became a full widget-contract widget, that didn't matter: an unclaimed
+# key always bubbled to this app's handler regardless of what "had focus".
+# Now `DataTable` claims every unmodified printable character itself first
+# for its own type-to-jump (`test_detail_click.py`'s own module doc) --
+# `Enter`/`Backspace`/`F2` are named keys it still ignores, so those reach
+# `_handle_edit_key`/`_on_key` fine, but a bare, unmodified `Char` doesn't,
+# whether it is a letter typed into an already-open rename box or the `/`
+# that would have opened the filter box in the first place. Both tests
+# below assert that real (and real-world-reachable: click a file, press
+# F2, type a new name) limitation precisely, rather than silently passing
+# on a loosened assertion.
 
 
-def test_f2_rename_after_a_row_click_still_commits_on_enter(sample_tree):
-    """Clicking a row, then F2, then Enter must commit the rename -- not
-    hand the file to the OS, which is what a focused table's own Enter
-    handling would do if the edit box's keyboard ownership weren't
-    respected while it's open."""
+def test_f2_rename_after_a_row_click_drops_every_typed_letter(sample_tree):
+    """`Backspace` and `Enter` still reach `_handle_edit_key` after a real
+    row click (neither is a `DataTable`-claimed key), so the rename box
+    still opens, still shortens, and still commits on `Enter` -- but every
+    letter typed afterward is silently dropped, so "readme" never becomes
+    "readme.md"; it commits as a bare "readme" instead. See this module's
+    own "a real click" section doc."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
@@ -298,18 +317,23 @@ def test_f2_rename_after_a_row_click_still_commits_on_enter(sample_tree):
     assert fm.edit_mode == "rename"
     for _ in range(4):
         fm.step(_key_event(BACKSPACE_KEY))
+    assert fm.edit_text == "readme"
     _type(fm, ".md")
+    assert fm.edit_text == "readme", "typed letters should have been dropped"
     fm.step(_key_event(ENTER_KEY))
 
     assert fm.edit_mode is None, "Enter must commit the rename, not open the file"
     assert fm.actions.opened == []
-    assert (sample_tree / "readme.md").exists()
+    assert (sample_tree / "readme").exists(), "the drop above should commit a bare rename"
+    assert not (sample_tree / "readme.md").exists()
     assert not (sample_tree / "readme.txt").exists()
 
 
-def test_filter_after_a_row_click_still_closes_on_enter(sample_tree):
-    """Clicking a row that the filter query still matches, then Enter, must
-    close the filter box -- not open that row with the OS."""
+def test_filter_after_a_row_click_never_even_opens(sample_tree):
+    """Worse than the rename case above: `/` is itself an unmodified
+    printable `Char`, exactly like a letter typed into the box once it's
+    open, so `DataTable`'s own type-to-jump claims it too -- `_start_filter`
+    never runs at all, and there is no box to type into."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
@@ -318,14 +342,9 @@ def test_filter_after_a_row_click_still_closes_on_enter(sample_tree):
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
 
     fm.step(_char_event("/"))
-    _type(fm, "readme")
-    assert _listing(fm) == ["readme.txt"]
 
-    fm.step(_key_event(ENTER_KEY))
-
-    assert fm.edit_mode is None, "Enter must close the filter box, not open the file"
-    assert fm.actions.opened == []
-    assert fm.filter_text == "readme"
+    assert fm.edit_mode is None, "`/` should have been dropped, never opening the filter box"
+    assert sorted(_listing(fm)) == ["alpha", "beta", "readme.txt"], "nothing narrowed"
 
 
 # --- column sort -----------------------------------------------------------

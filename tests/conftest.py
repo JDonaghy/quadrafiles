@@ -142,7 +142,9 @@ def double_click(fm: FileManager, x: float, y: float) -> None:
     `MouseDown`/`MouseUp` pair that precedes one on a real backend), and this
     form can't flake against a loaded CI box's wall-clock timing the way two
     back-to-back `click()`s racing the double-click detection window could."""
-    fm.app.push_event({"DoubleClick": {"widget": None, "position": {"x": x, "y": y}}})
+    fm.app.push_event(
+        {"DoubleClick": {"widget": None, "position": {"x": x, "y": y}, "button": "Left"}}
+    )
     fm.app.step()
 
 

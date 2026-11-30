@@ -36,9 +36,10 @@ def _accel(accel_id: str) -> dict:
 def _right_click(ui: Harness, text: str) -> None:
     """A real synthesized right-button `MouseDown`/`MouseUp` pair on
     wherever `text` painted -- unlike `conftest.click`, which always sends
-    `"Left"`. Only meaningful off a row (`_dispatch`'s own `"MouseUp"`
-    branch): a right-click *on* a row still can't be told apart from a left
-    one (JDonaghy/quadraui#2555)."""
+    `"Left"`. On a row, this resolves into the engine's own `DataTable/
+    ContextMenuRequested` (`_on_row_context_menu_requested`'s own doc);
+    `_right_click_empty_grid_space` is the off-row case, a bare `MouseUp`
+    `_dispatch`'s own `"MouseUp"` branch handles directly."""
     _pointer(ui, text, button="Right")
 
 
@@ -284,14 +285,14 @@ def test_context_menu_rename_item_opens_the_rename_box(sample_tree, h):
     assert fm.rename_target is not None and fm.rename_target.name == "readme.txt"
 
 
-# --- a real right-click, where it's actually possible today ----------------
+# --- a real right-click ------------------------------------------------
 
 
 def test_right_click_on_empty_grid_space_opens_the_context_menu(sample_tree, h):
     """A right-click that lands on the grid's own empty space (below/
-    between rows) still carries its real `button` all the way through --
-    unlike one that lands on a row, which can't be told apart from a left
-    click yet (JDonaghy/quadraui#2555). Acts like nothing's selected
+    between rows) carries its real `button` all the way through as a bare
+    `MouseUp` (hit kind `widget_body` on the grid's own widget id --
+    `_dispatch`'s own `"MouseUp"` branch doc). Acts like nothing's selected
     (`_request_context_menu(None)`), the same menu Menu/Shift+F10 show
     with nothing selected -- not whatever row happens to be selected
     elsewhere in the tab."""
@@ -307,11 +308,13 @@ def test_right_click_on_empty_grid_space_opens_the_context_menu(sample_tree, h):
     assert "New Folder" in fm.app.screen()
 
 
-def test_right_click_on_a_row_still_cannot_open_the_context_menu(sample_tree, h):
-    """The still-blocked case: right-clicking an actual row resolves
-    identically to a left click (`RowSelected`, no button carried), so no
-    menu opens -- documents today's real limit rather than silently
-    passing because the assertion is too loose."""
+def test_right_click_on_a_row_selects_it_and_opens_its_context_menu(sample_tree, h):
+    """A right-click directly on a row resolves into the installed
+    quadraui build's own `DataTable/ContextMenuRequested`
+    (`_on_row_context_menu_requested`'s own doc), Finder-parity for a
+    right-click that lands on an item rather than empty space: it selects
+    that row and opens its own context menu, not the "nothing selected"
+    one `_right_click_empty_grid_space` exercises."""
     (sample_tree / "readme.txt").write_text("hello")
     fm = FileManager(sample_tree)
     ui = h(fm)
@@ -319,8 +322,9 @@ def test_right_click_on_a_row_still_cannot_open_the_context_menu(sample_tree, h)
 
     _right_click(ui, "readme.txt")
 
-    assert fm._menu_target is None
+    assert fm._menu_target is not None and fm._menu_target.name == "readme.txt"
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
+    assert "Move to Trash" in fm.app.screen()
 
 
 def test_right_click_on_empty_grid_space_is_suppressed_while_editing(sample_tree, h):

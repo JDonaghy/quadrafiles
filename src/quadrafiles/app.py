@@ -112,9 +112,10 @@ key focus -- the file list (the default), or the sidebar:
   click a tab / its ×      switch to / close that tab
   click the preview header's × close the preview pane (same as pressing `p`
                             while it's shown)
+  right-click a details    select it and open its own context menu
+    row
   right-click empty grid   open the context menu for the browsed folder --
-    space                   see the right-click paragraph below for why
-                            this works but right-clicking a row doesn't, yet
+    space                   nothing selected, same menu Menu/Shift+F10 show
   Alt+F/E/V/W  open the menu bar's File/Edit/View/Window menu (click
                works too); arrows move within it, Enter activates, Esc
                closes -- every item reuses an existing action (File:
@@ -122,13 +123,17 @@ key focus -- the file list (the default), or the sidebar:
                Sidebar/Preview; Window: Close Tab), nothing new
   q / Escape   quit the real run loops
 
-A right-click on a row would be the natural way to open the context menu,
-but the installed quadraui's `Tree`/`DataTable` row-click events don't
-report which mouse button triggered them, so one can't be told apart from
-a left click there (JDonaghy/quadraui#2555) -- `Menu`/`Shift+F10` are the
-keyboard stand-ins for that case. A right-click that lands on the grid's
-own empty space (below/between rows) is unaffected by that gap and does
-work, opening the same menu Menu/Shift+F10 show with nothing selected.
+A right-click on a details row resolves into the installed quadraui
+build's own `DataTable/ContextMenuRequested`
+(`_on_row_context_menu_requested`'s own doc): it selects that row and
+opens its context menu, Finder-parity for right-clicking an item. A
+right-click that lands on the grid's own empty space (below/between rows)
+instead reaches `_dispatch` as a bare `MouseUp` (no row to resolve, so no
+`ContextMenuRequested`) and opens the same "nothing selected" menu
+`Menu`/`Shift+F10` do. This app has no equivalent for the sidebar tree yet
+-- `_dispatch`'s own `"Tree"` branch only reads `RowClicked`/
+`RowToggleExpand`, not the matching `TreeEvent::ContextMenuRequested` the
+installed quadraui build also reports now; see VISION.md's backlog.
 
 Hot reload: run with `--reload` and the app re-imports its own module whenever
 the source file changes, keeping the running session's state (open tabs,
@@ -136,8 +141,8 @@ cursor, filters, dragged split ratios) and surviving a broken edit with the
 last good code. The wiring -- and exactly what does and doesn't survive -- is
 documented on `FileManager.enable_hot_reload`.
 
-The overlay surfaces (`show_message_dialog` / `show_context_menu` /
-`show_toast` / `show_tooltip`), the platform service `send_notification`, the
+The overlay surfaces (`show_overlay`'s `"message_dialog"` / `"context_menu"` /
+`"toast"` / `"tooltip"` kinds), the platform service `send_notification`, the
 OS actions (`open_path` / `reveal_in_file_manager` / `move_to_trash` /
 `restore_from_trash`), and the native-chrome calls (`set_title` /
 `set_document_edited` / `set_represented_filename` / `set_cursor` -- C13, see
@@ -1032,12 +1037,18 @@ def _quantise_rows(px: float, line_height: float) -> float:
 # Finder has a real menu bar; this app's own `menu_bar` leaf is quadraui's
 # equivalent. On macOS, `Backend::install_menu_bar` is *supposed* to hoist
 # it into the real `NSApp.mainMenu` for free -- "every generic caller ...
-# gets this with no macOS-specific call site required" -- but as actually
-# tested through `run_native()`, a `menu_bar` leaf nested inside a `split`
-# (this app's own shape, to pin it to one row) never installs: the system
-# menu bar shows only AppKit's unbundled-script boilerplate, not this
-# app's own items (JDonaghy/quadraui#2560). A real, interactive menu bar
-# in every other sense on the TUI: open/close, hover-to-switch
+# gets this with no macOS-specific call site required". At the previously
+# pinned quadraui 0.11.0, a `menu_bar` leaf nested inside a `split` (this
+# app's own shape, to pin it to one row) never installed there: the
+# system menu bar showed only AppKit's unbundled-script boilerplate, not
+# this app's own items (JDonaghy/quadraui#2560). `compose::MenuSystem::
+# render`'s own fix for that landed in quadraui 0.12.0 (the per-frame
+# repaint pass that followed the initial paint was overwriting
+# `Backend::install_menu_bar`'s correctly-populated `NSMenu` with an
+# empty one) -- not independently re-verified here against a real macOS
+# window (native behavior is manual-verification-only, see the repo's own
+# testing doc), but the exact symptom this paragraph used to describe. A
+# real, interactive menu bar in every other sense on the TUI: open/close, hover-to-switch
 # between top-level menus, Alt+<mnemonic-letter> activation (an item's
 # `&` prefix marks which letter -- `&View` underlines "V"), arrow-key
 # navigation within an open dropdown, and Escape-to-close are all handled
@@ -1045,12 +1056,24 @@ def _quantise_rows(px: float, line_height: float) -> float:
 # row selection is once it has focus -- this app never tracks `open_item`/
 # `focused_item` itself (always `None`) and never sees an "opened"/"closed"
 # event for a dropdown, only `MenuActivated` once an actual item (not a
-# parent with its own submenu) is chosen. Confirmed by direct testing
-# against quadraui 0.11.0: a click or Alt+<letter> on a top-level item
-# opens/closes/switches dropdowns with no app involvement at all; clicking
-# or Enter-ing a leaf item fires `{"MenuActivated": "<that item's id>"}`
-# and closes the dropdown, both without any other event this app has to
-# filter out first.
+# parent with its own submenu) is chosen. A click on a top-level item opens/
+# closes/switches dropdowns with no app involvement at all regardless of
+# what currently has focus; clicking or Enter-ing a leaf item fires
+# `{"MenuActivated": "<that item's id>"}` and closes the dropdown, both
+# without any other event this app has to filter out first. Alt+<letter>
+# does the same, but only once the strip itself already has real engine
+# focus (`Tab`, the same way a sidebar click or `Tab` gives the sidebar
+# tree real focus) -- `MenuBar::handle_key`'s own Alt-mnemonic branch is
+# reached only through normal focused-widget routing, so a fresh session's
+# first Alt+<letter> does nothing (see `tests/test_menu_bar.py`'s own
+# `_focus_menu_bar`). The installed quadraui build's own
+# `MenuBar` is also a widget-contract `Interactive` widget in its own
+# right, so it is a real `Tab` stop -- the first `Tab` press of a fresh
+# session lands focus there (`{"FocusChanged": "fm:menubar"}`), ahead of
+# the sidebar tree/details table this app does track (`table_focus`); this
+# app has no equivalent state for menu-bar focus itself, since every other
+# effect of having it (opening a dropdown, picking an item) still only
+# ever reaches Python as `MenuActivated`.
 #
 # Pinned to its own 1-line `first_min` the same way the now-removed
 # toolbar was -- see `_render`'s own doc -- above everything else in the
@@ -1299,8 +1322,10 @@ ACCELERATORS = [
     # The standard "no right-click" context-menu chord (Windows/terminal
     # convention) -- a second keyboard stand-in alongside the dedicated
     # `Menu` key, which most laptop keyboards (Mac ones included) don't
-    # have at all. See the module doc's own note on why a real right-click
-    # can't do this yet (JDonaghy/quadraui#2555).
+    # have at all. A real right-click opens the context menu too (the
+    # module doc's own note on the details grid and empty space), but
+    # these stay the only way in for a keyboard-only session, and for the
+    # sidebar tree, which this app has no right-click wiring for yet.
     {"id": "fm:accel:menu", "binding": {"Literal": "shift+F10"}, "scope": "Global", "label": "Menu"},
 ]
 
@@ -1312,20 +1337,33 @@ ACCELERATORS = [
 # after it has sat idle a while -- VS Code's own hover card contract.
 # `InteractionEngine::handle` hit-tests every `MouseMoved` against the
 # painted layout and synthesizes a `MouseEntered`/`MouseLeft` pair around a
-# change, each carrying the hit widget's own id and a `"hit"` detail
-# (`TreeRow{row}`, `DataTableRow{row}`); see
+# change, each carrying the hit widget's own id and a `"hit"` detail; see
 # `quadraui-binding-core/src/engine.rs`'s own doc on that synthesis.
+#
+# Dead code against the installed quadraui build, currently: `Tree` and
+# `DataTable` becoming widget-contract (`Primitive` + `Interactive`)
+# widgets moved their own sub-region hit-testing inside each widget's own
+# `handle()` (`HitDetail::WidgetBody`'s own doc -- "the widget resolves its
+# own sub-regions ... which `InteractionEngine::handle` routes the event
+# to"), so this binding's `"hit"` detail for either one now always reports
+# the generic `"widget_body"`, never the row-carrying `"tree_row"`/
+# `"data_table_row"` `_hover_target_for` needs. There is no event or query
+# this binding exposes that would recover which row the pointer is over
+# instead, so `_hover_target_for` never resolves a target against either
+# widget and no row/place tooltip ever shows; see
+# `tests/test_tooltips.py`'s own module doc.
 #
 # Neither `Action.tooltip`/`spec.tooltip` nor the host's own
 # `BindingHost::drive_hover_tooltip` cover any of that: the host only ever
 # resolves hover text off a single static `button` slot or a `Button` leaf
 # (quadraui#2217), and this app has neither -- so the app drives its own
-# tooltip, the same `self.actions.show_tooltip`/`hide_tooltip` contract
+# tooltip, the same `self.actions.show_overlay("tooltip", ...)`/
+# `dismiss_overlay("tooltip")` contract
 # `quadraui-py/tests/test_tooltips.py`'s
 # `test_handler_shows_and_hides_its_own_tooltip_via_actions` exercises for a
-# bare `Button` with no `tooltip` of its own. Not `QuiApp.show_tooltip`/
-# `hide_tooltip` directly -- either raises "already borrowed" called from
-# inside a handler, see the module doc -- and not a deferred `hide_tooltip`
+# bare `Button` with no `tooltip` of its own. Not `QuiApp.show_overlay`/
+# `dismiss_overlay` directly -- either raises "already borrowed" called from
+# inside a handler, see the module doc -- and not a deferred `dismiss_overlay`
 # queued eagerly either: the delay before showing, and the window before
 # auto-dismissing, both need to survive past the one dispatch that queues
 # them, which only `QuiAppWaker.post_after` (obtained once, up front, as
@@ -1338,24 +1376,25 @@ ACCELERATORS = [
 #     (`_hover_gen`) -- `tooltip_delay_ms` off `QuiApp.style()`, VS Code's
 #     own 500ms if that key is ever absent.
 #   * `_on_hover_left`, or a later `_on_hover_entered` for a different
-#     target, bumps `_hover_gen` and calls `self.actions.hide_tooltip()`
-#     right away -- bumping the token is what stops a stale timer, already
-#     in flight for whatever was hovered before, from showing a tooltip for
-#     a target the pointer has since left.
+#     target, bumps `_hover_gen` and calls
+#     `self.actions.dismiss_overlay("tooltip")` right away -- bumping the
+#     token is what stops a stale timer, already in flight for whatever was
+#     hovered before, from showing a tooltip for a target the pointer has
+#     since left.
 #   * When a timer fires, it arrives back on `_handle` as a `{"User":
 #     {"fm_tooltip": ..., "gen": ...}}` event (`QuiAppWaker.post_after`'s
 #     own delivery contract) -- `_on_hover_timer` only acts if `gen` still
 #     matches `_hover_gen`, i.e. nothing has re-armed or cancelled it
-#     since. A matching "show" calls `self.actions.show_tooltip` from
-#     `_hover_anchor_and_payload`, sets `_tooltip_visible`, and arms a
-#     second `post_after` for the auto-dismiss window
+#     since. A matching "show" calls `self.actions.show_overlay("tooltip",
+#     ...)` from `_hover_anchor_and_payload`, sets `_tooltip_visible`, and
+#     arms a second `post_after` for the auto-dismiss window
 #     (`_TOOLTIP_AUTO_DISMISS_MS`, VS Code-like -- about 5s of no
 #     movement); `_on_hover_moved` re-arms that same window (bumping
 #     `_hover_gen` again so the stale one is a no-op) each time the pointer
 #     moves while `_tooltip_visible`, so holding the pointer inside the same
 #     row and wiggling it does not dismiss on the original schedule. A
 #     matching "hide" is that window elapsing with nothing having re-armed
-#     it, and just calls `self.actions.hide_tooltip()`.
+#     it, and just calls `self.actions.dismiss_overlay("tooltip")`.
 #
 # The keyboard cursor (`_move`) and a details-table row click/activation no
 # longer show a tooltip at all -- only a real pointer hover does, so the
@@ -1982,7 +2021,17 @@ class FileManager:
         """Sidebar Up/Down: step to the previous/next *place* (section rows
         are skipped) and show it, the way arrowing through Finder's sidebar
         does. From a folder that isn't a place, Down starts at the first one
-        and Up at the last."""
+        and Up at the last.
+
+        Only reached with `table_focus` already `False` but the sidebar
+        tree lacking real *engine* focus -- `self.table_focus = False`
+        with no matching click/`Tab`-driven `FocusChanged` to `"fm:tree"`
+        first, the "Left at a filesystem root" case below being the one
+        live example. Once the tree does have engine focus, the installed
+        quadraui build's own `TreeNavCore` moves its keyboard cursor
+        itself and reports `TreeEvent::SelectionChanged` instead of a
+        plain `KeyPressed` -- `_on_sidebar_selection_changed` handles that
+        case, which is how a sidebar click or `Tab` normally gets here."""
         _rows, entries = self._sidebar()
         places = [i for i, e in enumerate(entries) if isinstance(e, Place)]
         if not places:
@@ -2158,7 +2207,7 @@ class FileManager:
         target = self._hover_target_for(event.get("hit") or {})
         self._hover_gen += 1
         self._tooltip_visible = False
-        self.actions.hide_tooltip()
+        self.actions.dismiss_overlay("tooltip")
         self._hover = target
         self._hover_pointer = None
         if target is None or not self.hover_tooltips_enabled:
@@ -2174,7 +2223,7 @@ class FileManager:
         self._hover_pointer = None
         self._hover_gen += 1
         self._tooltip_visible = False
-        self.actions.hide_tooltip()
+        self.actions.dismiss_overlay("tooltip")
 
     def _on_hover_moved(self, event: dict) -> None:
         """Records the pointer's own on-screen position while something is
@@ -2211,18 +2260,18 @@ class FileManager:
             anchor, tooltip = self._hover_anchor_and_payload()
             if tooltip is None:
                 return
-            self.actions.show_tooltip(tooltip, anchor)
+            self.actions.show_overlay("tooltip", tooltip, anchor)
             self._tooltip_visible = True
             self.waker.post_after(
                 _TOOLTIP_AUTO_DISMISS_MS, {"fm_tooltip": _TOOLTIP_HIDE, "gen": self._hover_gen}
             )
         elif kind == _TOOLTIP_HIDE:
             self._tooltip_visible = False
-            self.actions.hide_tooltip()
+            self.actions.dismiss_overlay("tooltip")
 
     def _hover_anchor_and_payload(self) -> tuple[tuple[float, float, float, float] | None, dict | None]:
         """The `(anchor, tooltip)` pair `_on_hover_timer`'s "show" branch
-        passes straight to `self.actions.show_tooltip` for whatever
+        passes straight to `self.actions.show_overlay("tooltip", ...)` for whatever
         `_hover` currently names -- `(None, None)` if that target has since
         stopped existing (closed tab, filtered-out row, ...), which
         `_on_hover_timer` treats as "nothing to show". See this section's
@@ -2422,6 +2471,20 @@ class FileManager:
         if isinstance(entry, PlaceSection):
             self._toggle_section(entry)
 
+    def _on_sidebar_selection_changed(self, path: list[int]) -> None:
+        """Up/Down while the sidebar tree has engine focus: the installed
+        quadraui build's own `TreeNavCore` moves the tree's keyboard cursor
+        itself and reports where it landed, rather than a plain `KeyPressed`
+        this app would otherwise move itself (`_move`'s old, pre-widget-
+        contract role). A landing on a place shows it in the active tab,
+        Finder-sidebar-arrow-style, same as `_on_row_click`; a landing on a
+        section header does nothing -- there is no "show" for a header, and
+        the engine's own cursor already reflects where the keyboard moved
+        it regardless."""
+        entry = self._sidebar_entry(path)
+        if isinstance(entry, Place):
+            self._navigate(self._node_for(entry.path))
+
     def _on_sidebar_enter(self) -> None:
         """Enter/`o` with the sidebar focused: there's nothing to open that
         isn't already showing, so hand key focus to the list."""
@@ -2508,13 +2571,34 @@ class FileManager:
             self.message = f"opening {child.name} ({_human_size(child.size_bytes)})"
             self._open_with_os(child)
 
+    def _on_row_context_menu_requested(self, idx: int) -> None:
+        """A details-table `DataTableEvent::ContextMenuRequested` -- a real
+        right-click directly on row `idx` (`DataTable::handle_row_press`'s
+        own `RowPress::ContextMenu` branch). Finder-parity: select that row
+        the same way a left click would, then put up its context menu --
+        the row-level counterpart to the `MouseUp`-on-empty-space case
+        `_dispatch`'s own `"MouseUp"` branch still handles directly (the
+        engine resolves this case into its own `DataTable` event instead,
+        with no bare `MouseUp` for this app to see)."""
+        if not self.open:
+            return
+        children = self._visible_children(self.open[self.active_tab])
+        if not (0 <= idx < len(children)):
+            return
+        self._select_detail(idx)
+        self._request_context_menu(children[idx])
+
     def _open_table_selection_or_cursor(self) -> None:
         """Enter/`o`: the real backends route Enter straight to
         `DataTable/RowActivated` once the table has engine focus and a row
         is selected (see `_dispatch`'s `DataTable` branch) -- this runs for
-        `o` (which the table never intercepts) and for an Enter the engine
-        did not rewrite. With the list focused, opens its selection (if
-        still listed); with the sidebar focused, hands focus to the list."""
+        an Enter the engine did not rewrite, and for `o` whenever the table
+        has only this app's own `table_focus` flag, not real engine focus
+        from a mouse click -- once a click gives the `DataTable` widget
+        engine focus, its own type-to-jump claims a bare `o` first (see
+        `tests/test_detail_click.py`'s module doc). With the list focused,
+        opens its selection (if still listed); with the sidebar focused,
+        hands focus to the list."""
         if not self.table_focus:
             self._on_sidebar_enter()
             return
@@ -2791,7 +2875,22 @@ class FileManager:
         `TabBar` activation, a divider drag -- so `_handle` falls through
         to its normal dispatch for those instead of silently dropping them
         (e.g. the undo toast's button still works while the filter box is
-        open)."""
+        open).
+
+        A real limitation, not just a test corner case: `_edit_leaf`'s
+        `text_input` paints `"has_focus": True`, but that's a paint hint
+        only -- there is no way from here to move the engine's own
+        keyboard focus onto it (no `QuiAppActions.set_focus` or
+        equivalent), so real engine focus stays wherever a prior real
+        click last put it. If that was the details table, the installed
+        quadraui build's own `DataTable` claims every unmodified printable
+        character itself first for its own type-to-jump
+        (`tests/test_detail_click.py`'s own module doc) -- this method
+        never even sees it, so a letter typed into the rename/filter box
+        right after a real row click is silently dropped; `Backspace`/
+        `Enter` are named keys `DataTable` still ignores, so those two
+        still arrive here. See `tests/test_search_rename.py`'s own "a real
+        click" section doc."""
         if "CharTyped" in event:
             self._edit_insert(event["CharTyped"])
             return True
@@ -3036,7 +3135,7 @@ class FileManager:
         Permissions, reusing the exact vocabulary the details grid's own
         Kind column and `_human_mtime` already use elsewhere. With
         `self._tags_supported` (#54), also shows the current tag and a
-        "Tags…" button: `show_message_dialog`'s own button row has no
+        "Tags…" button: `show_overlay("message_dialog", ...)`'s own button row has no
         wrapping (and rejects `tint` outright -- `InvalidDescriptorError`,
         "this surface does not honor it yet"), so one button per color
         would just overflow off the dialog's own width, unlike a context
@@ -3072,10 +3171,9 @@ class FileManager:
             lines.append(f"Tag: {self._tag_color_for(node) or 'None'}")
             buttons.append({"id": "tags", "label": "Tags…"})
             self._get_info_target = node
-        self.actions.show_message_dialog(
-            title=node.name,
-            body="\n".join(lines),
-            buttons=buttons,
+        self.actions.show_overlay(
+            "message_dialog",
+            {"title": node.name, "body": "\n".join(lines), "buttons": buttons},
         )
 
     def _request_delete(self, node: Node | None) -> None:
@@ -3089,35 +3187,38 @@ class FileManager:
         self._delete_target = node
         kind = "folder" if node.is_dir else "file"
         delete_label = "Delete"
-        self.actions.show_message_dialog(
-            title="Move to Trash",
-            body=f'Move "{node.name}" ({kind}) to the Trash?',
-            buttons=[
-                {"id": "cancel", "label": "Cancel", "is_cancel": True},
-                {
-                    "id": "delete",
-                    "label": delete_label,
-                    "is_default": True,
-                    # `message_dialog_options_from_buttons` now forwards
-                    # `spec` into `MessageDialogButton`
-                    # (`quadraui-binding-core/src/engine.rs:1764`), reached
-                    # through `QuiAppActions.show_message_dialog`
-                    # (`quadraui-py/src/lib.rs:1689`). The TUI honours it;
-                    # native GTK/macOS/Win32 *alerts* still ignore a button
-                    # spec at this pinned SHA -- an upstream per-backend
-                    # fence (documented in the commit that added this
-                    # forwarding), not a bug this app can work around.
-                    # `spec["label"]` shares `delete_label` with the button's
-                    # own `label` above so the two can never silently drift
-                    # apart.
-                    "spec": {
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": "Move to Trash",
+                "body": f'Move "{node.name}" ({kind}) to the Trash?',
+                "buttons": [
+                    {"id": "cancel", "label": "Cancel", "is_cancel": True},
+                    {
+                        "id": "delete",
                         "label": delete_label,
-                        "variant": "Danger",
-                        "icon": {"codicon": "trash", "fallback": ""},
+                        "is_default": True,
+                        # `message_dialog_options_from_buttons` forwards
+                        # `spec` into `MessageDialogButton`
+                        # (`quadraui-binding-core/src/engine.rs`), reached
+                        # through `QuiAppActions.show_overlay("message_dialog",
+                        # ...)` (`quadraui-py/src/lib.rs`). The TUI honours
+                        # it; native GTK/macOS/Win32 *alerts* still ignore a
+                        # button spec at this pinned SHA -- an upstream
+                        # per-backend fence (documented in the commit that
+                        # added this forwarding), not a bug this app can
+                        # work around. `spec["label"]` shares `delete_label`
+                        # with the button's own `label` above so the two can
+                        # never silently drift apart.
+                        "spec": {
+                            "label": delete_label,
+                            "variant": "Danger",
+                            "icon": {"codicon": "trash", "fallback": ""},
+                        },
                     },
-                },
-            ],
-            severity="warning",
+                ],
+                "severity": "warning",
+            },
         )
 
     def _on_dialog_resolved(self, button_id: str) -> None:
@@ -3172,7 +3273,7 @@ class FileManager:
         if self._clipboard is not None:
             items.append({"id": "paste", "label": _styled_text("Paste")})
         items.append({"id": "trash", "label": _styled_text("Move to Trash")})
-        self.actions.show_context_menu(items=items, position=(2, 2))
+        self.actions.show_overlay("context_menu", {"items": items}, (2, 2, 0.0, 0.0))
 
     def _tag_menu_items(self, node: Node) -> list[dict]:
         """The tag-color picker's own items (#54): "No Tag" plus one entry
@@ -3203,13 +3304,13 @@ class FileManager:
         -- the exact same path a right-click's own "Tags" submenu uses, just
         reached from a different door. A real button click resolves (and
         the backend's own widget removes) the Get Info dialog before this
-        ever runs -- `QuiAppActions` has no `dismiss_message_dialog` of its
-        own to call here even if it needed to (only `QuiApp`'s reentrant-
-        unsafe one does, unreachable from a handler); only a *synthetic*
-        `MessageDialogResolved` pushed straight at `step()`, skipping that
-        real click, leaves the dialog's own box stacked underneath this."""
+        ever runs, so there is nothing here to dismiss by calling
+        `self.actions.dismiss_overlay("message_dialog")`; only a
+        *synthetic* `MessageDialogResolved` pushed straight at `step()`,
+        skipping that real click, leaves the dialog's own box stacked
+        underneath this."""
         self._menu_target = node
-        self.actions.show_context_menu(items=self._tag_menu_items(node), position=(2, 2))
+        self.actions.show_overlay("context_menu", {"items": self._tag_menu_items(node)}, (2, 2, 0.0, 0.0))
 
     def _on_menu_item(self, item_id: str) -> None:
         """A `ContextMenuItemActivated` event: a tray-menu item (C13) fires
@@ -3310,7 +3411,7 @@ class FileManager:
             # fields" behavior let through silently) -- `primary` is the
             # real field for "the one accent-styled action on this toast".
             toast["actions"] = [{"id": "undo", "label": "Undo", "primary": True}]
-        self.actions.show_toast(toast=toast)
+        self.actions.show_overlay("toast", toast)
         # Fire-and-forget (see `send_notification`'s own doc): queued right
         # behind the toast, so a trash completing while this window isn't
         # focused still surfaces through the OS's own notification center.
@@ -4223,17 +4324,20 @@ class FileManager:
             return
 
         if "MouseUp" in event:
-            # A real right-click *does* still carry `button` -- just not on
-            # a `Tree`/`DataTable` row, whose own hit-test resolution drops
-            # it before this app ever sees it (JDonaghy/quadraui#2555). A
-            # right-click that lands on the grid's own empty space (below/
-            # between rows, hit kind `split_second_pane` on `fm:addr_split`)
-            # keeps it, so that one case -- empty-space, same as a context
-            # menu opened with nothing selected -- is real mouse-only
-            # parity with Finder today; a right-click *on* a row still
-            # isn't, until that issue lands. Guarded the same way
-            # `_on_accelerator`/`_on_toolbar_button` guard their own
-            # equivalents: dropped while the filter/rename box or a
+            # A real right-click on an actual row now resolves into its own
+            # `DataTable/ContextMenuRequested` (`_on_row_context_menu_requested`'s
+            # own doc) -- that event, not this one, is what sets
+            # `_menu_target` for that case, and it arrives first (the
+            # engine's own row-press resolution, ahead of the `MouseUp` that
+            # ends the press). A right-click that lands on the grid's own
+            # empty space (below/between rows -- no row to resolve, so no
+            # `ContextMenuRequested`) still reaches here as a bare `MouseUp`,
+            # hit kind `widget_body` on the grid's own `fm:grid:<tab>` -- the
+            # same "nothing selected" context menu Menu/Shift+F10 show.
+            # `_menu_target is None` tells the two cases apart: already set
+            # means the row-press branch just handled this click. Guarded
+            # the same way `_on_accelerator`/`_on_toolbar_button` guard their
+            # own equivalents: dropped while the filter/rename box or a
             # dialog/menu is already up.
             mouse = event["MouseUp"]
             hit = event.get("hit") or {}
@@ -4242,8 +4346,9 @@ class FileManager:
                 and self._delete_target is None
                 and self._menu_target is None
                 and mouse.get("button") == "Right"
-                and mouse.get("widget") == "fm:addr_split"
-                and hit.get("kind") == "split_second_pane"
+                and isinstance(mouse.get("widget"), str)
+                and mouse["widget"].startswith("fm:grid:")
+                and hit.get("kind") == "widget_body"
             ):
                 self._request_context_menu(None)
                 return
@@ -4293,12 +4398,25 @@ class FileManager:
                 self._on_header_clicked(activation["HeaderClicked"]["col"])
             elif "ColumnResized" in activation:
                 self._on_column_resized(**activation["ColumnResized"])
+            elif "ContextMenuRequested" in activation:
+                self._on_row_context_menu_requested(activation["ContextMenuRequested"]["idx"])
         elif "Tree" in event:
             activation = event["Tree"][1]
             if "RowClicked" in activation:
                 self._on_row_click(activation["RowClicked"]["path"])
             elif "RowToggleExpand" in activation:
                 self._on_row_toggle_expand(activation["RowToggleExpand"]["path"])
+            elif "SelectionChanged" in activation:
+                self._on_sidebar_selection_changed(activation["SelectionChanged"]["path"])
+            elif "RowActivated" in activation:
+                # Enter while the tree has engine focus: `TreeNavCore`
+                # resolves it into this rather than a plain `KeyPressed`
+                # (`_on_sidebar_selection_changed`'s own doc on that
+                # rewrite). There's nothing left to open that the already-
+                # shown place isn't already showing, same as the plain-key
+                # path's own `_on_sidebar_enter` -- just hand key focus to
+                # the list.
+                self._on_sidebar_enter()
         elif "TabBar" in event:
             activation = event["TabBar"][1]
             if "TabActivated" in activation:

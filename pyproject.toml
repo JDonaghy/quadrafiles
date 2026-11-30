@@ -12,12 +12,11 @@ license = { text = "MIT" }
 authors = [{ name = "John Donaghy" }]
 keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 
-# quadraui-py is on PyPI as `quadraui`; 0.11.0 picks up DataTable's new
-# `bordered` option (JDonaghy/quadraui#2447 -- the TUI focus ring no longer
-# paints over the details grid's header/first column/last row). Prebuilt
-# wheels: macOS/Windows (native window + TUI) and Linux (TUI-only).
+# quadraui-py is on PyPI as `quadraui`; 0.13.0 picks up the 0.12 and 0.13
+# changes from quadraui's CHANGELOG. Prebuilt wheels: macOS/Windows (native
+# window + TUI) and Linux (TUI-only).
 dependencies = [
-    "quadraui==0.11.0",
+    "quadraui==0.13.0",
 ]
 
 [project.optional-dependencies]

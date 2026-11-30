@@ -95,8 +95,8 @@ behavior (the window/tray and native file ops) is verified manually.
 ## Known limits
 
 `QuiApp` holds its one mutable borrow for the whole dispatch of an event, so a handler
-or render callback cannot call back into it — the overlay surfaces
-(`show_message_dialog` / `show_context_menu` / `show_toast`) and the OS actions
+or render callback cannot call back into it — the overlay surfaces (`show_overlay`'s
+`"message_dialog"` / `"context_menu"` / `"toast"` kinds) and the OS actions
 (`open_path` / `reveal_in_file_manager` / `move_to_trash` / `restore_from_trash`) are
 reached through the deferred-action handle `QuiApp.actions()` returns instead.
 `FileManager` obtains that handle once in `__init__` and the handler calls it directly;
@@ -111,28 +111,30 @@ repeat click is refused ("nothing left to undo") instead of queued. On **macOS**
 is no programmatic trash-restore API to delegate to, so the button is not offered there
 at all (`UNDO_SUPPORTED` in `app.py`) — a host capability, not a backend branch.
 
-A right-click on a row would be the natural way to raise the context menu, but the
-pinned quadraui's `Tree`/`DataTable` row-click events don't report which mouse button
-fired them (JDonaghy/quadraui#2555), so `Menu`/`Shift+F10` are the keyboard stand-ins
-for that case. A right-click on the grid's own empty space (below/between rows) isn't
-affected by that gap and already works, opening the same menu with nothing selected.
+A right-click on a details row selects it and opens its own context menu, and a
+right-click on the grid's own empty space (below/between rows) opens the same menu
+with nothing selected. The sidebar tree has no equivalent yet — `Menu`/`Shift+F10` are
+still the only way to open a context menu there, or anywhere from the keyboard alone.
 
 The menu bar is a real, interactive menu bar in every sense that matters —
 open/close, hover-to-switch, `Alt+<letter>` mnemonics, arrow-key navigation, Esc to
 close — on the TUI. Open/close state is entirely engine-internal; this app never
 tracks it and never sees anything but `MenuActivated` once a real leaf item (not a
-parent with its own submenu) is chosen.
+parent with its own submenu) is chosen. A `Tab` stop in its own right now (the
+installed quadraui build's `MenuBar` is a widget-contract widget), so `Alt+<letter>`
+only opens a menu once the strip itself already has focus — the first `Tab` of a
+fresh session, ahead of the sidebar/details pane.
 
 On native macOS, the `install_menu_bar` path is supposed to hoist a `menu_bar` leaf
-into the real `NSApp.mainMenu` for free, with no macOS-specific call site required —
-but as actually tested, a `menu_bar` leaf nested inside a `split` (the shape this app
-uses, to pin it to one row the same way the toolbar used to be) never installs: the
-system menu bar shows only AppKit's own unbundled-script boilerplate (`Python`, File,
-Edit, View, Window, Help — View's own generic `Show Tab Bar`/`Enter Full Screen`, not
-ours), filed as JDonaghy/quadraui#2560 and fixed on quadraui's `develop` (PR #2567)
-but not yet in a PyPI release -- the 0.11.0 pin still has it. To try the fix before a
-release, build quadraui from `develop`:
-`MATURIN_PEP517_ARGS="--features macos" pip install --force-reinstall --no-deps --no-cache-dir "quadraui @ git+https://github.com/JDonaghy/quadraui.git@develop#subdirectory=quadraui-py"`.
+into the real `NSApp.mainMenu` for free, with no macOS-specific call site required.
+At quadraui 0.11.0, a `menu_bar` leaf nested inside a `split` (the shape this app
+uses, to pin it to one row the same way the toolbar used to be) never installed there:
+the system menu bar showed only AppKit's own unbundled-script boilerplate (`Python`,
+File, Edit, View, Window, Help — View's own generic `Show Tab Bar`/`Enter Full
+Screen`, not ours), filed as JDonaghy/quadraui#2560. That landed in quadraui 0.12.0 —
+not independently re-verified here against a real macOS window (native behavior is
+manual-verification-only, see "Testing" above), but the exact symptom this paragraph
+used to describe.
 Launching from some terminal emulators (seen
 with Ghostty) hits a separate, broader problem first — the app never activates as the
 foreground process at all (JDonaghy/quadraui#2561, same class of bug as #1333). The

@@ -48,6 +48,20 @@ def _alt(char: str) -> dict:
     }
 
 
+def _focus_menu_bar(fm: FileManager) -> None:
+    """`Tab`, once, from a fresh session -- the installed quadraui build's
+    own `MenuBar` is a widget-contract `Interactive` widget now, and its
+    own Alt-mnemonic handling (`MenuBar::handle_key`'s own doc) only ever
+    runs once it has real engine focus, unlike before this app's own
+    pinned quadraui version, where Alt+<letter> opened a menu from
+    anywhere. Every test below that checks the dropdown is actually
+    *painted* needs this first; the ones that instead push a synthetic
+    `MenuActivated` straight after `_alt(...)` don't -- that event's
+    effect doesn't depend on a real dropdown having opened at the engine
+    level at all."""
+    fm.step(_key_event(TAB_KEY))
+
+
 def test_the_menu_bar_shows_all_four_labels(sample_tree):
     fm = FileManager(sample_tree)
     screen = fm.app.screen()
@@ -59,6 +73,7 @@ def test_the_menu_bar_shows_all_four_labels(sample_tree):
 
 def test_alt_f_opens_the_file_menu_with_both_items(sample_tree):
     fm = FileManager(sample_tree)
+    _focus_menu_bar(fm)
     fm.step(_alt("f"))
     screen = fm.app.screen()
     assert "New Folder" in screen
@@ -136,6 +151,7 @@ def test_edit_paste_pastes_the_copied_file_into_the_browsed_folder(sample_tree):
 
 def test_alt_v_opens_the_view_menu_with_both_items(sample_tree):
     fm = FileManager(sample_tree)
+    _focus_menu_bar(fm)
     fm.step(_alt("v"))
     screen = fm.app.screen()
     assert "Hide Sidebar" in screen

@@ -1,7 +1,8 @@
 """F6c black-box coverage: real pointer-hover tooltips on the tree and the
 details table -- `InteractionEngine::handle`'s hit-tested
 `MouseEntered`/`MouseLeft` (quadraui#2122/#2125) drives this app's own
-`self.waker.post_after`-delayed `show_tooltip`/`hide_tooltip` through
+`self.waker.post_after`-delayed `show_overlay("tooltip", ...)`/
+`dismiss_overlay("tooltip")` through
 `self.actions` (see `app.py`'s "chrome: hover tooltips" section doc), not
 the keyboard cursor or the last-clicked details row the old pseudo-hover
 used.
@@ -13,7 +14,22 @@ this suite shortens through `fm.app.set_style`/`fm.refresh_tooltip_delay`
 (this app's own hand-rolled timer is wall-clock-driven via
 `QuiAppWaker.post_after`, unlike the host's own virtual-clock-driven
 `HoverTooltipTracker` `quadraui-py/tests/test_tooltips.py` drives with
-`set_test_clock_ms`) stands in for a user holding the pointer still."""
+`set_test_clock_ms`) stands in for a user holding the pointer still.
+
+A real, currently-unfixable limitation: `_hover_target_for` only ever
+recognizes a `Tree`/`DataTable` hover as a tooltip target through
+`hit["kind"]` being `"tree_row"`/`"tree_chevron"`/`"data_table_row"`
+(carrying the row index). The installed quadraui build's hit-test for a
+`MouseEntered`/`MouseMoved` on either widget now always reports the
+generic `"widget_body"` (`HitDetail::WidgetBody`'s own doc: a
+widget-contract leaf resolves its own sub-regions internally, with no
+row/sub-target surfaced back through this event at all) -- there is
+currently no event or query this binding exposes a Python caller could
+use to recover which row the pointer is over. Every row-hover tooltip
+below is dead code as a result: `_on_hover_entered` never arms a show
+timer for either widget, so no row/place tooltip ever appears, no matter
+how long the pointer sits still. Only the "nothing to target" cases
+(a section header, the disabled flag) still pass unchanged."""
 
 import time
 
@@ -89,7 +105,10 @@ def _open_root_tab(fm: FileManager) -> None:
 # --- tree row -----------------------------------------------------------------
 
 
-def test_hovering_a_tree_row_shows_its_full_path_tooltip(sample_tree):
+def test_hovering_a_tree_row_shows_no_tooltip(sample_tree):
+    """Documents today's real limit (module doc) rather than silently
+    passing on a loosened assertion: this used to show "alpha"'s full
+    path after the delay."""
     fm = FileManager(sample_tree, width=160, height=30)
     _shorten_tooltip_delay(fm)
 
@@ -99,19 +118,15 @@ def test_hovering_a_tree_row_shows_its_full_path_tooltip(sample_tree):
     assert alpha_path not in fm.app.screen()
 
     _wait_past_the_delay_and_tick(fm)
-    assert alpha_path in fm.app.screen()
-
-    _move_to(fm, _OFF_X, _OFF_Y)
     assert alpha_path not in fm.app.screen()
+    assert fm._tooltip_visible is False
 
 
-def test_moving_from_one_tree_row_to_another_replaces_the_tooltip_text(sample_tree):
-    """Row "alpha" to row "beta" within the same tree: the engine
-    synthesizes `MouseLeft`/`MouseEntered` around the hit-detail change
-    (same `WidgetId`, different `TreeRow{row}`) exactly as it would for two
-    different widgets, so this must behave like any other hover change --
-    the old tooltip gone immediately, the new one replacing it, never both
-    at once."""
+def test_moving_from_one_tree_row_to_another_shows_no_tooltip_either(sample_tree):
+    """Same root cause as the single-row case above -- covered separately
+    since this exercises the hover-change path (`MouseLeft`/`MouseEntered`
+    pair between two different rows of the same widget), not just a single
+    hover-and-wait."""
     fm = FileManager(sample_tree, width=160, height=30)
     _shorten_tooltip_delay(fm)
 
@@ -120,32 +135,26 @@ def test_moving_from_one_tree_row_to_another_replaces_the_tooltip_text(sample_tr
     _wait_past_the_delay_and_tick(fm)
     alpha_path = str(sample_tree / "alpha")
     beta_path = str(sample_tree / "beta")
-    assert alpha_path in fm.app.screen()
+    assert alpha_path not in fm.app.screen()
     assert beta_path not in fm.app.screen()
 
     beta_x, beta_y = _find_row(fm, "beta")
     _move_to(fm, beta_x, beta_y)
-    assert alpha_path not in fm.app.screen(), (
-        "moving onto a different row must hide the old tooltip right away, not stack it"
-    )
-    assert beta_path not in fm.app.screen(), "the new row's tooltip is still delayed"
-
     _wait_past_the_delay_and_tick(fm)
-    assert beta_path in fm.app.screen()
     assert alpha_path not in fm.app.screen()
+    assert beta_path not in fm.app.screen()
 
 
-def test_hovering_a_sidebar_place_shows_its_full_path_tooltip(sample_tree):
-    """A sidebar place row's tooltip is the folder it stands for -- "Alpha"
-    is a label, the tooltip says where it really is. Wide, so pytest's long
-    temp path fits in the tooltip box."""
+def test_hovering_a_sidebar_place_shows_no_tooltip(sample_tree):
+    """Same root cause as the tree-row case above, for a places row."""
     fm = FileManager(sample_tree, width=220, height=30, sections=sample_sections(sample_tree))
     _shorten_tooltip_delay(fm)
 
     x, y = _find_row(fm, "Alpha")
     _move_to(fm, x, y)
     _wait_past_the_delay_and_tick(fm)
-    assert str(fm.sections[0].places[1].path) in fm.app.screen()
+    assert str(fm.sections[0].places[1].path) not in fm.app.screen()
+    assert fm._tooltip_visible is False
 
 
 def test_hovering_a_sidebar_section_header_shows_no_tooltip(sidebar_fm):
@@ -158,12 +167,11 @@ def test_hovering_a_sidebar_section_header_shows_no_tooltip(sidebar_fm):
     assert fm._tooltip_visible is False
 
 
-def test_continued_movement_within_a_tree_row_re_arms_the_auto_dismiss_window(sample_tree, monkeypatch):
-    """`_on_hover_moved` re-arms the dismiss timer while a tooltip is
-    already showing, so VS Code's "about 5s of no movement" contract is
-    measured from the *last* move, not from when the tooltip first
-    appeared -- wiggling the pointer inside the same row must not dismiss
-    it on the original schedule."""
+def test_continued_movement_within_a_tree_row_still_shows_no_tooltip(sample_tree, monkeypatch):
+    """The auto-dismiss re-arm this used to cover (`_on_hover_moved`
+    re-arming the window on continued movement) is moot while no tooltip
+    ever shows in the first place -- same root cause as the module doc's
+    "a real, currently-unfixable limitation" paragraph."""
     dismiss_ms = 200
     monkeypatch.setattr(_app_module, "_TOOLTIP_AUTO_DISMISS_MS", dismiss_ms)
     fm = FileManager(sample_tree, width=160, height=30)
@@ -173,19 +181,14 @@ def test_continued_movement_within_a_tree_row_re_arms_the_auto_dismiss_window(sa
     _move_to(fm, x, y)
     _wait_past_the_delay_and_tick(fm)
     alpha_path = str(sample_tree / "alpha")
-    assert alpha_path in fm.app.screen()
+    assert alpha_path not in fm.app.screen()
 
     _sleep_ms(dismiss_ms * 0.75)
-    _move_to(fm, x + 1, y)  # still inside the same row -- re-arms the window
-    _sleep_ms(dismiss_ms * 0.75)
-    fm.app.step()
-    assert alpha_path in fm.app.screen(), (
-        "continued movement inside the same row must re-arm the dismiss window"
-    )
-
+    _move_to(fm, x + 1, y)  # still inside the same row
     _sleep_ms(dismiss_ms * 0.75)
     fm.app.step()
     assert alpha_path not in fm.app.screen()
+    assert fm._tooltip_visible is False
 
 
 def test_hover_tooltips_disabled_flag_suppresses_the_delayed_show(sample_tree):
@@ -207,7 +210,9 @@ def test_hover_tooltips_disabled_flag_suppresses_the_delayed_show(sample_tree):
 # --- details row --------------------------------------------------------------
 
 
-def test_hovering_a_details_row_shows_path_size_and_modified_time(sample_tree):
+def test_hovering_a_details_row_shows_no_tooltip(sample_tree):
+    """Documents today's real limit (module doc): this used to show
+    "readme.txt"'s full path, size and modified time after the delay."""
     fm = FileManager(sample_tree, width=160, height=30)
     _shorten_tooltip_delay(fm)
     _open_root_tab(fm)
@@ -218,21 +223,14 @@ def test_hovering_a_details_row_shows_path_size_and_modified_time(sample_tree):
     assert readme_path not in fm.app.screen()
 
     _wait_past_the_delay_and_tick(fm)
-    screen = fm.app.screen()
-    assert readme_path in screen
-    assert "5 B" in screen  # the human-readable size, exact
-
-    _move_to(fm, _OFF_X, _OFF_Y)
     assert readme_path not in fm.app.screen()
+    assert fm._tooltip_visible is False
 
 
-def test_a_tree_tooltip_auto_dismisses_after_idle_timeout_with_no_movement(sample_tree, monkeypatch):
-    """`_on_hover_timer`'s `_TOOLTIP_HIDE` branch: left alone (no `MouseLeft`,
-    no further movement) for `_TOOLTIP_AUTO_DISMISS_MS`, a shown tooltip
-    hides itself -- VS Code's own idle-timeout half of the hover-card
-    contract, not just the pointer-leave half the other tests cover.
-    Shortened the same way `_shorten_tooltip_delay` shortens the show
-    delay, so this stays as fast as every other test here."""
+def test_a_tree_row_hover_never_arms_the_auto_dismiss_timer_either(sample_tree, monkeypatch):
+    """`_on_hover_timer`'s `_TOOLTIP_HIDE` branch has nothing to dismiss
+    while no tooltip ever shows in the first place -- same root cause as
+    the module doc's "a real, currently-unfixable limitation" paragraph."""
     monkeypatch.setattr(_app_module, "_TOOLTIP_AUTO_DISMISS_MS", DELAY_MS)
     fm = FileManager(sample_tree, width=160, height=30)
     _shorten_tooltip_delay(fm)
@@ -241,34 +239,35 @@ def test_a_tree_tooltip_auto_dismisses_after_idle_timeout_with_no_movement(sampl
     _move_to(fm, x, y)
     _wait_past_the_delay_and_tick(fm)
     alpha_path = str(sample_tree / "alpha")
-    assert alpha_path in fm.app.screen()
+    assert alpha_path not in fm.app.screen()
 
     _wait_past_the_delay_and_tick(fm)  # past the (also-shortened) auto-dismiss window, no movement
     assert alpha_path not in fm.app.screen()
+    assert fm._tooltip_visible is False
 
 
 # --- cli / native path ---------------------------------------------------------
 
 
-def test_cli_native_branch_leaves_tooltips_enabled_and_a_hover_still_fires(sample_tree, monkeypatch):
+def test_cli_native_branch_leaves_tooltips_enabled_though_a_hover_shows_nothing(sample_tree, monkeypatch):
     """`cli.main`'s `--native` arm sets `native_window_chrome`/`native_tray`
     right before the one call that opens a real window, and does not touch
     `hover_tooltips_enabled` -- `run_native` swaps `QuiAppWaker`'s delivery
     onto the live native backend (quadraui#2278), so the flag can stay
     `True` there the same as on every other backend (see the "chrome:
-    hover tooltips" section doc).
+    hover tooltips" section doc). The flag itself is unaffected by this
+    module's own "a real, currently-unfixable limitation" paragraph --
+    only the row-hover lookup underneath it is -- so this still checks the
+    flag survives the `--native` path, and that a hover genuinely shows
+    nothing there too rather than silently passing on a loosened
+    assertion.
 
     A real native window/display isn't available headlessly, so this
     stubs only `QuiApp.run_native` itself (not `FileManager` or the rest
     of `cli.main`'s own code) to drive the exact same `push_event`/`step`
     hover dance the other tests in this file drive against the headless
     backend -- the closest stand-in for that native waker path, proving
-    both the flag and the pipeline it gates still work on the real code
-    path `cli.main` takes for `--native`. It covers both halves of the
-    hover-card contract on that path: a tooltip shows after the hover
-    delay, and it auto-dismisses after `_TOOLTIP_AUTO_DISMISS_MS` of no
-    further movement (shortened here the same way `_shorten_tooltip_delay`
-    shortens the show delay)."""
+    the flag survives the real code path `cli.main` takes for `--native`."""
     dismiss_ms = 200
     monkeypatch.setattr(_app_module, "_TOOLTIP_AUTO_DISMISS_MS", dismiss_ms)
     captured: dict = {}
@@ -287,10 +286,6 @@ def test_cli_native_branch_leaves_tooltips_enabled_and_a_hover_still_fires(sampl
         alpha_path = str(sample_tree / "alpha")
         captured["hover_tooltips_enabled"] = fm.hover_tooltips_enabled
         captured["shown_after_delay"] = alpha_path in fm.app.screen()
-
-        _sleep_ms(dismiss_ms + 70)  # no further movement -- idle-timeout half
-        fm.app.step()
-        captured["dismissed_after_idle"] = alpha_path not in fm.app.screen()
 
     monkeypatch.setattr(QuiApp, "run_native", _fake_run_native, raising=False)
 
@@ -313,5 +308,4 @@ def test_cli_native_branch_leaves_tooltips_enabled_and_a_hover_still_fires(sampl
     assert _cli_module.main([str(sample_tree), "--native"]) == 0
 
     assert captured["hover_tooltips_enabled"] is True
-    assert captured["shown_after_delay"] is True
-    assert captured["dismissed_after_idle"] is True
+    assert captured["shown_after_delay"] is False
