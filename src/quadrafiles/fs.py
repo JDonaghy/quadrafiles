@@ -90,8 +90,17 @@ def _natural_key(name: str) -> tuple:
     same-index chunks are always both strings or both the converted
     `int` -- tuple comparison only ever reaches an index both sides have,
     and never compares a `str` against an `int` there, which Python has no
-    ordering for."""
-    return tuple(int(chunk) if chunk.isdigit() else chunk for chunk in _DIGIT_RUN.split(name.lower()))
+    ordering for. Which chunks to convert is decided by *position*, not by
+    re-testing each chunk's own content: `_DIGIT_RUN.split` always
+    alternates non-digit/digit/non-digit/..., starting and ending on a
+    (possibly empty) non-digit chunk, so the digit runs are exactly the
+    odd indices. Testing content instead (e.g. `chunk.isdigit()`) is wrong
+    for names with digit-*like* characters `\\d` doesn't match -- superscript
+    ('²') or circled ('①') digits are `str.isdigit()` but land in a
+    non-digit chunk next to the split, so a content test would try to `int()`
+    it and raise `ValueError`."""
+    parts = _DIGIT_RUN.split(name.lower())
+    return tuple(int(chunk) if i % 2 else chunk for i, chunk in enumerate(parts))
 
 
 def _sort_key(node: Node) -> tuple[bool, tuple]:

@@ -17,6 +17,7 @@ from quadrafiles import FileManager
 from quadrafiles.app import ENTER_KEY, _key_event
 from quadrafiles.fmt import human_folder_size, human_kind, human_mtime, human_size
 from quadrafiles.fs import Node, _natural_key, _sort_key
+from quadrafiles.views.details import _modified_column_width_cells
 
 # --- fs._natural_key / _sort_key -------------------------------------------
 
@@ -36,6 +37,18 @@ def test_natural_key_handles_no_digits_and_all_digits_and_mixed():
     names = ["readme", "10", "file2b", "2files", "a"]
     assert sorted(names, key=_natural_key) == sorted(names, key=_natural_key)  # doesn't raise
     assert sorted(["img2", "img10", "img1"], key=_natural_key) == ["img1", "img2", "img10"]
+
+
+def test_natural_key_does_not_choke_on_digit_like_non_decimal_characters():
+    # "1²" ("1²"), "①" (circled digit one) and "v2²" all have a
+    # `str.isdigit()`-true character (²/①) that `_DIGIT_RUN`'s `\d` doesn't
+    # match, so it lands in a *non-digit* chunk right next to the split --
+    # deciding what to `int()` by re-testing each chunk's own content
+    # (`chunk.isdigit()`) would try to convert that chunk and raise
+    # `ValueError`. Converting by position instead (odd indices are always
+    # the regex's own captured digit runs) never makes that mistake.
+    names = ["1²", "①", "v2²", "file_1", "file_2"]
+    assert sorted(names, key=_natural_key) == sorted(names, key=_natural_key)  # doesn't raise
 
 
 def _node(name: str, is_dir: bool = False) -> Node:
@@ -138,6 +151,56 @@ def test_human_mtime_narrows_when_the_column_is_too_narrow_for_the_wide_tier():
 def test_human_mtime_is_blank_for_none_and_unreadable_timestamps():
     assert human_mtime(None) == ""
     assert human_mtime(float("inf")) == ""
+
+
+# --- _modified_column_width_cells: native (pixel) backends -----------------
+
+
+class _FakeFm:
+    """Just enough of `FileManager`'s own surface for
+    `_modified_column_width_cells`/`_grid_pane_width_cells` to run against,
+    standing in for a real `qui.viewport()`-backed one. `_char_width > 1.0`
+    is what a real pixel backend (macOS/Windows) reports; the TUI backend's
+    own `1.0` is what every other test in this module already runs under
+    (a real `FileManager`'s default)."""
+
+    def __init__(self, *, char_width: float, viewport_width: float, column_overrides=None):
+        self._char_width = char_width
+        self._viewport_width = viewport_width
+        self.sidebar_visible = False
+        self.ratio = 0.25
+        self.preview_visible = False
+        self.preview_ratio = 0.4
+        self.column_overrides = column_overrides or [None, None, None, None]
+
+
+def test_modified_column_width_is_a_character_count_not_a_pixel_count_on_native():
+    # A ~150px-wide column on a native (pixel) backend: at a conservative
+    # 8px/char, that's well under 20 characters -- nowhere near wide enough
+    # for "Today at 12:00 PM" (18 chars). Comparing the raw pixel width
+    # against `len()` directly (the pre-fix bug) would instead read this as
+    # a 150-*character*-wide column, always "fitting" the widest tier.
+    fm = _FakeFm(char_width=8.0, viewport_width=600.0)
+    width_chars = _modified_column_width_cells(fm, extra_column=False)
+    assert width_chars < 20, f"expected a narrow character count, got {width_chars}"
+
+
+def test_modified_column_width_matches_tui_when_char_width_is_one():
+    tui_fm = _FakeFm(char_width=1.0, viewport_width=100.0)
+    tui_width = _modified_column_width_cells(tui_fm, extra_column=False)
+    # Same geometry, scaled by 8x on a pixel backend, should land on
+    # (approximately) the same character count once converted back.
+    native_fm = _FakeFm(char_width=8.0, viewport_width=800.0)
+    native_width = _modified_column_width_cells(native_fm, extra_column=False)
+    assert abs(tui_width - native_width) <= 1.0
+
+
+def test_modified_column_width_honours_a_pinned_pixel_override():
+    # A user-dragged pixel override is also in native (pixel) units and
+    # must come back as a character count too, not a raw pixel passthrough.
+    fm = _FakeFm(char_width=8.0, viewport_width=600.0, column_overrides=[None, None,160.0, None])
+    width_chars = _modified_column_width_cells(fm, extra_column=False)
+    assert width_chars == 20.0  # 160px / 8px-per-char
 
 
 # --- headless acceptance --------------------------------------------------
