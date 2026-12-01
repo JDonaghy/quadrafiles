@@ -1,5 +1,7 @@
 """F3 black-box tests: the preview pane's one-line header (file name, size,
-modified time, and a close control) and the `p` toggle that hides/shows the
+modified time, and a close control) and `_toggle_preview` (the View menu's
+Hide/Show Preview -- the bare `p` key it used to also run from was removed
+by #70, along with every other plain-letter command) that hides/shows the
 whole pane, giving its width back to the details table."""
 
 from conftest import activate_child as _activate_child
@@ -15,10 +17,6 @@ def _open_root_tab(fm: FileManager) -> None:
     file's own "open the tab" setup, not something each test repeats."""
     fm.step(_key_event(ENTER_KEY))
     fm._toggle_preview()
-
-
-def _press_char(fm: FileManager, char: str) -> None:
-    fm.step(_key_event({"Char": char}))
 
 
 def test_empty_state_header_says_no_file_selected(sample_tree):
@@ -77,7 +75,7 @@ def test_header_size_survives_at_a_narrow_width(sample_tree):
     assert size in screen, f"size missing at width 80:\n{screen}"
 
 
-def test_p_hides_the_pane_and_widens_the_details_table(sample_tree):
+def test_toggle_preview_hides_the_pane_and_widens_the_details_table(sample_tree):
     (sample_tree / "readme.txt").write_text("zzqMARKERzz")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
@@ -85,7 +83,7 @@ def test_p_hides_the_pane_and_widens_the_details_table(sample_tree):
     assert "zzqMARKERzz" in fm.app.screen()
     dividers_before = fm.app.screen().splitlines()[3].count("│")
 
-    _press_char(fm, "p")
+    fm._toggle_preview()
 
     screen = fm.app.screen()
     assert "zzqMARKERzz" not in screen, f"preview text still showing once hidden:\n{screen}"
@@ -96,16 +94,16 @@ def test_p_hides_the_pane_and_widens_the_details_table(sample_tree):
     )
 
 
-def test_p_twice_restores_the_pane(sample_tree):
+def test_toggle_preview_twice_restores_the_pane(sample_tree):
     (sample_tree / "readme.txt").write_text("zzqMARKERzz")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
 
-    _press_char(fm, "p")
+    fm._toggle_preview()
     assert "zzqMARKERzz" not in fm.app.screen()
 
-    _press_char(fm, "p")
+    fm._toggle_preview()
 
     assert "zzqMARKERzz" in fm.app.screen()
     assert fm.preview_visible is True

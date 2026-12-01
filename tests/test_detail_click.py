@@ -1,12 +1,15 @@
 """F2 black-box tests: a single click on a details-table row selects it and
 loads the preview, never the OS's default app for it -- only a double-click,
-Enter/`o` once the table has *keyboard* focus, or the context menu's Open
-does that. A real click gives the `DataTable` widget engine focus too, and
-once it has that, Enter still opens (the engine rewrites it into its own
-`RowActivated`) but a bare `o` does not -- the installed quadraui build's
-`DataTable` claims every unmodified printable key itself first, for its own
-Finder-style type-to-jump. On a folder row, a single click selects it the
-same way; only a double-click drills in (mirrors the details pane in
+Enter once the table has *keyboard* focus, or the context menu's Open does
+that (`o` used to be a bare-letter alias for Enter; #70 removed it, along
+with every other plain-letter command, so a keyboard-only session's own
+type-to-select is never shadowed). A real click gives the `DataTable`
+widget engine focus too, and once it has that, Enter still opens (the
+engine rewrites it into its own `RowActivated`) -- the installed quadraui
+build's `DataTable` claims every unmodified printable key itself first,
+for its own Finder-style type-to-jump, which is exactly the behaviour a
+bare `o` used to compete with. On a folder row, a single click selects it
+the same way; only a double-click drills in (mirrors the details pane in
 Finder/Explorer).
 
 Driven with real synthesized clicks at painted coordinates, not hand-built
@@ -85,16 +88,14 @@ def test_double_click_on_a_folder_row_drills_in(sample_tree):
     assert fm.open[fm.active_tab].name == "alpha"
 
 
-def test_o_key_opens_the_cursor_row_once_the_table_has_keyboard_focus(sample_tree):
-    """`o` only reaches `_on_key` as a plain `KeyPressed` while the table has
-    *app-level* (keyboard-driven) focus -- once a real click gives the
-    `DataTable` widget itself engine focus, the installed quadraui build's
-    own type-to-jump (`DataTable`'s widget-contract `Interactive` impl)
-    claims every unmodified printable key first, `o` included, the same
-    Finder-style "type a letter to jump to that row" behaviour a real click
-    on a details list arms; `test_enter_opens_the_row_a_click_just_focused_and_selected`
-    covers that path with `Enter`, which the engine still rewrites into
-    `DataTable/RowActivated` instead of swallowing."""
+def test_bare_o_no_longer_opens_the_cursor_row(sample_tree):
+    """#70: `o` was a plain, Python-dispatched alias for Enter -- one of the
+    bare letters removed so a keyboard-only session's type-to-select (the
+    installed quadraui build's own `DataTable`/`Tree` type-to-jump) is
+    never shadowed by this app's own commands. Enter still opens
+    (`test_enter_opens_the_row_a_click_just_focused_and_selected` covers
+    the real-engine-focus path; `_on_key`'s own "Enter" branch covers this
+    app-level-focus one) -- only `o` is gone."""
     (sample_tree / "readme.txt").write_text("hello")
     fm = FileManager(sample_tree, width=120, height=30)
     _open_root_tab(fm)
@@ -106,5 +107,4 @@ def test_o_key_opens_the_cursor_row_once_the_table_has_keyboard_focus(sample_tre
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
 
     fm.step(_key_event({"Char": "o"}))
-
-    assert fm.actions.opened == [str(sample_tree / "readme.txt")]
+    assert fm.actions.opened == [], "a bare 'o' must not have opened anything"

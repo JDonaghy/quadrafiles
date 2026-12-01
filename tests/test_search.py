@@ -28,6 +28,14 @@ CTRL_F_EVENT = {
 }
 
 
+def _accel(accel_id: str) -> dict:
+    """A real `Accelerator` event for `accel_id` -- the chord path
+    `keymap.COMMANDS` registers, same shape `test_file_ops.py`'s own
+    `_accel` helper builds. New Tab/Close Tab are Ctrl-T/Ctrl-W now (#70);
+    the bare `t`/`w` this file used to press no longer do anything."""
+    return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
+
+
 @pytest.fixture
 def search_tree(tmp_path: Path) -> Path:
     """Matches for "report" at three depths, one hidden in a dot folder (never
@@ -107,7 +115,7 @@ def test_results_show_where_each_one_lives(search_tree):
 def test_the_search_field_is_always_in_the_address_bar(search_tree):
     fm = _fm(search_tree)
     assert "⌕ Search" in fm.app.screen()
-    fm.step(_key_event({"Char": "t"}))  # a second tab has its own
+    fm.step(_accel("fm:accel:new_tab"))  # a second tab has its own
     assert "⌕ Search" in fm.app.screen()
 
 
@@ -243,7 +251,7 @@ def test_closing_the_search_tab_returns_to_the_folder(search_tree):
     fm = _fm(search_tree)
     _search(fm, "report")
 
-    fm.step(_key_event({"Char": "w"}))
+    fm.step(_accel("fm:accel:close_tab"))
     assert len(fm.open) == 1
     assert fm.cursor.path == search_tree
     assert "readme.txt" in fm.app.screen()

@@ -9,12 +9,11 @@ see `test_detail_click.py`'s module doc) claims it first for its own
 type-to-jump, matching or not, and never emits anything this app's
 registered handler ever sees -- not even as the tree-scoped `KeyPressed`
 this module used to describe. There is currently no way for this app to opt
-a `Tree`/`DataTable` out of that per-instance, so a single-letter shortcut
-like `q` (`test_q_quits_from_a_fresh_unclicked_session`'s baseline) is
-unreachable while the sidebar (or the details grid) has real engine focus;
-`Menu`/`Shift+F10`-style chords and named keys are unaffected, see
-`ACCELERATORS`'s own doc on why a bare letter was never promoted to one of
-those instead."""
+a `Tree`/`DataTable` out of that per-instance -- but Quit is no longer a
+bare letter (`q` is unbound, #70): it is the chorded `Ctrl-Q`/`fm:accel:quit`
+accelerator, matched by the engine ahead of any widget's own type-ahead (see
+`test_ctrl_q_quits_even_after_a_sidebar_click_focuses_the_tree`), so it is
+*not* swallowed the way a bare letter used to be."""
 
 import pytest
 
@@ -23,10 +22,11 @@ from quadrafiles import FileManager
 from quadrafiles.app import _Quit, _wrap_quit
 
 NO_MODS = {"shift": False, "ctrl": False, "alt": False, "cmd": False}
+CTRL_Q = {"shift": False, "ctrl": True, "alt": False, "cmd": False}
 
 
-def _press(fm: FileManager, key: dict) -> None:
-    fm.app.push_event({"KeyPressed": {"key": key, "modifiers": NO_MODS, "repeat": False}})
+def _press(fm: FileManager, key: dict, modifiers: dict = NO_MODS) -> None:
+    fm.app.push_event({"KeyPressed": {"key": key, "modifiers": modifiers, "repeat": False}})
     fm.app.step()
 
 
@@ -40,30 +40,32 @@ def _click_sidebar_row(fm: FileManager, label: str) -> None:
     raise AssertionError(f"no sidebar row {label!r} on screen:\n{fm.app.screen()}")
 
 
-def test_q_quits_from_a_fresh_unclicked_session(sidebar_fm):
-    """The baseline: `q` is a plain, Python-dispatched `KeyPressed` nothing
-    has engine focus to swallow yet, so `_wrap_quit`'s own handler sees it
-    and raises straight away."""
+def test_ctrl_q_quits_from_a_fresh_unclicked_session(sidebar_fm):
+    """The baseline: `Ctrl-Q` is a registered accelerator (`fm:accel:quit`,
+    #70), matched by the engine before `_handle` ever sees a plain
+    `KeyPressed`, so `_wrap_quit`'s own handler sees the resulting
+    `_quit_requested` and raises straight away."""
     fm = sidebar_fm
     _wrap_quit(fm)
 
     with pytest.raises(_Quit):
-        _press(fm, {"Char": "q"})
+        _press(fm, {"Char": "q"}, CTRL_Q)
 
 
-def test_q_is_swallowed_by_the_trees_own_typeahead_after_a_click_focuses_it(sidebar_fm):
-    """Documents today's real limit (module doc) rather than silently
-    passing because the assertion is too loose: `q` quits from a fresh
-    session (`test_q_quits_from_a_fresh_unclicked_session`), but once a
-    real click gives the sidebar tree engine focus, its own type-to-jump
-    claims the key first and this app's registered handler never runs at
-    all, so `_Quit` never raises."""
+def test_ctrl_q_quits_even_after_a_sidebar_click_focuses_the_tree(sidebar_fm):
+    """Unlike the bare, unmodified letter this app used to quit on (`q`,
+    removed by #70 -- a plain character the sidebar `Tree`'s own
+    type-to-jump could swallow once a click gave it real engine focus, the
+    module doc's own limit), a chorded accelerator is matched by the
+    engine ahead of any widget's own key handling, so `Ctrl-Q` still quits
+    here."""
     fm = sidebar_fm
     _wrap_quit(fm)
     _click_sidebar_row(fm, "Alpha")
     assert fm.cursor.name == "alpha"
 
-    _press(fm, {"Char": "q"})  # swallowed -- does not raise `_Quit`
+    with pytest.raises(_Quit):
+        _press(fm, {"Char": "q"}, CTRL_Q)
 
 
 def test_navigation_keys_reach_the_app_after_a_sidebar_click(sidebar_fm):
