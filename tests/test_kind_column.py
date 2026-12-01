@@ -28,12 +28,12 @@ def _open_root_tab(fm: FileManager) -> None:
 def _row_names(fm: FileManager) -> list[str]:
     """The grid's painted row order: each row's first (Name) cell, read off
     the painted screen's table region between the header and the pane's
-    blank tail. Names carry the trailing `/` folder marker."""
+    blank tail. No folder name carries a trailing `/` marker."""
     rows: list[str] = []
     for line in fm.app.screen().splitlines():
         if line.lstrip().startswith("Name") or "No file selected" in line:
             continue
-        for token in ("alpha/", "beta/", "logo.png", "readme.txt"):
+        for token in ("alpha", "beta", "logo.png", "readme.txt"):
             if token in line and not line.lstrip().startswith("│▾"):
                 if not rows or rows[-1] != token:
                     rows.append(token)
@@ -55,17 +55,17 @@ def test_the_grid_paints_a_kind_column(tmp_path):
 def test_clicking_the_kind_header_sorts_by_kind_and_then_reverses(tmp_path):
     fm = FileManager(_make_tree(tmp_path / "root"), width=140, height=30)
     _open_root_tab(fm)
-    assert _row_names(fm) == ["alpha/", "beta/", "logo.png", "readme.txt"]
+    assert _row_names(fm) == ["alpha", "beta", "logo.png", "readme.txt"]
 
     fm.step({"DataTable": ["fm:grid:0", {"HeaderClicked": {"col": 3}}]})
 
     # Folders first, then files by kind label: "plain text" sorts before
     # "png image" -- a different file order than the Name sort had.
-    assert _row_names(fm) == ["alpha/", "beta/", "readme.txt", "logo.png"]
+    assert _row_names(fm) == ["alpha", "beta", "readme.txt", "logo.png"]
     assert "Kind ▲" in fm.app.screen(), "no ascending marker on the Kind header"
 
     fm.step({"DataTable": ["fm:grid:0", {"HeaderClicked": {"col": 3}}]})
 
     # Reversed: files before folders, kinds descending, names as tiebreak.
-    assert _row_names(fm) == ["logo.png", "readme.txt", "beta/", "alpha/"]
+    assert _row_names(fm) == ["logo.png", "readme.txt", "beta", "alpha"]
     assert "Kind ▼" in fm.app.screen(), "no descending marker on the Kind header"

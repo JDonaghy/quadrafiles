@@ -23,10 +23,10 @@ reason, and `ops.py` isn't part of this change."""
 
 from __future__ import annotations
 
+from ..fmt import human_mtime, human_size
 from ..fs import Node
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
 from ..theme import _styled_text
-from .details import _human_mtime, _human_size
 
 
 def tooltip_payload(widget_id: str, node: Node) -> dict:
@@ -35,7 +35,7 @@ def tooltip_payload(widget_id: str, node: Node) -> dict:
     only a file gets the second line."""
     lines = [str(node.path)]
     if not node.is_dir:
-        lines.append(f"{_human_size(node.size_bytes)} · {_human_mtime(node.mtime)}")
+        lines.append(f"{human_size(node.size_bytes)} · {human_mtime(node.mtime)}")
     return {"id": widget_id, "text": "\n".join(lines)}
 
 

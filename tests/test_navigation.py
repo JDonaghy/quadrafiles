@@ -33,7 +33,7 @@ def _accel(accel_id: str) -> dict:
 def test_double_clicking_a_folder_navigates_in_place_and_records_history(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
 
-    double_click(fm, *find_row(fm, "alpha/"))
+    double_click(fm, *find_row(fm, "alpha"))
 
     assert len(fm.open) == 1, "a folder opened a new tab instead of navigating in place"
     assert fm.cursor.name == "alpha"

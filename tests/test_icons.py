@@ -2,8 +2,9 @@
 details pane. The TUI backend defaults `nerd_fonts_enabled` off (its own
 conservative default -- see `app.py`'s `_nerd_fonts_enabled` doc), so every
 other suite in this repo exercises the ASCII-fallback half of these markers
-(`"/"` for a folder, `" "` for a file) without ever turning a Nerd Font on.
-This file is the one place that flips it, to cover the glyph half too."""
+(no marker at all -- the row's own Kind cell already says what it is)
+without ever turning a Nerd Font on. This file is the one place that flips
+it, to cover the glyph half too."""
 
 from quadrafiles import FileManager
 from quadrafiles.app import (
@@ -66,7 +67,7 @@ def test_details_row_shows_the_file_codicon_once_nerd_fonts_are_on(tmp_path):
     fm.step(_key_event(DOWN_KEY))
 
     assert f"{_CODICON_FILE_GLYPH} readme.txt" in fm.app.screen()
-    assert f"{_CODICON_FOLDER_GLYPH} alpha/" in fm.app.screen()
+    assert f"{_CODICON_FOLDER_GLYPH} alpha" in fm.app.screen()
 
 
 def test_details_rows_get_type_specific_codicons_once_nerd_fonts_are_on(tmp_path):

@@ -51,10 +51,10 @@ def test_typing_into_the_filter_narrows_the_listing_live(sample_tree):
     _type(fm, "re")
     assert _listing(fm) == ["readme.txt"]
     assert "readme.txt" in fm.app.screen()
-    # The filter narrows the details table only, not the folders-only tree
-    # (which always lists "alpha" with no trailing "/"); "alpha/" is the
-    # table row's own marker for a navigable subfolder.
-    assert "alpha/" not in fm.app.screen()
+    # The filter narrows the details table only -- `alpha` filtered out of
+    # it, and the sidebar (empty under this suite's own `sections=[]`) has
+    # nothing else that would paint the name instead.
+    assert "alpha" not in fm.app.screen()
     assert "Filter: re" in fm.app.screen()
 
 
@@ -70,7 +70,7 @@ def test_escape_clears_the_filter_and_restores_the_full_listing(sample_tree):
     assert fm.edit_mode is None
     assert fm.filter_text == ""
     assert sorted(_listing(fm)) == ["alpha", "beta", "readme.txt"]
-    assert "alpha/" in fm.app.screen()  # the filtered-out row is back on screen
+    assert "alpha" in fm.app.screen()  # the filtered-out row is back on screen
 
 
 def test_enter_closes_the_filter_box_but_keeps_the_query_applied(sample_tree):

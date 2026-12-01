@@ -203,11 +203,18 @@ from quadraui.app import App, Split
 from quadraui.app.hot_reload import HOT_RELOAD_WAKE
 
 # The framework-free leaves this module re-exports for backward compat --
-# `fs.py` (the lazily-scanned model + fs-watch), `search.py` (the search
-# worker), `places.py` (per-OS sidebar places), `tags.py` (macOS color
-# tags). None of those four modules imports `quadraui`; every name below is
-# imported here purely so `from quadrafiles.app import ...` and
-# `enable_hot_reload`'s module-`__dict__` snapshot keep working unchanged.
+# `fmt.py` (display formatting), `fs.py` (the lazily-scanned model + fs-watch),
+# `search.py` (the search worker), `places.py` (per-OS sidebar places),
+# `tags.py` (macOS color tags). None of those five modules imports
+# `quadraui`; every name below is imported here purely so
+# `from quadrafiles.app import ...` and `enable_hot_reload`'s
+# module-`__dict__` snapshot keep working unchanged.
+from .fmt import (
+    human_folder_size,
+    human_kind,
+    human_mtime,
+    human_size,
+)
 from .fs import (
     FS_WATCH_WAKE,
     Node,
@@ -216,6 +223,7 @@ from .fs import (
     _folder_signature,
     _invalid_rename_name,
     _is_under,
+    _natural_key,
     _reparent_paths,
     _safe_mtime,
     _safe_size,
@@ -355,9 +363,8 @@ from .views.details import (
     _codicon_glyph,
     _ellipsize,
     _filter_children,
-    _human_kind,
-    _human_mtime,
-    _human_size,
+    _grid_pane_width_cells,
+    _modified_column_width_cells,
     _preview_header_parts,
     _quantise_cols,
     _quantise_rows,
@@ -1403,7 +1410,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             else:
                 node = self._search_root()
         if not node.is_dir:
-            self.message = f"{node.name} ({_human_size(node.size_bytes)})"
+            self.message = f"{node.name} ({human_size(node.size_bytes)})"
             return
         self._new_tab(node)
 
@@ -1666,7 +1673,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self._navigate(target)  # Explorer: open a folder in place
         else:
             self._set_selected_file(child)
-            self.message = f"opening {child.name} ({_human_size(child.size_bytes)})"
+            self.message = f"opening {child.name} ({human_size(child.size_bytes)})"
             self._open_with_os(child)
 
     def _on_row_context_menu_requested(self, idx: int) -> None:
@@ -2087,7 +2094,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         that's a separate, bigger seam than this pass; see VISION.md's
         backlog) with Kind/Size-or-item-count/Modified/Created/Where/
         Permissions, reusing the exact vocabulary the details grid's own
-        Kind column and `_human_mtime` already use elsewhere. With
+        Kind column and `human_mtime` already use elsewhere. With
         `self._tags_supported` (#54), also shows the current tag and a
         "Tags…" button: `show_overlay("message_dialog", ...)`'s own button row has no
         wrapping (and rejects `tint` outright -- `InvalidDescriptorError`,
@@ -2109,14 +2116,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             ensure_loaded(node)
             size_line = f"Contains: {len(node.children or [])} items"
         else:
-            size_line = f"Size: {_human_size(st.st_size)}"
+            size_line = f"Size: {human_size(st.st_size)}"
         where = node.parent.path if node.parent is not None else node.path.parent
         created = getattr(st, "st_birthtime", st.st_ctime)
         lines = [
-            f"Kind: {_human_kind(node)}",
+            f"Kind: {human_kind(node.name, node.is_dir)}",
             size_line,
-            f"Modified: {_human_mtime(st.st_mtime)}",
-            f"Created: {_human_mtime(created)}",
+            f"Modified: {human_mtime(st.st_mtime)}",
+            f"Created: {human_mtime(created)}",
             f"Where: {where}",
             f"Permissions: {filemode(st.st_mode)}",
         ]
@@ -2317,6 +2324,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # hot-swaps, not just an edit to `app.py`.
     _HOT_RELOAD_DEPENDENCY_MODULES = (
         "quadrafiles.fs",
+        "quadrafiles.fmt",
         "quadrafiles.places",
         "quadrafiles.tags",
         "quadrafiles.search",
