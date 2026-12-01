@@ -306,6 +306,11 @@ def details_table(
         # instead of overwriting the header/first column/last row -- same
         # fix as `TreeStyle.bordered` (JDonaghy/quadraui#2447).
         "bordered": True,
+        # Zebra-stripe every other body row with the theme's own alternate
+        # background (JDonaghy/quadraui#2448) -- every backend honours it;
+        # a 16-color terminal rounds the stripe back to the row's own
+        # color and simply drops it, nothing this app needs to branch on.
+        "striped": True,
         "column_overrides": [None] * len(columns) if column_overrides is None else column_overrides,
     }
 
@@ -610,19 +615,21 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
         return unreadable_leaf(folder, f"fm:grid:{index}")
     children = fm._visible_children(folder)
     is_active = index == fm.active_tab
-    # Suppress both the selection and the focus feedback while the
-    # filter/rename edit box owns the keyboard. Otherwise painting
-    # `selected_idx` lets the pinned upstream's `data_table_key_event`
-    # resolve a plain Enter to `RowActivated` even though the engine's own
-    # focus is still on the table from the click that selected this row,
-    # hijacking the Enter that should commit the edit box instead of
-    # opening the file. Real mouse clicks still reach `RowSelected`/
-    # `RowDoubleClicked` regardless of this, since those come from
+    # The row stays painted as selected while the filter/rename edit box
+    # owns the keyboard -- Finder/Explorer both keep the row highlighted
+    # under an open rename box. Painting `None` here instead bought no
+    # protection against the installed build's own `DataTable` resolving a
+    # plain Enter to `RowActivated`: it keeps its *internal* selection
+    # across frames regardless of what `selected_idx` paints, so an Enter
+    # typed into the rename/filter box right after a real row click still
+    # resolves to that row's `RowActivated` whether this paints its index
+    # or `None` -- the only effect `None` had was the highlight flickering
+    # off and back on around the edit. `has_focus` below stays `False` in
+    # edit mode either way. Real mouse clicks still reach `RowSelected`/
+    # `RowDoubleClicked` regardless of any of this, since those come from
     # `HitDetail::DataTableRow`, not from the painted descriptor.
     selected_idx = (
-        children.index(fm.selected_file)
-        if is_active and fm.selected_file in children and not fm.edit_mode
-        else None
+        children.index(fm.selected_file) if is_active and fm.selected_file in children else None
     )
     search = _search_of(folder)
     return {
