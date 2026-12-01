@@ -24,7 +24,7 @@ from typing import Callable
 from quadraui.app import Split, StatusBar
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
-from ..fs import Node, _sort_key
+from ..fs import Node, _natural_key, _sort_key
 from ..search import _search_of, _where_text
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
@@ -115,10 +115,13 @@ def _mtime_sort_key(node: Node) -> tuple[bool, float]:
     return (node.mtime is None, node.mtime or 0.0)
 
 
-def _kind_sort_key(node: Node) -> tuple[bool, str, str]:
+def _kind_sort_key(node: Node) -> tuple[bool, str, tuple]:
     """Kind ascending (directories first, like every other column), with
-    the name as the tiebreak so rows of one kind keep their Name order."""
-    return (not node.is_dir, human_kind(node.name, node.is_dir).lower(), node.name.lower())
+    the natural (digit-aware) name as the tiebreak -- see `_natural_key` --
+    so rows of one kind keep their Name order, including "file_2" before
+    "file_10" rather than the reverse a plain lexicographic tiebreak
+    would give."""
+    return (not node.is_dir, human_kind(node.name, node.is_dir).lower(), _natural_key(node.name))
 
 
 def _where_sort_key(node: Node) -> tuple[str, str]:
@@ -571,29 +574,48 @@ def _preview_header_parts(node: Node | None) -> tuple[str, str, str]:
 _TABLE_BORDER_INSET = 1.0
 
 
+def _quantise_divider(char_width: float) -> float:
+    """What one fixed-width divider/border cell (a drag-handle column, or
+    `_TABLE_BORDER_INSET`'s own frame row) costs in the viewport's native
+    unit: one TUI column on the TUI (`char_width <= 1.0`), or one
+    character's worth of pixels on a real pixel backend -- the same
+    "surface-native pixels, quantised to a whole TUI column otherwise"
+    story `_quantise_cols` tells for `padding`/`gap`, just for a quantity
+    that is already exactly one cell rather than a `px` constant to
+    convert. A flat `1.0` (this function's own earlier shape) undercounts
+    by roughly `char_width` pixels per divider on a pixel backend, which
+    both callers below need to not do: `_grid_pane_width_cells` would
+    overestimate the remaining pane width, and the border inset in
+    `_modified_column_width_cells` would overestimate the interior --
+    both in the unsafe direction for a value that must never overestimate
+    (see `_grid_pane_width_cells`'s own doc)."""
+    return 1.0 if char_width <= 1.0 else char_width
+
+
 def _grid_pane_width_cells(fm) -> float:
     """Approximate width (character cells on the TUI; the backend's
-    native unit elsewhere) of the active tab's own details pane -- the
-    box `grid_leaf`'s `data_table` is laid out in, before that table's
-    own `bordered` inset. Mirrors how `app._render` nests `fm:split`
-    (sidebar | details-and-preview) and `fm:detail_split` (details |
-    preview): each internal split boundary costs one fixed divider cell
-    (the drag-handle widget) plus one `gap` cell, and the body's own two
-    outer edges cost one `padding` cell each. `_PANE_PADDING_PX` and
-    `_PANE_GAP_PX` are equal (`8.0`), so padding, gap and the divider all
-    quantise to the same cost here regardless of which actually applies
-    at a given edge, which is what makes this formula not need to branch
-    on *which* edge is which.
+    native unit -- pixels -- elsewhere) of the active tab's own details
+    pane -- the box `grid_leaf`'s `data_table` is laid out in, before that
+    table's own `bordered` inset. Mirrors how `app._render` nests
+    `fm:split` (sidebar | details-and-preview) and `fm:detail_split`
+    (details | preview): each internal split boundary costs one fixed
+    divider cell (the drag-handle widget, `_quantise_divider`) plus one
+    `gap` cell, and the body's own two outer edges cost one `padding` cell
+    each. `_PANE_PADDING_PX` and `_PANE_GAP_PX` are equal (`8.0`), so
+    padding, gap and the divider all quantise to the same cost here
+    regardless of which actually applies at a given edge, which is what
+    makes this formula not need to branch on *which* edge is which.
 
     Only ever used to pick a Modified-column date tier the engine's own
     cell-overflow clipping won't truncate (`_modified_column_width_cells`
-    below) -- unlike `preview_column_width_cells`'s own budget for an
+    below, which also converts this pixel-or-column width to a character
+    count) -- unlike `preview_column_width_cells`'s own budget for an
     ellipsis point, this must never *overestimate*, since that would risk
     picking a tier too wide to actually fit; underestimating only picks a
     narrower tier a little earlier than strictly necessary, which is
     harmless."""
     inset = _quantise_cols(_PANE_PADDING_PX, fm._char_width)
-    divider = 1.0  # one drag-handle cell per internal split boundary
+    divider = _quantise_divider(fm._char_width)  # one drag-handle cell per internal split boundary
     body_width = max(1.0, fm._viewport_width - 2 * inset)
     if fm.sidebar_visible:
         remainder = (1.0 - fm.ratio) * max(1.0, body_width - divider - inset)
@@ -605,16 +627,33 @@ def _grid_pane_width_cells(fm) -> float:
 
 
 def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
-    """How many character cells the Modified column actually has to
+    """How many *character cells* the Modified column actually has to
     paint into right now -- `column_overrides[_MODIFIED_COLUMN_INDEX]`
     if the user has dragged that column to a pinned width, else this
     column's own share of `_grid_pane_width_cells`'s Flex pool (any
     *other* pinned column's own width comes out of that pool first, same
     as a real divider drag narrows every column next to it). `extra_column`
     is `True` for a search tab's own fifth (Where) column (#56), which
-    shares the same pool. Feeds `fmt.human_mtime`'s own `width_chars` --
-    see `_grid_pane_width_cells`'s doc for why this only needs to be a
-    conservative approximation, not pixel-exact."""
+    shares the same pool. Feeds `fmt.human_mtime`'s own `width_chars`,
+    which compares it against `len()` of a candidate date string -- a
+    *character* count on every backend, never pixels.
+
+    `_grid_pane_width_cells` and `column_overrides` are both in the
+    viewport's own native unit: TUI columns on the TUI (`fm._char_width
+    <= 1.0`), but pixels on a real pixel backend (`QuiApp.viewport()`'s
+    own doc). Everything in between stays in that native unit -- the
+    border inset and the one-divider-per-column-gap both go through
+    `_quantise_divider` so they're never a whole pixel short when
+    `_grid_pane_width_cells`'s own pixel total is -- and only the final
+    result is converted to a character count, by dividing by
+    `fm._char_width` once, right before returning. Skipping that last
+    division (comparing a pixel count against `len()` directly) is
+    exactly the TUI-only bug this converts away from: a ~150px column
+    would read as "150 chars" wide, the widest date tier would always
+    "fit", and the engine would truncate it mid-value on every native
+    backend -- see `_grid_pane_width_cells`'s own doc for why
+    underestimating the character count here is always safe, same as
+    underestimating the pixel width was."""
     overrides = list(fm.column_overrides)
     weights = list(_COLUMN_FLEX_WEIGHTS)
     if extra_column:
@@ -622,14 +661,21 @@ def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
         weights.append(_WHERE_FLEX_WEIGHT)
     modified_override = overrides[_MODIFIED_COLUMN_INDEX]
     if modified_override is not None:
-        return max(1.0, float(modified_override))
-    fixed_total = sum(ov for ov in overrides if ov is not None)
-    flex_total = sum(w for w, ov in zip(weights, overrides) if ov is None)
-    interior = max(0.0, _grid_pane_width_cells(fm) - 2 * _TABLE_BORDER_INSET)
-    content = max(0.0, interior - (len(weights) - 1) - fixed_total)  # one divider cell between each column
-    if flex_total <= 0:
-        return max(1.0, content)
-    return max(1.0, content * (_COLUMN_FLEX_WEIGHTS[_MODIFIED_COLUMN_INDEX] / flex_total))
+        width = max(1.0, float(modified_override))
+    else:
+        fixed_total = sum(ov for ov in overrides if ov is not None)
+        flex_total = sum(w for w, ov in zip(weights, overrides) if ov is None)
+        divider = _quantise_divider(fm._char_width)
+        border_inset = divider * _TABLE_BORDER_INSET
+        interior = max(0.0, _grid_pane_width_cells(fm) - 2 * border_inset)
+        content = max(0.0, interior - (len(weights) - 1) * divider - fixed_total)
+        if flex_total <= 0:
+            width = max(1.0, content)
+        else:
+            width = max(1.0, content * (_COLUMN_FLEX_WEIGHTS[_MODIFIED_COLUMN_INDEX] / flex_total))
+    if fm._char_width > 1.0:
+        return max(1.0, width / fm._char_width)
+    return width
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:

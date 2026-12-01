@@ -40,8 +40,9 @@ def _listing(fm: FileManager) -> list[str]:
 # --- filter/search ------------------------------------------------------
 
 
-def test_typing_into_the_filter_narrows_the_listing_live(sample_tree):
+def test_typing_into_the_filter_narrows_the_listing_live(sample_tree, h):
     fm = FileManager(sample_tree)
+    ui = h(fm)
     _open_root_tab(fm)
     assert sorted(_listing(fm)) == ["alpha", "beta", "readme.txt"]
 
@@ -51,10 +52,12 @@ def test_typing_into_the_filter_narrows_the_listing_live(sample_tree):
     _type(fm, "re")
     assert _listing(fm) == ["readme.txt"]
     assert "readme.txt" in fm.app.screen()
-    # The filter narrows the details table only -- `alpha` filtered out of
-    # it, and the sidebar (empty under this suite's own `sections=[]`) has
-    # nothing else that would paint the name instead.
-    assert "alpha" not in fm.app.screen()
+    # The filter narrows the details table's own rows only -- checked
+    # against the table's row texts rather than a bare screen substring, so
+    # this can't pass for the wrong reason if "alpha" ever showed up
+    # elsewhere on screen (a tmp path, a breadcrumb, a status message).
+    row_texts = ui.find(role="data_table").row_texts
+    assert not any("alpha" in t for t in row_texts), row_texts
     assert "Filter: re" in fm.app.screen()
 
 
