@@ -185,14 +185,12 @@ from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
 from quadraui.app import App, Split
-from quadraui.app.hot_reload import (
-    HOT_RELOAD_WAKE,
-    ModuleWatcher,
-    rebind_callable,
-    reload_modules,
-    resolve_modules,
-    restore_modules,
-)
+
+# Unused directly in this module's own code since hot reload moved onto
+# `self.app` (`quadraui.app.App` claims the wake itself -- `_handle`'s own
+# doc) -- re-exported so `from quadrafiles.app import HOT_RELOAD_WAKE`
+# (tests driving the watcher thread's wake directly) keeps working.
+from quadraui.app.hot_reload import HOT_RELOAD_WAKE
 
 # The framework-free leaves this module re-exports for backward compat --
 # `fs.py` (the lazily-scanned model + fs-watch), `search.py` (the search
@@ -763,26 +761,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # by `_set_selected_file` -- see that method for why `_render` only
         # reads this instead of reading+decoding the file itself every frame.
         self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
-        # Hot-reload state (off by default -- `enable_hot_reload` turns it on).
-        # The render/handler the engine is given below are trampolines that
-        # re-resolve `self._render_frame`/`self._handle` on every call, so a
-        # reload only has to swap `self.__class__` and never re-register into
-        # `QuiApp` (which a reload triggered from inside an event dispatch
-        # could not do anyway -- reentrant borrow).
-        self.reload_error: BaseException | None = None  # last failed reload, shown in the status bar
-        self.reload_count = 0            # successful reloads so far
-        self._hr_watcher: ModuleWatcher | None = None
-        self._hr_thread: tuple[threading.Event, threading.Thread] | None = None
-        self._hr_rollback = None         # armed for the first frame after a reload
         # Filesystem-watch state (off by default -- `enable_fs_watch` turns it
         # on; see that method's own doc for why this app doesn't start it
         # here unconditionally).
         self._fw_watcher: _FolderSnapshot | None = None
         self._fw_thread: tuple[threading.Event, threading.Thread] | None = None
-        # `quadraui.app.App` around `_render_frame`'s own layout tree,
-        # dispatched through `_handle` for whatever no typed node's own
-        # callback claims first (see the module doc's "Replace the
-        # `QuiApp(render=…)` construction" note and `_handle`'s own doc).
+        # `quadraui.app.App` around `_render`'s own layout tree, dispatched
+        # through `_handle` for whatever no typed node's own callback claims
+        # first (see the module doc's "Replace the `QuiApp(render=…)`
+        # construction" note and `_handle`'s own doc). `view`/`on_event` are
+        # bound methods, not lambdas: `App.reload()` (the hot-reload section
+        # below) rebinds a bound method's `__self__.__class__` to the
+        # reloaded class of the same name, which is exactly the swap this
+        # instance needs and the one thing a lambda closing over `self`
+        # could not give it.
+        #
         # `quit_keys=False`: this app's own q/Escape-quits-the-real-run-loop
         # story is `_wrap_quit`/`_real_run`'s, unchanged from before this
         # class used `App` at all -- `App`'s own built-in quit-key handling
@@ -790,8 +783,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.app = App(
             width,
             height,
-            view=lambda: self._render_frame(),
-            on_event=lambda event: self._handle(event),
+            view=self._render,
+            on_event=self._handle,
             quit_keys=False,
         )
         # Obtained here, from top-level code: `actions()` is the only way the
@@ -801,12 +794,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # Obtained here too, same "once, from top-level code, shared with
         # the handler" story `self.actions` has: `_on_hover_entered` posts
         # the delayed show/auto-dismiss timers this section's own doc
-        # describes through this handle, and `enable_hot_reload`'s watcher
-        # thread posts its wake through it. `self.app.qui.waker()`, not
-        # `App`'s own (private) `_waker` -- `App` exposes no public
-        # `waker()` of its own, but `QuiApp.waker()` is a handle onto the
-        # same underlying wake queue either way, safe to obtain more than
-        # once.
+        # describes through this handle, and `enable_fs_watch`'s watcher
+        # thread posts its wake through it (hot reload's own watcher thread
+        # is `self.app`'s, with its own waker handle on the same queue).
+        # `self.app.qui.waker()`, not `App`'s own (private) `_waker` --
+        # `App` exposes no public `waker()` of its own, but `QuiApp.waker()`
+        # is a handle onto the same underlying wake queue either way, safe
+        # to obtain more than once.
         self.waker = self.app.qui.waker()
         self._line_height = self.app.qui.line_height()
         self._chrome_line_height = self.app.qui.chrome_line_height()
@@ -2269,19 +2263,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # --- hot reload ----------------------------------------------------------
     #
     # Off by default; `quadrafiles --reload` turns it on (see cli.py). The
-    # building blocks come from `quadraui.app.hot_reload` (shipped inside the
-    # `quadraui` wheel): a `ModuleWatcher` stats the watched modules' source
-    # files, a daemon thread posts `HOT_RELOAD_WAKE` through the app's waker
-    # when one changes, and the wake event -- dispatched on the run loop's own
-    # thread -- does the re-import there. `QuiApp` itself has no
-    # `enable_hot_reload` (that lives on the `quadraui.app.App` wrapper), so
-    # this class wires the same pieces directly. What survives a reload:
+    # mechanics -- a `ModuleWatcher` stating the watched modules' source
+    # files, a daemon thread posting `HOT_RELOAD_WAKE` through the waker on a
+    # change, the re-import, the rollback on a broken edit -- all live on
+    # `self.app` (`quadraui.app.App`, the app layer's own `enable_hot_reload`/
+    # `reload`/`reload_if_changed`), not on this class: these methods are thin
+    # pass-throughs that just supply this app's own default watch list.
+    # `view`/`on_event` are bound methods (`__init__`'s own doc on `self.app`
+    # construction), so `App.reload()`'s swap -- point the bound instance's
+    # `__class__` at the reloaded class of the same qualified name -- lands on
+    # `self` directly; there is no separate render trampoline to re-resolve
+    # anything. What survives a reload:
     #
     #   * Everything on `self` -- the lazily built model, open tabs, cursor,
     #     filter/sort state. A reload only swaps `self.__class__` for the
     #     reloaded class of the same name; every attribute already on the
-    #     instance stays put, and the trampolines registered in `__init__`
-    #     pick the new code up on their next call.
+    #     instance stays put.
     #   * Framework widget state -- scroll offsets, the dragged split ratios,
     #     the active tab -- lives in the engine, keyed by widget id, and is
     #     never touched.
@@ -2308,121 +2305,55 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         up with no input; with `interval=None` nothing happens until
         `reload_if_changed()` is called (the shape tests use). Calling this
         again replaces the watch list."""
-        self.disable_hot_reload()
         if not modules:
             modules = (
                 *self._HOT_RELOAD_DEPENDENCY_MODULES,
                 sys.modules[type(self).__module__],
             )
-        self._hr_watcher = ModuleWatcher(resolve_modules(modules))
-        if interval is not None:
-            stop = threading.Event()
-            thread = threading.Thread(
-                target=self._watch_loop,
-                args=(self.waker, interval, stop),
-                name="quadrafiles-hot-reload",
-                daemon=True,
-            )
-            self._hr_thread = (stop, thread)
-            thread.start()
+        self.app.enable_hot_reload(*modules, interval=interval)
 
     def disable_hot_reload(self) -> None:
         """Stop watching (and stop the watcher thread, if any)."""
-        if self._hr_thread is not None:
-            stop, thread = self._hr_thread
-            stop.set()
-            thread.join(timeout=2.0)
-            self._hr_thread = None
-        self._hr_watcher = None
-
-    def _watch_loop(self, waker, interval: float, stop: threading.Event) -> None:
-        """Post a `HOT_RELOAD_WAKE` on every tick a change sits undrained. A
-        wake already in flight covers edits landing before the pump drains it
-        (the reload reads the file as it then is), and once a wake does get
-        dispatched `reload()` re-snapshots the watcher -- even when the
-        re-import fails -- so an unchanged file goes quiet and the posts stop.
-
-        Posting per tick instead of once per distinct change is the safety
-        half: a backend that drops or coalesces a wake (observed live on the
-        macOS native loop, where an idle window never dispatched one) left
-        the single posted wake consumed, `changed()` permanently True, and
-        the watch dead for the rest of the session -- the reload that
-        re-arms the watcher never ran, so no further wake was ever posted.
-        Repeated posts make the next tick heal that; each extra wake is
-        cheap, since `reload_if_changed` no-ops once the watcher re-arms."""
-        while not stop.wait(interval):
-            watcher = self._hr_watcher
-            if watcher is None or not watcher.changed():
-                continue
-            waker.post(HOT_RELOAD_WAKE)
+        self.app.disable_hot_reload()
 
     def reload_if_changed(self) -> bool:
         """`reload()` when a watched source file changed since the last check,
         else `False`. Needs `enable_hot_reload()` first."""
-        if self._hr_watcher is None:
-            raise RuntimeError("enable_hot_reload() has not been called")
-        if not self._hr_watcher.changed():
-            return False
-        return self.reload()
+        return self.app.reload_if_changed()
 
     def reload(self) -> bool:
         """Re-import every watched module now and point this instance at the
         new code. On a broken edit the previous code stays in place, the
         exception lands on `reload_error`, and this returns `False`. `True`
         means the re-import and the class swap succeeded -- a render that
-        raises with the new code is rolled back in `_render_frame` instead, so
-        read `reload_error` after the next frame, not this return value, to
-        know a reload stuck."""
-        watcher = self._hr_watcher
-        if watcher is None:
-            raise RuntimeError("enable_hot_reload() has not been called")
-        modules = watcher.modules
-        watcher.snapshot()
-        try:
-            saved = reload_modules(modules)
-        except Exception as exc:  # a broken edit must not take the app down
-            self.reload_error = exc
-            return False
-        reloaded = {m.__name__: m for m in modules}
-        rebound: dict = {}
+        raises with the new code is rolled back instead, so read
+        `reload_error` after the next frame, not this return value, to know a
+        reload stuck."""
+        return self.app.reload()
 
-        def rollback() -> None:
-            restore_modules(saved)
-            for instance, cls in rebound.values():
-                instance.__class__ = cls
+    @property
+    def reload_error(self) -> BaseException | None:
+        """Last failed reload, shown in the status bar; `None` once a later
+        reload succeeds. Lives on `self.app` -- see the section doc above.
 
-        try:
-            # The one swap: `rebind_callable` points `self.__class__` at the
-            # reloaded class of the same qualified name (recording the old one
-            # for `rollback`); the trampolines take it from there. The
-            # re-resolved bound method it returns is never registered -- the
-            # trampolines already re-resolve per call.
-            rebind_callable(self._render, reloaded, rebound)
-        except Exception as exc:
-            rollback()
-            self.reload_error = exc
-            return False
-        self._hr_rollback = rollback
-        self.reload_error = None
-        self.reload_count += 1
-        return True
+        `self.app` itself does not exist yet the very first time this is
+        read: constructing it (`App(..., view=self._render, ...)`, below)
+        renders frame 0 synchronously, inside `QuiApp`'s own constructor,
+        before the `self.app = App(...)` assignment that follows it
+        completes -- the same ordering `_status_fg`'s own placeholder
+        handles. No reload is possible before `self.app` exists, so `None`
+        is the correct answer there, not a missing-attribute crash."""
+        app = self.__dict__.get("app")
+        return None if app is None else app.reload_error
 
-    def _render_frame(self) -> dict:
-        """The `view=` callback `App` calls: `_render` plus the hot-reload
-        safety net. The first frame after a reload runs with a rollback
-        armed; if the new code raises there, the previous module
-        namespaces and class go back, `reload_error` records why, and that
-        frame renders with the last good code."""
-        rollback, self._hr_rollback = self._hr_rollback, None
-        if rollback is None:
-            return self._render()
-        try:
-            return self._render()
-        except Exception as exc:
-            rollback()
-            self.reload_error = exc
-            self.reload_count -= 1
-            return self._render()
+    @property
+    def reload_count(self) -> int:
+        """Successful reloads so far, shown in the status bar as live proof a
+        save took and session state is intact. Lives on `self.app` --
+        `reload_error`'s own doc explains the `self.app`-does-not-exist-yet
+        guard below."""
+        app = self.__dict__.get("app")
+        return 0 if app is None else app.reload_count
 
     # --- filesystem watch ------------------------------------------------------
     #
@@ -2688,19 +2619,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
         whatever event no typed node's own callback claimed first (a
-        global key, a hot-reload/search/fs-watch wake, a raw `DataTable`/
-        `Tree`/`TabBar`/`menu_bar`/`SplitDividerDragged` event -- none of
-        those widgets are typed nodes with a registered callback, so every
-        one of their events still arrives here, same as before this class
-        used `App` at all).
+        global key, a search/fs-watch wake, a raw `DataTable`/`Tree`/
+        `TabBar`/`menu_bar`/`SplitDividerDragged` event -- none of those
+        widgets are typed nodes with a registered callback, so every one of
+        their events still arrives here, same as before this class used
+        `App` at all). A hot-reload wake never reaches here: `self.app`
+        claims `HOT_RELOAD_WAKE` and calls its own `reload_if_changed()`
+        before this fallback would ever run (`App._handle_event`, the
+        `quadraui.app.hot_reload` module doc).
 
-        A hot-reload or filesystem-watch wake from one of the watcher
-        threads runs its own reaction first (on the dispatch thread, as it
-        must be), then `_dispatch` does the real work, then `_after_event`
-        (prime the native chrome, sync the window title, check for a
-        pending quit) runs the same way it does after a typed node's own
-        callback claims the event instead -- see that method's own doc for
-        why both paths need it.
+        A filesystem-watch wake from its own watcher thread runs its own
+        reaction first (on the dispatch thread, as it must be), then
+        `_dispatch` does the real work, then `_after_event` (prime the
+        native chrome, sync the window title, check for a pending quit)
+        runs the same way it does after a typed node's own callback claims
+        the event instead -- see that method's own doc for why both paths
+        need it.
 
         `_real_run` (off by default, `_wrap_quit`'s own doc) raises `_Quit`
         on a bare `q`/Escape -- the same unwind `run_tui()`/`run_native()`
@@ -2713,10 +2647,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             key = _event_key(event) if isinstance(event, dict) else None
             if self.edit_mode is None and key in ("q", "Escape"):
                 raise _Quit
-        if isinstance(event, dict) and event.get("User") == HOT_RELOAD_WAKE:
-            if self._hr_watcher is not None:
-                self.reload_if_changed()
-            return
         if isinstance(event, dict) and event.get("User") == SEARCH_WAKE:
             self._drain_searches()
             return

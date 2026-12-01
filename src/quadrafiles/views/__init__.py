@@ -1,6 +1,6 @@
 """View builders for `quadrafiles`'s single `App(view=...)` entry point.
 
-`FileManager._render`/`_render_frame` (`app.py`) compose the whole frame
+`FileManager._render` (`app.py`) composes the whole frame
 from these per-region builders every call, the way `quadraui.app.App`'s own
 `view()` contract expects. Each sibling module owns one region's
 descriptors, moved out of `app.py` unchanged:
