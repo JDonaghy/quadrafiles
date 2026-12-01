@@ -1,9 +1,9 @@
 """Black-box coverage for Explorer-style browsing in the tabs: opening a
 folder navigates the tab in place (with Back/Forward history), Up selects the
 folder you came from, the address bar's breadcrumbs jump to an ancestor,
-`t`/`w` open and close tabs (the last one stays), and the safety rules --
-nothing selected means nothing to trash, and a trashed folder a tab is
-showing moves that tab to its parent."""
+Ctrl-T/Ctrl-W open and close tabs (the last one stays -- plain `t`/`w` no
+longer do, #70), and the safety rules -- nothing selected means nothing to
+trash, and a trashed folder a tab is showing moves that tab to its parent."""
 
 import os
 import sys
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import activate_child, double_click, find_row
-from quadrafiles import FileManager
+from quadrafiles import FileManager, keymap
 from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
 from quadrafiles.views import chrome
 
@@ -21,6 +21,13 @@ BACKSPACE_KEY = {"Named": "Backspace"}
 
 def _char(c: str) -> dict:
     return _key_event({"Char": c})
+
+
+def _accel(accel_id: str) -> dict:
+    """A real `Accelerator` event for `accel_id` -- the chord path
+    `keymap.COMMANDS` registers, same shape `test_file_ops.py`'s own
+    `_accel` helper builds."""
+    return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
 
 
 def test_double_clicking_a_folder_navigates_in_place_and_records_history(sample_tree):
@@ -59,10 +66,57 @@ def test_back_with_no_history_says_so(sample_tree):
     assert "nothing to go back to" in fm.app.screen()
 
 
+def _meta_key(key: dict) -> dict:
+    """A real `KeyPressed` with the Cmd/Super modifier -- the engine's own
+    accelerator matching turns this into the registered `Accelerator` for
+    whichever mac chord it matches (`keymap.py`'s own doc on why
+    registration is lenient regardless of `keymap.context()`)."""
+    return {
+        "KeyPressed": {
+            "key": key,
+            "modifiers": {"shift": False, "ctrl": False, "alt": False, "cmd": True},
+            "repeat": False,
+        }
+    }
+
+
+def test_super_up_and_super_bracket_navigate_on_a_simulated_macos_host(sample_tree, monkeypatch):
+    """#70: the mac-context chords (Cmd-Up/Cmd-[) fire the same Enclosing
+    Folder/Back commands as the TUI's own Alt-Up/Backspace -- simulated by
+    pointing `keymap._NATIVE_BACKEND` at `"macos"` (the same *built*-feature
+    constant `cli.py`'s own native-only chrome decisions read, not the host
+    OS actually running this test; `keymap.context()`'s own doc)."""
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "macos")
+    assert keymap.context() == keymap.MAC
+    fm = FileManager(sample_tree / "alpha", width=120, height=30)
+
+    fm.step(_meta_key({"Named": "Up"}))
+    assert fm.cursor.path == sample_tree
+    assert fm.selected_file is not None and fm.selected_file.name == "alpha"
+
+    activate_child(fm, "alpha")
+    assert fm.cursor.name == "alpha"
+
+    fm.step(_meta_key({"Char": "["}))
+    assert fm.cursor.path == sample_tree
+
+
 def test_left_goes_up_and_selects_the_folder_we_came_from(sample_tree):
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
 
     fm.step(_key_event(LEFT_KEY))
+
+    assert fm.cursor.path == sample_tree
+    assert fm.selected_file is not None and fm.selected_file.name == "alpha"
+
+
+def test_alt_up_goes_up_and_selects_the_folder_we_came_from(sample_tree):
+    """#70's TUI chord for Enclosing Folder (`fm:accel:enclosing_folder_alt`
+    -- every host OS, since a terminal binds Cmd itself; `keymap.py`'s own
+    "TUI degradation" doc)."""
+    fm = FileManager(sample_tree / "alpha", width=120, height=30)
+
+    fm.step(_accel("fm:accel:enclosing_folder_alt"))
 
     assert fm.cursor.path == sample_tree
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
@@ -96,11 +150,11 @@ def test_the_address_bar_shows_the_path_as_breadcrumbs(sample_tree):
     assert "alpha" in fm.app.screen()
 
 
-def test_t_opens_a_tab_w_closes_it_and_the_last_tab_stays(sample_tree):
+def test_ctrl_t_opens_a_tab_ctrl_w_closes_it_and_the_last_tab_stays(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # select alpha
 
-    fm.step(_char("t"))
+    fm.step(_accel("fm:accel:new_tab"))
     assert [n.name for n in fm.open] == [sample_tree.name, "alpha"]
     assert fm.active_tab == 1
     assert "notes.txt" in fm.app.screen()
@@ -108,12 +162,21 @@ def test_t_opens_a_tab_w_closes_it_and_the_last_tab_stays(sample_tree):
     fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})
     assert fm.active_tab == 0 and fm.cursor.path == sample_tree
 
-    fm.step(_char("w"))
+    fm.step(_accel("fm:accel:close_tab"))
     assert [n.name for n in fm.open] == ["alpha"]
 
-    fm.step(_char("w"))
+    fm.step(_accel("fm:accel:close_tab"))
     assert len(fm.open) == 1, "the last tab closed"
     assert "the last tab stays open" in fm.app.screen()
+
+
+def test_typing_a_bare_t_no_longer_opens_a_tab(sample_tree):
+    """#70: plain letters are commands no longer -- typing `t` is now free
+    for type-to-select (the engine's own `DataTable`/`Tree` type-to-jump,
+    `_open_table_selection_or_cursor`'s own doc)."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_char("t"))
+    assert len(fm.open) == 1, "a bare 't' must not have opened a new tab"
 
 
 def test_no_argument_opens_the_home_folder():
@@ -131,7 +194,7 @@ def test_delete_with_nothing_selected_does_nothing(sample_tree):
 def test_trashing_a_folder_a_tab_shows_moves_that_tab_to_its_parent(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha
-    fm.step(_char("t"))  # alpha in a second tab
+    fm.step(_accel("fm:accel:new_tab"))  # alpha in a second tab
     fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})
     fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha again
 

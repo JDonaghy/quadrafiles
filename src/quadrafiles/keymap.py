@@ -1,0 +1,425 @@
+"""One command table every chord in the app comes from: an id, a label, a
+handler, an enabled predicate, and the real accelerators that fire it,
+tagged by which host context sends them. `app.py`'s `__init__` registers
+every `Accel` here through `QuiApp.register_accelerator` (C15); `_menu_bar`
+(`views/chrome.py`) reads a command's `Accel` for the resolved `context()`
+back out as a menu item's own `key_equivalent`, so a menu's shortcut hint
+and the chord that actually fires it can never drift apart; `app.py`'s help
+overlay (`?`/F1) lists every command's own `tui` chords the same way.
+
+Three contexts, matching the table in the issue this module was written
+for: `MAC` (a `run_native()` AppKit window), `WIN_LINUX` (a `run_native()`
+GTK/Win32 window), `TUI` (`run_tui()`, on every host OS -- see the module
+doc's "TUI degradation" note: a terminal binds Cmd-chords itself, so the
+TUI column never uses one, even on macOS). `context()` resolves from
+`_NATIVE_BACKEND`, the same *built* feature flag `cli.py`/`app.py` already
+read for native-only chrome decisions (`native_window_chrome`,
+`native_tray`) -- not the host OS, and not which `run_*()` a caller ends up
+choosing (this app has no way to know that before `register_accelerator`
+needs an answer, in `__init__`, ahead of either run call). A TUI session on
+an actual macOS/Windows native build therefore still shows/registers this
+module's `WIN_LINUX`/`TUI`-context chords only through the ordinary lenient
+registration below, same as a true `WIN_LINUX` host would -- the one
+documented gap this simplification leaves is that such a session's *menu*
+would still show the native-context hint text if it painted a menu bar at
+all (it doesn't try to: a real terminal run never opens one).
+
+Accelerator registration is lenient, same as it always has been in this
+app (see the pre-existing `ACCELERATORS` list this module replaces): every
+`Accel` below is registered unconditionally, wrapped in a backend-rejects-
+this-chord `try`/`except` by the caller, regardless of which `context()`
+the chord is tagged for. A real keyboard never sends a chord the active
+backend doesn't understand (no physical Cmd key off macOS, no terminal
+that forwards Cmd at all -- see the TUI-degradation note again), so an
+inapplicable registration just never fires; `context()` only matters for
+*display* (the menu's `key_equivalent`, the help overlay's TUI column) and
+for the one exception called out on `COPY_ACCEL_ID`'s own doc.
+
+Universal `KeyBinding` variants (`quadraui.wire.KeyBinding`'s bare
+`Literal['Copy', 'Paste', 'Find', 'Close', 'Undo', 'Quit', ...]` forms,
+confirmed against the installed build: resolve to `Ctrl+<letter>` off a
+real native backend, the host's own `Cmd`/`Ctrl` convention on one) are
+used wherever one fits the command's own real-world meaning -- `Copy`,
+`Paste`, `Find`, `Close` (for Close Tab), `Undo`, `Quit`. They are not used
+for `New Folder` (Finder/Explorer/Nautilus's own chord there is
+Cmd/Ctrl-Shift-N, not the plain `New` a universal variant would resolve
+to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
+"activate the selected row", not the "show a file-open dialog" a universal
+`Open` means) -- those stay per-OS `Literal` chords, matching the table the
+issue this module implements wrote out cell by cell.
+
+Commands whose feature has not landed in this app yet (multi-select/Mark,
+Quick Look, Select All, Cut, Redo, a toggleable "show hidden", Go to
+Folder, next/prev tab, opening the menu bar itself rather than a row's
+context menu) are simply absent here, not wired to an inert chord -- see
+the issue's own "Commands whose feature has not landed yet" rule."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .app import FileManager
+
+try:
+    # The *built* native backend, if any -- "macos" / "gtk" / "win" / `None`
+    # for a terminal-only build. Not the host OS: see the module doc.
+    from quadraui._quadraui import _NATIVE_BACKEND
+except ImportError:  # pragma: no cover - defensive, see `app.py`'s own doc
+    _NATIVE_BACKEND = None
+
+MAC = "mac"
+WIN_LINUX = "win_linux"
+TUI = "tui"
+
+
+def context() -> str:
+    """Which column of the issue's table this process is -- re-reads
+    `_NATIVE_BACKEND` fresh every call (a plain module attribute, not
+    cached into anything), so a test can monkeypatch
+    `quadrafiles.keymap._NATIVE_BACKEND` to simulate a host other than the
+    one this interpreter actually runs on, same trick `cli.py`'s own
+    `_NATIVE_BACKEND`-driven `native_window_chrome`/`native_tray` already
+    rely on for the same "built feature, not host OS" reason."""
+    if _NATIVE_BACKEND == "macos":
+        return MAC
+    if _NATIVE_BACKEND in ("gtk", "win"):
+        return WIN_LINUX
+    return TUI
+
+
+# The universal `KeyBinding` names this table uses -- see the module doc.
+# Passed to `register_accelerator`/a menu's `key_equivalent` as a bare
+# string rather than wrapped in `{"Literal": ...}`.
+_UNIVERSAL = frozenset({"Copy", "Paste", "Find", "Close", "Undo", "Quit"})
+
+# What the installed quadraui build's own generic (non-native) renderer
+# shows for each universal name -- confirmed empirically against the
+# pinned build (`QuiApp.screen()` on a `menu_bar` item whose
+# `key_equivalent` is that bare name) rather than guessed, since this
+# module has no way to ask the engine for it outside a real render. Used
+# only by `display()`, for the help overlay's own plain-text rows; a menu
+# item's `key_equivalent` hands the engine the universal name itself and
+# lets it render the right text for whichever backend is actually live.
+_UNIVERSAL_DISPLAY = {
+    "Copy": "Ctrl+C",
+    "Paste": "Ctrl+V",
+    "Find": "Ctrl+F",
+    "Close": "Ctrl+W",
+    "Undo": "Ctrl+Z",
+    "Quit": "Ctrl+Q",
+}
+
+_MOD_NAMES = {"cmd": "Cmd", "ctrl": "Ctrl", "shift": "Shift", "alt": "Alt"}
+
+
+def binding(chord: str) -> dict | str:
+    """The `register_accelerator`/`key_equivalent` `"binding"` value for one
+    chord string from an `Accel` -- a bare universal name verbatim, else a
+    `{"Literal": ...}`."""
+    return chord if chord in _UNIVERSAL else {"Literal": chord}
+
+
+def display(chord: str) -> str:
+    """Human-readable text for one chord -- the help overlay's own
+    plain-text rows. A menu's shortcut hint never calls this: it hands the
+    engine the same `binding()` value through `key_equivalent` and lets the
+    engine's own renderer produce the text, which is how `Ctrl+Shift+N`/
+    `Shift+Super+N`-style capitalization was confirmed in the first place."""
+    if chord in _UNIVERSAL:
+        return _UNIVERSAL_DISPLAY[chord]
+    *mods, key = chord.split("+")
+    parts = [_MOD_NAMES.get(mod, mod) for mod in mods]
+    parts.append(key.upper() if len(key) == 1 else key)
+    return "+".join(parts)
+
+
+def _always_enabled(fm: "FileManager") -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class Accel:
+    """One real accelerator: its stable `register_accelerator` id, the
+    chord or universal name that fires it, and which context(s) a real
+    keyboard actually sends it in (display/menu-selection only -- see the
+    module doc on why registration itself does not gate on this)."""
+
+    id: str
+    chord: str
+    contexts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Command:
+    """One entry in the table: `run(fm)` is what firing it does, `enabled(fm)`
+    whether it should (a disabled command still shows in the help overlay,
+    greyed out is a menu-item concern this app's menu does separately via
+    `"disabled"`). `accelerators` are the chords this app registers with
+    the engine and that a menu's `key_equivalent` points at; `tui` is the
+    help overlay's own TUI-column text -- deliberately separate from
+    `accelerators`, since some of it (`Enter`, `Backspace`, `Left`, the
+    already-registered `Delete`/`F2`) must *not* be re-registered here (an
+    unmodified `Enter`/`Backspace` claimed as a global accelerator would
+    steal the very keystroke the rename/filter box commits/erases with --
+    see `app.py`'s own `ACCELERATORS`-equivalent doc on exactly that
+    failure mode) even though it is still worth listing for `?`/F1."""
+
+    id: str
+    label: str
+    run: Callable[["FileManager"], None]
+    enabled: Callable[["FileManager"], bool] = field(default=_always_enabled)
+    accelerators: tuple[Accel, ...] = ()
+    tui: tuple[str, ...] = ()
+
+    def accel_for(self, ctx: str) -> Accel | None:
+        """The accelerator this command fires through in context `ctx`, for
+        a menu item's own `key_equivalent` -- `None` if it has none there
+        (nothing to show)."""
+        for accel in self.accelerators:
+            if ctx in accel.contexts:
+                return accel
+        return None
+
+    def tui_display(self) -> str:
+        """The help overlay's own TUI-column text: every `tui` chord,
+        human-formatted and comma-joined, or an em dash for a command with
+        none (Forward has no bare key the way Back's `Backspace` is)."""
+        return ", ".join(display(chord) for chord in self.tui) or "—"
+
+
+COMMANDS: tuple[Command, ...] = (
+    Command(
+        "fm:accel:open",
+        "Open",
+        run=lambda fm: fm._open_table_selection_or_cursor(),
+        accelerators=(
+            Accel("fm:accel:open_mac_down", "cmd+Down", (MAC,)),
+            Accel("fm:accel:open_mac_o", "cmd+o", (MAC,)),
+        ),
+        tui=("Enter",),
+    ),
+    Command(
+        "fm:accel:enclosing_folder",
+        "Enclosing Folder",
+        run=lambda fm: fm._go_up(),
+        accelerators=(
+            Accel("fm:accel:enclosing_folder_mac", "cmd+Up", (MAC,)),
+            Accel("fm:accel:enclosing_folder_alt", "alt+Up", (WIN_LINUX, TUI)),
+        ),
+        tui=("alt+Up", "Left"),
+    ),
+    Command(
+        "fm:accel:back",
+        "Back",
+        run=lambda fm: fm._go_back(),
+        accelerators=(
+            Accel("fm:accel:back_mac", "cmd+[", (MAC,)),
+            Accel("fm:accel:back_alt", "alt+Left", (WIN_LINUX, TUI)),
+        ),
+        tui=("Backspace", "alt+Left"),
+    ),
+    Command(
+        "fm:accel:forward",
+        "Forward",
+        run=lambda fm: fm._go_forward(),
+        accelerators=(
+            Accel("fm:accel:forward_mac", "cmd+]", (MAC,)),
+            Accel("fm:accel:forward_alt", "alt+Right", (WIN_LINUX, TUI)),
+        ),
+        tui=("alt+Right",),
+    ),
+    Command(
+        "fm:accel:trash",
+        "Move to Trash",
+        run=lambda fm: fm._request_delete(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(Accel("fm:accel:delete", "Delete", (MAC, WIN_LINUX, TUI)),),
+        tui=("Delete",),
+    ),
+    Command(
+        "fm:accel:new_folder",
+        "New Folder",
+        run=lambda fm: fm._new_folder(),
+        accelerators=(
+            Accel("fm:accel:new_folder_cmd", "cmd+shift+n", (MAC,)),
+            Accel("fm:accel:new_folder", "ctrl+shift+n", (WIN_LINUX,)),
+            Accel("fm:accel:new_folder_f7", "F7", (TUI,)),
+        ),
+        tui=("F7",),
+    ),
+    Command(
+        "fm:accel:get_info",
+        "Get Info",
+        run=lambda fm: fm._request_get_info(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(
+            Accel("fm:accel:get_info_cmd", "cmd+i", (MAC,)),
+            # `ctrl+i` predates this table (the issue's own column for Get
+            # Info is Alt-Enter, not Ctrl-I) -- kept registered under its
+            # historical id for backward compatibility; `contexts=()` means
+            # no menu/help-overlay column ever shows it.
+            Accel("fm:accel:get_info", "ctrl+i", ()),
+            Accel("fm:accel:get_info_alt_enter", "alt+Enter", (WIN_LINUX, TUI)),
+        ),
+        tui=("alt+Enter",),
+    ),
+    Command(
+        "fm:accel:rename",
+        "Rename",
+        run=lambda fm: fm._start_rename(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(Accel("fm:accel:rename", "F2", (MAC, WIN_LINUX, TUI)),),
+        tui=("F2",),
+    ),
+    Command(
+        "fm:accel:new_tab",
+        "New Tab",
+        run=lambda fm: fm._open(),
+        accelerators=(
+            Accel("fm:accel:new_tab_mac", "cmd+t", (MAC,)),
+            Accel("fm:accel:new_tab", "ctrl+t", (WIN_LINUX, TUI)),
+        ),
+        tui=("ctrl+t",),
+    ),
+    Command(
+        "fm:accel:close_tab",
+        "Close Tab",
+        run=lambda fm: fm._close_tab(fm.active_tab),
+        accelerators=(Accel("fm:accel:close_tab", "Close", (MAC, WIN_LINUX, TUI)),),
+        tui=("Close",),
+    ),
+    Command(
+        "fm:accel:refresh",
+        "Refresh",
+        run=lambda fm: fm._refresh(),
+        accelerators=(
+            Accel("fm:accel:refresh_f5", "F5", (WIN_LINUX, TUI)),
+            Accel("fm:accel:refresh_ctrl_r", "ctrl+r", (TUI,)),
+        ),
+        tui=("F5", "ctrl+r"),
+    ),
+    Command(
+        "fm:accel:duplicate",
+        "Duplicate",
+        run=lambda fm: fm._duplicate(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(Accel("fm:accel:duplicate", "cmd+d", (MAC,)),),
+    ),
+    Command(
+        "fm:accel:search",
+        "Find",
+        run=lambda fm: fm._start_search(),
+        accelerators=(
+            Accel("fm:accel:search", "ctrl+f", ()),  # kept registered; superseded by the universal Find below
+            Accel("fm:accel:search_cmd", "Find", (MAC, WIN_LINUX, TUI)),
+        ),
+        tui=("Find",),
+    ),
+    Command(
+        "fm:accel:copy",
+        "Copy",
+        run=lambda fm: fm._copy(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(
+            # `ctrl+c` stays registered under its own historical id for a
+            # non-mac context (the WIN_LINUX/TUI copy chord); on an actual
+            # mac-native build `app.py`'s registration loop skips it
+            # outright -- see `COPY_ACCEL_ID`'s own doc -- so only the
+            # universal `Copy` below (`cmd+c` there) fires, which is the
+            # "Ctrl-C no longer also copies on macOS native" fix.
+            Accel("fm:accel:copy", "ctrl+c", (WIN_LINUX, TUI)),
+            Accel("fm:accel:copy_cmd", "Copy", (MAC, WIN_LINUX, TUI)),
+        ),
+        tui=("Copy",),
+    ),
+    Command(
+        "fm:accel:paste",
+        "Paste",
+        run=lambda fm: fm._paste(),
+        enabled=lambda fm: fm._clipboard is not None,
+        accelerators=(
+            Accel("fm:accel:paste", "ctrl+v", ()),  # kept registered; superseded by the universal Paste below
+            Accel("fm:accel:paste_cmd", "Paste", (MAC, WIN_LINUX, TUI)),
+        ),
+        tui=("Paste",),
+    ),
+    Command(
+        "fm:accel:undo",
+        "Undo",
+        run=lambda fm: fm._on_toast_action("undo"),
+        enabled=lambda fm: fm._undo_target is not None,
+        accelerators=(Accel("fm:accel:undo", "Undo", (MAC, WIN_LINUX, TUI)),),
+        tui=("Undo",),
+    ),
+    Command(
+        "fm:accel:menu",
+        "Context Menu",
+        run=lambda fm: fm._request_context_menu(fm._delete_candidate()),
+        accelerators=(Accel("fm:accel:menu", "shift+F10", (WIN_LINUX, TUI)),),
+        tui=("shift+F10", "Menu"),
+    ),
+    Command(
+        "fm:accel:quit",
+        "Quit",
+        run=lambda fm: fm._request_quit(),
+        accelerators=(Accel("fm:accel:quit", "Quit", (MAC, WIN_LINUX, TUI)),),
+        tui=("Quit",),
+    ),
+    Command(
+        "fm:accel:help",
+        "Keyboard Shortcuts",
+        run=lambda fm: fm._show_help(),
+        # `F1` only -- not also `?`, the issue's other suggested trigger:
+        # `?` is a printable character (Shift-/), and a bare printable
+        # claimed as a global accelerator can never be typed into the
+        # rename/filter box again (see `Command.tui`'s own doc on exactly
+        # that failure mode for `Enter`/`Backspace`). `F1` is a named key,
+        # so it is safe the same way `F2`/`F5`/`F7` already are.
+        accelerators=(Accel("fm:accel:help", "F1", (MAC, WIN_LINUX, TUI)),),
+        tui=("F1",),
+    ),
+)
+
+# Every `Command` above, by its own canonical `id` -- `views/chrome.py`'s
+# `_menu_bar` looks a command up this way to build a menu item's own
+# `key_equivalent` for the resolved `context()`.
+BY_ID: dict[str, Command] = {cmd.id: cmd for cmd in COMMANDS}
+
+
+def key_equivalent(command_id: str, ctx: str | None = None) -> dict | None:
+    """A menu item's own `"key_equivalent"` for `command_id` in context
+    `ctx` (default: `context()`) -- an `Accelerator` dict the engine
+    renders into the right text itself (confirmed against the installed
+    build: `{"Literal": "ctrl+shift+n"}` paints `"Ctrl+Shift+N"`), or
+    `None` if that command has no chord in this context to show."""
+    command = BY_ID.get(command_id)
+    if command is None:
+        return None
+    accel = command.accel_for(ctx if ctx is not None else context())
+    if accel is None:
+        return None
+    return {"id": accel.id, "binding": binding(accel.chord), "scope": "Global"}
+
+
+# Every accelerator id any `Command` above owns, back to that `Command` --
+# `app.py`'s `_on_accelerator` looks up the `UiEvent::Accelerator` id the
+# engine hands back through this rather than a hand-written `elif` chain,
+# so a new chord never needs a second place taught about its id.
+COMMAND_BY_ACCEL_ID: dict[str, Command] = {
+    accel.id: cmd for cmd in COMMANDS for accel in cmd.accelerators
+}
+
+# `COPY_ACCEL_ID`: `app.py`'s registration loop drops this one id outright
+# when `context() == MAC` -- the one case in this table where *registering*
+# (not just displaying) actually needs to tell contexts apart, because an
+# AppKit-native `register_accelerator("ctrl+c")` really does bind Ctrl-C to
+# the same action as Cmd-C there, unlike every other dual mac/non-mac chord
+# pair in this table, which never overlap physically on any one real
+# keyboard. The gap this leaves: a mac-native *build* run with `--tui`
+# would also lose its Ctrl-C-copies TUI chord, since `app.py` cannot yet
+# tell "which `context()`" apart from "which `run_*()` the caller is about
+# to choose" this early (`__init__`, before either run call) -- see the
+# module doc's own context() note.
+COPY_ACCEL_ID = "fm:accel:copy"

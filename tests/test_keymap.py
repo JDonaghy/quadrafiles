@@ -1,0 +1,100 @@
+"""#70 black-box coverage for `keymap.py`'s one command table: Esc cancels
+(never quits), `q` is unbound and Ctrl-Q is the one way to quit, the F1
+help overlay lists every command with its own TUI chord, and a menu's own
+shortcut hint reads the resolved host context back out of the same table a
+simulated native host would use.
+
+Driven headlessly through `FileManager.step`/`fm.app.screen()`, same as the
+rest of this suite -- see `conftest.py`'s module doc."""
+
+import pytest
+
+from quadrafiles import FileManager, keymap
+from quadrafiles.app import (
+    MENU_FILE_ID,
+    MENU_FILE_NEW_FOLDER_ID,
+    _key_event,
+    _menu_bar,
+    _Quit,
+    _wrap_quit,
+)
+
+ESCAPE_KEY = {"Named": "Escape"}
+
+
+def _accel(accel_id: str) -> dict:
+    """A real `Accelerator` event for `accel_id` -- the chord path
+    `keymap.COMMANDS` registers (same shape `test_file_ops.py`'s own
+    `_accel` helper builds)."""
+    return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
+
+
+def test_escape_with_nothing_open_leaves_the_app_running_and_screen_unchanged(sample_tree):
+    """The regression this issue fixed: `_handle` used to raise `_Quit` on
+    a bare Escape whenever `edit_mode` was `None`, regardless of whether an
+    overlay was open -- quitting the whole app instead of cancelling
+    whatever was on screen. With nothing open at all, Escape is now a
+    pure no-op (clears the selection if there is one; there isn't, here)."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    _wrap_quit(fm)
+    before = fm.app.screen()
+
+    fm.step(_key_event(ESCAPE_KEY))  # must not raise `_Quit`
+
+    assert fm.app.screen() == before
+
+
+def test_q_is_unbound(sample_tree):
+    """`q` used to quit the real run loop; #70 removed it outright (plain
+    letters are commands no longer) so it is free for type-to-select."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    _wrap_quit(fm)
+
+    fm.step(_key_event({"Char": "q"}))  # must not raise `_Quit`, must do nothing
+
+
+def test_ctrl_q_quits(sample_tree):
+    """The one way left to quit: `Ctrl-Q`/`fm:accel:quit`, the universal
+    `Quit` `KeyBinding` (`keymap.py`'s own doc on why -- it resolves to the
+    right chord per real backend, Cmd-Q included on an actual mac-native
+    build)."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    _wrap_quit(fm)
+
+    with pytest.raises(_Quit):
+        fm.step(_accel("fm:accel:quit"))
+
+
+def test_f1_lists_every_command_with_its_tui_chord(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+
+    fm.step(_accel("fm:accel:help"))
+
+    screen = fm.app.screen()
+    assert "Keyboard Shortcuts" in screen
+    for command in keymap.COMMANDS:
+        assert command.label in screen
+        assert command.tui_display() in screen
+
+
+def test_on_a_simulated_linux_native_host_the_file_menu_shows_ctrl_shift_n(monkeypatch):
+    """#70's own acceptance line: a menu item's `key_equivalent` is built
+    straight from `keymap.key_equivalent`, resolved for `keymap.context()`
+    -- simulated here the same way `keymap.py`'s own `context()` doc
+    describes, by pointing the *built*-feature constant at `"gtk"` rather
+    than depending on the host OS actually running this test."""
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "gtk")
+    assert keymap.context() == keymap.WIN_LINUX
+
+    menu = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False)
+    file_menu = next(item for item in menu["menu_bar"]["items"] if item["id"] == MENU_FILE_ID)
+    new_folder = next(item for item in file_menu["submenu"] if item["id"] == MENU_FILE_NEW_FOLDER_ID)
+
+    assert new_folder["key_equivalent"]["binding"] == {"Literal": "ctrl+shift+n"}
+
+
+def test_key_equivalent_is_none_for_a_command_with_no_chord_in_this_context():
+    """`fm:accel:duplicate` (Cmd-D) has no Windows/Linux/TUI chord at all
+    (`keymap.COMMANDS`'s own doc) -- `key_equivalent` is `None` there, not
+    a made-up binding."""
+    assert keymap.key_equivalent("fm:accel:duplicate", keymap.WIN_LINUX) is None

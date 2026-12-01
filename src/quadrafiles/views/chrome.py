@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from quadraui.app import StatusBar
 
+from .. import keymap
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..theme import _styled_text
 
@@ -50,7 +51,17 @@ MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
 def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bool) -> dict:
     """The `menu_bar` leaf for `app.py`'s own topmost strip. Rebuilt every
     frame (like the now-removed toolbar used to be) since an item's own
-    label/`disabled` state depends on live state."""
+    label/`disabled` state depends on live state.
+
+    An item's own `key_equivalent` -- rebuilt fresh every frame too, same
+    as the rest of this dict -- comes straight from `keymap.key_equivalent`,
+    resolved for `keymap.context()`: the engine renders it into the right
+    text itself (confirmed empirically: a `{"Literal": "ctrl+shift+n"}`
+    paints `"Ctrl+Shift+N"`), so a menu's own shortcut hint can never drift
+    from the chord that actually fires it. `None` where a command has no
+    chord in this context (every `Accelerator` field is `NotRequired`/
+    `Optional` on the wire -- a bare `None` here paints no hint at all,
+    same as the field being absent)."""
     return {
         "id": MENU_BAR_ID,
         "menu_bar": {
@@ -60,20 +71,37 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
                     "id": MENU_FILE_ID,
                     "label": "&File",
                     "submenu": [
-                        {"id": MENU_FILE_NEW_FOLDER_ID, "label": _styled_text("New Folder")},
-                        {"id": MENU_FILE_NEW_TAB_ID, "label": _styled_text("New Tab")},
-                        {"id": MENU_FILE_FIND_ID, "label": _styled_text("Find…")},
+                        {
+                            "id": MENU_FILE_NEW_FOLDER_ID,
+                            "label": _styled_text("New Folder"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:new_folder"),
+                        },
+                        {
+                            "id": MENU_FILE_NEW_TAB_ID,
+                            "label": _styled_text("New Tab"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:new_tab"),
+                        },
+                        {
+                            "id": MENU_FILE_FIND_ID,
+                            "label": _styled_text("Find…"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:search"),
+                        },
                     ],
                 },
                 {
                     "id": MENU_EDIT_ID,
                     "label": "&Edit",
                     "submenu": [
-                        {"id": MENU_EDIT_COPY_ID, "label": _styled_text("Copy")},
+                        {
+                            "id": MENU_EDIT_COPY_ID,
+                            "label": _styled_text("Copy"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:copy"),
+                        },
                         {
                             "id": MENU_EDIT_PASTE_ID,
                             "label": _styled_text("Paste"),
                             "disabled": not has_clipboard,
+                            "key_equivalent": keymap.key_equivalent("fm:accel:paste"),
                         },
                     ],
                 },
@@ -95,7 +123,11 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
                     "id": MENU_WINDOW_ID,
                     "label": "&Window",
                     "submenu": [
-                        {"id": MENU_WINDOW_CLOSE_TAB_ID, "label": _styled_text("Close Tab")},
+                        {
+                            "id": MENU_WINDOW_CLOSE_TAB_ID,
+                            "label": _styled_text("Close Tab"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:close_tab"),
+                        },
                     ],
                 },
             ],

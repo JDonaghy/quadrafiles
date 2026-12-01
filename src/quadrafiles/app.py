@@ -61,41 +61,44 @@ key focus -- the file list (the default), or the sidebar:
   Left         list: go up to the parent folder (selecting the folder you
                came from); at a filesystem root, hand key focus to the sidebar
   Tab          switch key focus between the sidebar and the list
-  Enter / o    list: open the selected row -- a folder in place, a file with
+  Enter        list: open the selected row -- a folder in place, a file with
                the OS's default app; sidebar: toggle a section, or hand key
                focus to the list
-  Backspace, [ back in the active tab's history
-  ]            forward in the active tab's history
-  t            new tab: the selected folder, else a copy of the current one
-  w            close the active tab (the last one stays)
-  r            reload the current folder from disk
+  Backspace, Alt+Left, [   back in the active tab's history
+  Alt+Right, ]  forward in the active tab's history
+  Alt+Up       list: go up to the parent folder, same as Left; sidebar: n/a
+  Ctrl+T       new tab: the selected folder, else a copy of the current one
+  Ctrl+W       close the active tab (the last one stays)
+  F5, Ctrl+R   reload the current folder from disk
   Delete       trash the selected row -- after a Cancel/Delete confirm
                dialog -- and show a toast whose Undo button puts it back
+  Ctrl+Z       undo the last trash (same as the toast's own Undo button) --
+               mac has no programmatic Trash listing to restore from, so
+               this is a no-op there (`UNDO_SUPPORTED`'s own doc)
   Menu, Shift+F10   open a context menu (Open / Reveal / Get Info / Rename /
                Duplicate / Copy / New Folder / Paste once something has
                been Copied / Move to Trash) for the selected row -- New
                Folder and Paste always act on the folder being browsed,
                never on the selection (see `_request_context_menu`'s doc)
-  ⌘⇧N / ^⇧N    new folder in the browsed folder, straight into an inline
+  ⌘⇧N / ^⇧N / F7   new folder in the browsed folder, straight into an inline
                rename, like Finder/Explorer/Nautilus
   ⌘D           duplicate the selected row ("name copy", "name copy 2", ...)
-  ⌘C / ^C      copy the selected row to this app's own clipboard
-  ⌘V / ^V      paste into the folder being browsed
-  ⌘I / ^I      Get Info for the selected row
-  ⌘F / ^F      Find: focus the address bar's search field (or click it).
+  ⌘C / Ctrl+C  copy the selected row to this app's own clipboard
+  ⌘V / Ctrl+V  paste into the folder being browsed
+  ⌘I / Alt+Enter   Get Info for the selected row
+  ⌘F / Ctrl+F  Find: focus the address bar's search field (or click it).
                Typing searches live in a search tab listing every match
                below the browsed folder (or, on macOS, across This Mac via
                Spotlight -- the tab's address bar toggles), with a Where
                column. Enter returns keys to the list, Esc ends the search;
-               `r` re-runs it, `w` closes it
+               F5/Ctrl+R re-runs it, Ctrl+W closes it
   /            open the bottom filter box; typing narrows every open
                details table live, Enter closes the box (filter stays
                applied), Esc closes it and clears the filter
   F2           open an inline rename box seeded with the selected row's
                name; Enter commits a real rename on disk, Esc cancels
-  p            toggle the preview pane (its header and content both) on
-               or off; hiding gives its width back to the details table,
-               and the divider ratio is remembered for next time it shows
+  F1           open the keyboard-shortcuts help overlay listing every
+               command in this table with its own TUI chord
   click a sidebar place    show it in the active tab
   click a section header   collapse/expand that section
   click a details row      select it: load/show it in the preview pane,
@@ -110,8 +113,8 @@ key focus -- the file list (the default), or the sidebar:
     divider                 same as the sort above); the other columns'
                             Flex ratios absorb the difference
   click a tab / its ×      switch to / close that tab
-  click the preview header's × close the preview pane (same as pressing `p`
-                            while it's shown)
+  click the preview header's × close the preview pane (same as the View
+                            menu's own Hide Preview)
   right-click a details    select it and open its own context menu
     row
   right-click empty grid   open the context menu for the browsed folder --
@@ -120,8 +123,15 @@ key focus -- the file list (the default), or the sidebar:
                works too); arrows move within it, Enter activates, Esc
                closes -- every item reuses an existing action (File:
                New Folder/New Tab; Edit: Copy/Paste; View: Hide-or-Show
-               Sidebar/Preview; Window: Close Tab), nothing new
-  q / Escape   quit the real run loops
+               Sidebar/Preview, the only way left to toggle the preview
+               pane now that the bare `p` key is gone; Window: Close Tab),
+               nothing new
+  Ctrl+Q       quit the real run loops (⌘Q on a mac-native build, Alt-F4/
+               Ctrl+Q closes a win/linux-native window instead -- the
+               window manager's own chord, not one this app registers).
+               `q` is unbound and Esc never quits: with nothing open, Esc
+               just clears the selection -- see `keymap.py`'s own module
+               doc and `_on_key`'s "Escape" branch.
 
 A right-click on a details row resolves into the installed quadraui
 build's own `DataTable/ContextMenuRequested`
@@ -294,6 +304,8 @@ from .native_chrome import (
     _tray_menu_items,
     _window_title,
 )
+from . import keymap
+from .keymap import _NATIVE_BACKEND
 
 # The render-side counterpart to the six re-exports above: `views/chrome.py`
 # (menu bar, address bar, tab bar, status bar), `views/details.py` (the
@@ -356,20 +368,6 @@ from .views.details import (
 from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
 from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_leaf, sidebar_rows
 
-try:
-    # Which native backend (if any) a `run_native()` call on this build would
-    # actually open -- `"gtk"` / `"macos"` / `"win"` / `None` (headless-only
-    # build, or no feature enabled). Decided by the *built* Cargo feature, not
-    # the host OS a `sys.platform` check would read -- a `--features gtk`
-    # build runs fine on macOS, for instance. Not re-exported by `quadraui`'s
-    # own `__init__.py`, only reachable through its compiled extension
-    # submodule; `ImportError` means an older `quadraui-py` build that
-    # predates this attribute, so this app treats that the same as "no native
-    # backend built in" rather than failing to import at all.
-    from quadraui._quadraui import _NATIVE_BACKEND
-except ImportError:  # pragma: no cover - defensive, see doc above
-    _NATIVE_BACKEND = None
-
 # --- chrome: global keybindings -----------------------------------------------
 #
 # `register_accelerator` is, like `line_height`/`chrome_line_height` in
@@ -384,51 +382,20 @@ except ImportError:  # pragma: no cover - defensive, see doc above
 # separately replayed onto whichever real backend a later `run_tui`/
 # `run_native` call constructs, so one call here covers every backend.
 # `set_theme`'s own version of this same story is `theme.py`'s doc.
-
-# Real OS-level accelerators (C15) for the bindings that are safe to claim
-# globally. `register_accelerator`'s `scope` only ever matches as `Global`
-# today -- `Widget`/`Mode` are accepted but silently never fire, see that
-# method's own doc -- so there is no way to suppress a binding while the
-# filter/rename text box has focus. Only non-printable/chorded bindings are
-# registered here for exactly that reason: a single printable letter (`r`
-# reload, `q` quit, a bare `Enter` to open) stays a plain, Python-dispatched
-# key instead of a registered accelerator, since claiming one of those
-# globally would steal it from the edit box unconditionally, breaking typing
-# that very letter into a rename/filter query. `_handle` still ignores every
-# accelerator below while `edit_mode` is set, same as it already ignores the
-# equivalent plain keys there.
-ACCELERATORS = [
-    {"id": "fm:accel:rename", "binding": {"Literal": "F2"}, "scope": "Global", "label": "Rename"},
-    {"id": "fm:accel:delete", "binding": {"Literal": "Delete"}, "scope": "Global", "label": "Move to Trash"},
-    # Finder's Find (#56): a search tab over the folder's subfolders. The
-    # `/` key is still the live filter over the folder on screen.
-    {"id": "fm:accel:search", "binding": {"Literal": "ctrl+f"}, "scope": "Global", "label": "Find"},
-    {"id": "fm:accel:search_cmd", "binding": {"Literal": "cmd+f"}, "scope": "Global", "label": "Find"},
-    # Finder's own New Folder chord is cmd+shift+n; Explorer's and
-    # Nautilus's is ctrl+shift+n -- both registered, same dual-binding
-    # pattern as search above, so either host's muscle memory works.
-    {"id": "fm:accel:new_folder", "binding": {"Literal": "ctrl+shift+n"}, "scope": "Global", "label": "New Folder"},
-    {"id": "fm:accel:new_folder_cmd", "binding": {"Literal": "cmd+shift+n"}, "scope": "Global", "label": "New Folder"},
-    # Duplicate is cmd+d in Finder; Explorer/Nautilus have no equivalent
-    # chord to mirror (ctrl+d means something else in both), so this one
-    # stays mac-only for now -- still reachable everywhere from the
-    # context menu.
-    {"id": "fm:accel:duplicate", "binding": {"Literal": "cmd+d"}, "scope": "Global", "label": "Duplicate"},
-    {"id": "fm:accel:copy", "binding": {"Literal": "ctrl+c"}, "scope": "Global", "label": "Copy"},
-    {"id": "fm:accel:copy_cmd", "binding": {"Literal": "cmd+c"}, "scope": "Global", "label": "Copy"},
-    {"id": "fm:accel:paste", "binding": {"Literal": "ctrl+v"}, "scope": "Global", "label": "Paste"},
-    {"id": "fm:accel:paste_cmd", "binding": {"Literal": "cmd+v"}, "scope": "Global", "label": "Paste"},
-    {"id": "fm:accel:get_info", "binding": {"Literal": "ctrl+i"}, "scope": "Global", "label": "Get Info"},
-    {"id": "fm:accel:get_info_cmd", "binding": {"Literal": "cmd+i"}, "scope": "Global", "label": "Get Info"},
-    # The standard "no right-click" context-menu chord (Windows/terminal
-    # convention) -- a second keyboard stand-in alongside the dedicated
-    # `Menu` key, which most laptop keyboards (Mac ones included) don't
-    # have at all. A real right-click opens the context menu too (the
-    # module doc's own note on the details grid and empty space), but
-    # these stay the only way in for a keyboard-only session, and for the
-    # sidebar tree, which this app has no right-click wiring for yet.
-    {"id": "fm:accel:menu", "binding": {"Literal": "shift+F10"}, "scope": "Global", "label": "Menu"},
-]
+#
+# The one command table every chord in this app comes from is `keymap.py`
+# (`keymap.COMMANDS`), not a list here -- see that module's own doc for the
+# three contexts (`keymap.MAC`/`WIN_LINUX`/`TUI`), the universal `KeyBinding`
+# variants, and why registration stays lenient (every `Accel` registered
+# regardless of context, same as this app always has). Only non-printable/
+# chorded bindings are ever registered here, for the reason `keymap.py`'s
+# own `Command.tui` doc spells out: a single printable letter (`t`/`w`/`r`
+# used to be commands; `q` used to quit) stays a plain, Python-dispatched
+# key instead, since claiming one globally would steal it from the edit
+# box unconditionally, breaking typing that very letter into a rename/
+# filter query. `_handle` still ignores every accelerator below while
+# `edit_mode` is set, same as it already ignores the equivalent plain keys
+# there.
 
 
 # --- chrome: hover tooltips ---------------------------------------------------
@@ -677,16 +644,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # inside the event pump, where this app cannot catch it.
         self._undo_target: Node | None = None
         self._toast_seq = 0  # makes each toast's id unique
-        # Tray's `Quit` item (C13) can't raise `_Quit` itself -- that
-        # exception only means anything to `_handle`'s own `_real_run`
-        # branch, see `_wrap_quit`'s doc. Set here, checked there, right
-        # after every dispatch.
+        # Tray's `Quit` item (C13), and `_request_quit` (Ctrl-Q/⌘Q,
+        # `fm:accel:quit`), can't raise `_Quit` themselves -- that
+        # exception only means anything to `_after_event`'s own
+        # `_real_run` check, see `_wrap_quit`'s doc. Set here, checked
+        # there, right after every dispatch.
         self._quit_requested = False
-        # Off by default: `_handle` only raises `_Quit` on `q`/Escape or
+        # Off by default: `_after_event` only raises `_Quit` on
         # `self._quit_requested` while this is `True` -- `_wrap_quit` turns
         # it on for a real `run_tui()`/`run_native()` session, never for
         # headless/test driving through `step()`, which must not raise out
-        # of a plain `q` keystroke a test presses for an unrelated reason.
+        # of `fm:accel:quit` firing for an unrelated reason.
         self._real_run = False
         # Opt-in: only `MacBackend` implements `WindowControl::
         # set_document_edited`/`set_represented_filename` (see this
@@ -780,10 +748,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # instance needs and the one thing a lambda closing over `self`
         # could not give it.
         #
-        # `quit_keys=False`: this app's own q/Escape-quits-the-real-run-loop
-        # story is `_wrap_quit`/`_real_run`'s, unchanged from before this
-        # class used `App` at all -- `App`'s own built-in quit-key handling
-        # would otherwise race it on a bare `q`/Escape.
+        # `quit_keys=False`: this app's own quit story is Ctrl-Q/⌘Q
+        # (`fm:accel:quit`) plus `_wrap_quit`/`_real_run` -- `App`'s own
+        # built-in quit-key handling defaults to the same bare `q`/Escape
+        # #70 deliberately removed (Esc now only ever cancels), so leaving
+        # it on would reintroduce exactly that bug underneath this app's
+        # own handler.
         self.app = App(
             width,
             height,
@@ -814,15 +784,34 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.refresh_tooltip_delay()
         self._refresh_preview()  # frame 0 ran with the placeholder capacity above
         self._apply_system_theme()
-        for accelerator in ACCELERATORS:
-            try:
-                self.app.qui.register_accelerator(accelerator)
-            except QuadrauiError:
-                # A backend that doesn't recognize this chord (`cmd+f` off
-                # macOS, say) rejects the registration; skip just that one
-                # entry rather than letting it raise out of `__init__` and
-                # take every other, otherwise-fine, accelerator down with it.
-                pass
+        # Every chord `keymap.COMMANDS` carries, registered unconditionally
+        # (`keymap.py`'s own doc on why registration itself stays lenient).
+        # One exception: `keymap.COPY_ACCEL_ID` (`ctrl+c`) is dropped on an
+        # actual mac-native build, so only the universal `Copy` chord --
+        # `cmd+c` there -- fires Copy, the "Ctrl-C no longer also copies on
+        # macOS native" fix; see that constant's own doc for the one case
+        # registration itself, not just display, needs `keymap.context()`.
+        mac_native = keymap.context() == keymap.MAC
+        for cmd in keymap.COMMANDS:
+            for accel in cmd.accelerators:
+                if mac_native and accel.id == keymap.COPY_ACCEL_ID:
+                    continue
+                try:
+                    self.app.qui.register_accelerator(
+                        {
+                            "id": accel.id,
+                            "binding": keymap.binding(accel.chord),
+                            "scope": "Global",
+                            "label": cmd.label,
+                        }
+                    )
+                except QuadrauiError:
+                    # A backend that doesn't recognize this chord (`cmd+f`
+                    # off macOS, say) rejects the registration; skip just
+                    # that one entry rather than letting it raise out of
+                    # `__init__` and take every other, otherwise-fine,
+                    # accelerator down with it.
+                    pass
         # Window title (C13): only cached here, never sent -- nothing is
         # titled until a run loop has a terminal or window to title (see
         # `live_title`). `start_live_title` sends this initial value and
@@ -1451,10 +1440,39 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)
 
+    def _request_quit(self) -> None:
+        """Ctrl-Q/⌘Q (`fm:accel:quit`), same flag the tray's own Quit item
+        sets (`_on_menu_item`'s `TRAY_MENU_QUIT_ID` branch): ask the real
+        run loop to unwind. `_handle` cannot raise `_Quit` mid-dispatch (a
+        handler runs inside the engine's own borrow), so this only records
+        the intent; `_after_event` is what actually raises it, once
+        `self._real_run` is set (`_wrap_quit`'s own doc)."""
+        self._quit_requested = True
+
+    def _show_help(self) -> None:
+        """F1 (`fm:accel:help`): a modal `message_dialog` listing every
+        command in `keymap.COMMANDS` with its own TUI chord
+        (`Command.tui_display()`) -- the acceptance bar this app's own
+        issue set for the help overlay. A menu's shortcut hint reads the
+        same table a different way (`views/chrome.py`'s `key_equivalent`,
+        resolved for `keymap.context()`); this always shows the TUI
+        column regardless of context, since that is the one column every
+        host can act on from a real terminal, this dialog included."""
+        lines = [f"{cmd.label}: {cmd.tui_display()}" for cmd in keymap.COMMANDS]
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": "Keyboard Shortcuts",
+                "body": "\n".join(lines),
+                "buttons": [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}],
+            },
+        )
+
     def _toggle_preview(self) -> None:
-        """`p`: show/hide the preview pane (its header and content both).
-        `preview_ratio` is left untouched either way, so re-showing it
-        restores the same divider position it had before."""
+        """The View menu's Hide/Show Preview: show/hide the preview pane
+        (its header and content both). `preview_ratio` is left untouched
+        either way, so re-showing it restores the same divider position it
+        had before."""
         self.preview_visible = not self.preview_visible
 
     def _toggle_sidebar(self) -> None:
@@ -2261,10 +2279,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # on): `fs`/`places`/`tags` have no quadrafiles dependencies of their
     # own, `search` imports from `fs`, `theme` has none, `ops` imports from
     # `fs` and `search`, and `native_chrome` imports from `search` and
-    # `theme`. The three `views` modules -- the render code that used to
-    # live in this file -- come next, in their own dependency order:
-    # `chrome` imports only `search`/`theme`, `details` also imports
-    # `chrome` (`from . import chrome`), and `overlays` imports `details`.
+    # `theme`. `keymap` has no quadrafiles dependencies of its own either
+    # (only `quadraui._quadraui`), but comes after them anyway, right
+    # before the `views` modules that read its command table. The three
+    # `views` modules -- the render code that used to live in this file --
+    # come next, in their own dependency order: `chrome` imports `keymap`
+    # plus `search`/`theme`, `details` also imports `chrome` (`from .
+    # import chrome`), and `overlays` imports `details`.
     # `enable_hot_reload()`'s default watch list (no arguments -- the
     # `--reload` shape in `cli.py` and this module's own `__main__`) watches
     # all of these plus this module itself, so an edit to any of them
@@ -2277,6 +2298,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         "quadrafiles.theme",
         "quadrafiles.ops",
         "quadrafiles.native_chrome",
+        "quadrafiles.keymap",
         "quadrafiles.views.chrome",
         "quadrafiles.views.details",
         "quadrafiles.views.overlays",
@@ -2659,17 +2681,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         the event instead -- see that method's own doc for why both paths
         need it.
 
-        `_real_run` (off by default, `_wrap_quit`'s own doc) raises `_Quit`
-        on a bare `q`/Escape -- the same unwind `run_tui()`/`run_native()`
-        need since a terminal has no window-manager close event, done here
-        instead of a second Python function wrapped around the engine's
-        own handler, since `App` itself, not `FileManager`, now owns that
-        slot. `_after_event` raises it too, once `self._quit_requested`
-        was set (the tray's own Quit item, `_on_menu_item`)."""
-        if self._real_run:
-            key = _event_key(event) if isinstance(event, dict) else None
-            if self.edit_mode is None and key in ("q", "Escape"):
-                raise _Quit
+        Quit (Ctrl-Q/⌘Q, `fm:accel:quit`/`_request_quit`, the tray's own
+        Quit item through `_on_menu_item`) only ever sets
+        `self._quit_requested`; `_after_event` is what actually raises
+        `_Quit` -- the same unwind `run_tui()`/`run_native()` need since a
+        terminal has no window-manager close event -- once `_real_run`
+        (off by default, `_wrap_quit`'s own doc) is set. A bare `q`/Escape
+        does *not* reach either path any more (`keymap.py`'s own module
+        doc, `_on_key`'s "Escape" branch): this method used to raise
+        `_Quit` straight off either one, before `_dispatch` even ran, which
+        meant Escape quit the whole app even with a dialog/context menu
+        open instead of closing just that overlay."""
         if isinstance(event, dict) and event.get("User") == SEARCH_WAKE:
             self._drain_searches()
             return
@@ -2804,9 +2826,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `edit_mode is not None` here means `_handle_edit_key` returned
         # False just above -- an event that isn't a key at all, not an
         # accelerator the filter/rename box is meant to swallow. Every
-        # accelerator registered in `ACCELERATORS` maps onto an action the
+        # accelerator `keymap.COMMANDS` registers maps onto an action the
         # edit box already suppresses from its equivalent plain key (see
-        # that list's own doc), so this drops it the same way instead of
+        # that module's own doc), so this drops it the same way instead of
         # firing while the box has focus.
         if "Accelerator" in event:
             if self.edit_mode is None:
@@ -2937,18 +2959,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # there's nothing to toggle onto -- stays on the list.
             if self.sidebar_visible:
                 self.table_focus = not self.table_focus
-        elif name in ("Enter", "o"):
+        elif name == "Enter":
             self._open_table_selection_or_cursor()
         elif name in ("Backspace", "["):
             self._go_back()
         elif name == "]":
             self._go_forward()
-        elif name == "t":
-            self._open()
-        elif name == "w":
-            self._close_tab(self.active_tab)
-        elif name == "r":
-            self._refresh()
         elif name == "Delete":
             self._request_delete(self._delete_candidate())
         elif name == "Menu":
@@ -2957,15 +2973,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._start_filter()
         elif name == "F2":
             self._start_rename(self._delete_candidate())
-        elif name == "p":
-            self._toggle_preview()
+        elif name == "Escape":
+            # Cancel, never quit (`_handle`'s own doc on why the top-level
+            # quit check was removed): nothing is open here already --
+            # `_handle_edit_key`/the engine's own modal capture claim
+            # Escape first while the filter/rename box or an overlay is up
+            # (see those paths' own doc) -- so the one thing left to
+            # cancel is the current selection.
+            if self.selected_file is not None:
+                self._set_selected_file(None)
 
     def _on_accelerator(self, accel_id: str) -> None:
-        """A registered global accelerator (C15, `ACCELERATORS`) fired --
-        the same actions `_on_key` runs for the equivalent plain key,
-        reached here instead because the chord (`ctrl+f`/`cmd+f`) or the
-        OS-level binding (`F2`/`Delete`) arrives as its own `Accelerator`
-        event rather than a plain `KeyPressed` once registered.
+        """A registered global accelerator (C15, `keymap.COMMANDS`) fired --
+        looked up by id in `keymap.COMMAND_BY_ACCEL_ID` and run straight
+        off the `Command` it belongs to, same `run(fm)` callable a menu
+        item or the help overlay would otherwise only describe. Reached
+        here instead of `_on_key` because the chord (`ctrl+f`/the
+        universal `Copy`) or the OS-level binding (`F2`/`Delete`) arrives
+        as its own `Accelerator` event rather than a plain `KeyPressed`
+        once registered.
 
         Dropped outright while the delete-confirm dialog or the context
         menu is open: an `Accelerator` is matched earlier in the pipeline
@@ -2980,24 +3006,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self._delete_target is not None or self._menu_target is not None:
             return
         self.message = ""
-        if accel_id == "fm:accel:rename":
-            self._start_rename(self._delete_candidate())
-        elif accel_id == "fm:accel:delete":
-            self._request_delete(self._delete_candidate())
-        elif accel_id in ("fm:accel:search", "fm:accel:search_cmd"):
-            self._start_search()
-        elif accel_id in ("fm:accel:new_folder", "fm:accel:new_folder_cmd"):
-            self._new_folder()
-        elif accel_id == "fm:accel:duplicate":
-            self._duplicate(self._delete_candidate())
-        elif accel_id in ("fm:accel:copy", "fm:accel:copy_cmd"):
-            self._copy(self._delete_candidate())
-        elif accel_id in ("fm:accel:paste", "fm:accel:paste_cmd"):
-            self._paste()
-        elif accel_id in ("fm:accel:get_info", "fm:accel:get_info_cmd"):
-            self._request_get_info(self._delete_candidate())
-        elif accel_id == "fm:accel:menu":
-            self._request_context_menu(self._delete_candidate())
+        command = keymap.COMMAND_BY_ACCEL_ID.get(accel_id)
+        if command is not None:
+            command.run(self)
 
 
 # --- inspection / headless helpers -------------------------------------------
@@ -3057,10 +3068,10 @@ class _Quit(Exception):
 
 
 def _wrap_quit(fm: FileManager) -> None:
-    """Turn on the `q`/Escape-exits-the-real-run-loop behaviour `_handle`'s
-    own `_real_run` branch implements, leaving the headless demo (which
-    never sees those keys, and must not raise `_Quit` out of a test
-    pressing one for an unrelated reason) untouched.
+    """Turn on the `_quit_requested`-exits-the-real-run-loop behaviour
+    `_after_event`'s own `_real_run` check implements, leaving the
+    headless demo (which never raises `_Quit` out of a test that happens
+    to fire `fm:accel:quit` for an unrelated reason) untouched.
 
     `run_tui()`/`run_native()` block the Python thread for their whole run,
     dispatching events straight to `fm.app`'s own `on_event` (`fm._handle`)
@@ -3073,17 +3084,19 @@ def _wrap_quit(fm: FileManager) -> None:
     quit keystroke needs this, since a terminal has no close event to
     unwind on.
 
-    Skipped entirely while the filter/rename box is open: `q` is then a
-    character to type, not a shortcut, and `Escape` cancels the box
-    instead of the whole app -- both routed to `_handle`'s own normal
-    dispatch just like every other key, which already knows how to tell
-    the two states apart.
+    Ctrl-Q/⌘Q (`fm:accel:quit`) is the only keyboard path to it now --
+    `q` is unbound and Escape never quits (#70; `keymap.py`'s own module
+    doc). Both still work the same regardless of `edit_mode`: Ctrl-Q is a
+    registered accelerator, dropped while the filter/rename box is open
+    the same way every other accelerator already is (`_dispatch`'s own
+    doc), so typing a literal `q`/pressing Escape to cancel the box is
+    never at risk of also quitting.
 
     Also the only path the tray's `Quit` item (C13) can end a real run
     loop through: `_on_menu_item` can't raise `_Quit` itself (it has no
-    idea `_real_run` is even set), so it just sets `fm._quit_requested`
-    and `_handle` checks that flag right after every dispatch, same as it
-    checks the plain keystroke above."""
+    idea `_real_run` is even set), so it just sets `fm._quit_requested`,
+    same flag `_request_quit` sets -- `_after_event` checks it right after
+    every dispatch, whichever path set it."""
     fm._real_run = True
 
 

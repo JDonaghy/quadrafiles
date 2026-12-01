@@ -213,17 +213,20 @@ def test_choosing_hide_preview_hides_the_preview_pane(sample_tree):
     assert "zzqMARKERzz" not in fm.app.screen()
 
 
-def test_hide_preview_menu_item_is_the_same_toggle_the_p_key_uses(sample_tree):
-    """Confirms the menu item doesn't duplicate `_toggle_preview`'s own
-    state -- choosing it, then pressing `p`, ends up back where it started
-    rather than double-toggling or diverging."""
+def test_hide_preview_menu_item_toggles_the_same_state_each_time(sample_tree):
+    """Confirms the menu item is the one and only path to
+    `_toggle_preview`'s own state now (the bare `p` key was removed --
+    plain letters are commands no longer, #70) -- choosing it twice in a
+    row ends up back where it started rather than double-toggling or
+    diverging."""
     fm = FileManager(sample_tree)
     assert fm.preview_visible is False  # hidden by default
     fm.step(_alt("v"))
     fm.step({"MenuActivated": MENU_VIEW_PREVIEW_ID})
     assert fm.preview_visible is True
 
-    fm.step(_key_event({"Char": "p"}))
+    fm.step(_alt("v"))
+    fm.step({"MenuActivated": MENU_VIEW_PREVIEW_ID})
     assert fm.preview_visible is False
 
 
