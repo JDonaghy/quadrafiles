@@ -1,23 +1,40 @@
-"""Black-box coverage for keyboard arrow navigation in the file list, which
-has key focus from the start (Finder/Explorer open with the list focused):
-Up/Down move the row selection, Right opens the selected folder *in place*,
-Left goes up to the parent (selecting the folder you came from) and, at a
-filesystem root, hands key focus to the sidebar.
+"""Black-box coverage for keyboard arrow/paging navigation in the file
+list, which has key focus from the start (Finder/Explorer open with the
+list focused): Up/Down/Home/End/PageUp/PageDown move the row selection,
+Right opens the selected folder *in place*, Left goes up to the parent
+(selecting the folder you came from) and, at a filesystem root, hands key
+focus to the sidebar.
 
-The engine only rewrites Up/Down into `RowSelected` (and Enter into
-`RowActivated`) once a real mouse `MouseDown` focused the table, so the
-keyboard path is app-side (`_on_grid_arrow`); the clicked-focus path it
-mirrors is covered by test_detail_click/test_keys_after_click. Once a real
-click *has* given the table engine focus, the installed quadraui build's
-own `DataTable` claims Left/Right itself first, for its own column cursor
-(`DataTableEvent::ColumnFocused`) -- `test_left_after_a_row_click_still_goes_up`
-covers that case."""
+The engine only rewrites these into `RowSelected` (and Enter into
+`RowActivated`) once it has *real* engine focus on the table -- a real
+mouse `MouseDown`, or a Tab-driven `FocusChanged` landing on `fm:grid:
+<tab>` -- which this app has no way to seed on its own from frame one (no
+Python-exposed equivalent of `quadraui-node`'s own `QuiAppActions.setFocus`),
+so the keyboard path is app-side (`_on_grid_arrow`); the clicked-focus path
+it mirrors is covered by test_detail_click/test_keys_after_click. Once a
+real click *has* given the table engine focus, the installed quadraui
+build's own `DataTable` claims Left/Right itself first, for its own column
+cursor (`DataTableEvent::ColumnFocused`) --
+`test_left_after_a_row_click_still_goes_up` covers that case."""
 
 from pathlib import Path
 
 from conftest import pointer
 from quadrafiles import FileManager
-from quadrafiles.app import DOWN_KEY, LEFT_KEY, RIGHT_KEY, UP_KEY, _key_event
+from quadrafiles.app import (
+    DOWN_KEY,
+    END_KEY,
+    HOME_KEY,
+    LEFT_KEY,
+    PAGE_DOWN_KEY,
+    PAGE_UP_KEY,
+    RIGHT_KEY,
+    UP_KEY,
+    _key_event,
+)
+from quadrafiles.views import details as _details
+
+F2_KEY = {"Named": {"F": 2}}
 
 
 def test_arrows_move_the_grids_selection_from_the_start(sample_tree):
@@ -34,6 +51,43 @@ def test_arrows_move_the_grids_selection_from_the_start(sample_tree):
     assert fm.selected_file.name == "beta"
     fm.step(_key_event(UP_KEY))
     assert fm.selected_file.name == "alpha"
+
+
+def test_end_then_page_up_move_the_selection(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+
+    fm.step(_key_event(END_KEY))  # alpha, beta, readme.txt -- End lands on the last
+
+    assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
+    assert fm.selected_file.name in fm.app.screen(), "the selection never painted"
+
+    fm.step(_key_event(PAGE_UP_KEY))  # only three rows: PageUp clamps to the first
+
+    assert fm.selected_file.name == "alpha"
+
+    fm.step(_key_event(PAGE_DOWN_KEY))  # and PageDown clamps back to the last
+
+    assert fm.selected_file.name == "readme.txt"
+
+    fm.step(_key_event(HOME_KEY))
+
+    assert fm.selected_file.name == "alpha"
+
+
+def test_row_stays_highlighted_while_f2s_edit_box_is_open(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))  # select alpha
+    assert fm.selected_file.name == "alpha"
+
+    fm.step(_key_event(F2_KEY))
+
+    assert fm.edit_mode == "rename"
+    leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
+    assert leaf["data_table"]["selected_idx"] == 0, "the row's own highlight dropped during the rename"
+    # The real engine focus, not this cosmetic field, is what the hijack
+    # risk the old suppression worried about actually turns on -- `has_focus`
+    # stays false here regardless, same as before this row kept painting.
+    assert leaf["data_table"]["has_focus"] is False
 
 
 def test_right_opens_the_selected_folder_in_place_and_left_goes_back_up(sample_tree):

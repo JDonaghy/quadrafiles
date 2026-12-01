@@ -559,6 +559,10 @@ UP_KEY = {"Named": "Up"}
 DOWN_KEY = {"Named": "Down"}
 LEFT_KEY = {"Named": "Left"}
 RIGHT_KEY = {"Named": "Right"}
+HOME_KEY = {"Named": "Home"}
+END_KEY = {"Named": "End"}
+PAGE_UP_KEY = {"Named": "PageUp"}
+PAGE_DOWN_KEY = {"Named": "PageDown"}
 ENTER_KEY = {"Named": "Enter"}
 DELETE_KEY = {"Named": "Delete"}
 MENU_KEY = {"Named": "Menu"}  # the dedicated "open context menu" key
@@ -1664,21 +1668,40 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._activate_detail(children.index(self.selected_file))
 
     def _on_grid_arrow(self, name: str) -> None:
-        """An arrow key while the list has key focus. Up/Down move the row
-        selection -- the engine rewrites those into `RowSelected` itself
-        only after a real mouse `MouseDown` on the table, so a keyboard
-        session handles them here, through the same `_select_detail`.
+        """An arrow/paging key while the list has key focus. Up/Down/Home/
+        End/PageUp/PageDown move the row selection -- the engine rewrites
+        those into `RowSelected` itself only once it has *real* engine
+        focus on the table (a prior click, or a Tab-driven `FocusChanged`
+        landing on `fm:grid:<tab>`; see `_handle`'s own `FocusChanged`
+        branch), which this app has no way to grant on its own from frame
+        one -- there's no Python-exposed equivalent of `quadraui-node`'s
+        own `QuiAppActions.setFocus`/`QuiApp.setFocus` to seed it, so a
+        keyboard session that starts (or stays) without that real focus
+        handles its own paging here, through the same `_select_detail`.
         Right opens the selected folder in place (a file row only hints at
         Enter, since handing it to the OS is what Enter/`o` are for); Left
         goes up to the parent, selecting the folder we came from, and at a
         filesystem root hands key focus to the sidebar -- the keyboard way
         across, alongside Tab."""
         children = self._visible_children(self.cursor)
-        if name in ("Up", "Down"):
-            idx = -1  # nothing selected yet: either arrow lands on the first row
+        if name in ("Up", "Down", "Home", "End", "PageUp", "PageDown"):
+            idx = -1  # nothing selected yet: a move still lands on a row
             if self.selected_file in children:
                 idx = children.index(self.selected_file)
-            idx = min(idx + 1, len(children) - 1) if name == "Down" else max(idx - 1, 0)
+            last = len(children) - 1
+            page = max(1, self._tree_capacity())  # an approximate viewport-height jump
+            if name == "Up":
+                idx = max(idx - 1, 0)
+            elif name == "Down":
+                idx = min(idx + 1, last)
+            elif name == "Home":
+                idx = 0
+            elif name == "End":
+                idx = last
+            elif name == "PageUp":
+                idx = max(idx - page, 0)
+            else:  # "PageDown"
+                idx = min(idx + page, last)
             if 0 <= idx < len(children):
                 self._select_detail(idx)
             return
@@ -2958,12 +2981,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _on_key(self, name: str) -> None:
         self.message = ""
-        if name in ("Down", "Up", "Right", "Left"):
-            # Arrows act on whichever pane has key focus (`table_focus` is
-            # this app's single source of truth for that). The engine
-            # rewrites Up/Down into `RowSelected` (and Enter into
-            # `RowActivated`) only after a real mouse `MouseDown` on the
-            # table, so a keyboard session delivers all four here.
+        if name in ("Down", "Up", "Right", "Left", "Home", "End", "PageUp", "PageDown"):
+            # Arrows/paging act on whichever pane has key focus (`table_focus`
+            # is this app's single source of truth for that). The engine
+            # rewrites these into `RowSelected` (and Enter into
+            # `RowActivated`) only once it has real engine focus on the
+            # table, which this app can't seed on its own (`_on_grid_arrow`'s
+            # own doc), so a keyboard session delivers every one of them
+            # here. Home/End/PageUp/PageDown have no sidebar-tree equivalent
+            # here (the tree's own real engine focus, once Tab lands on it,
+            # already owns its own paging) -- only the list does anything
+            # with them.
             if self.table_focus:
                 self._on_grid_arrow(name)
             elif name == "Down":
