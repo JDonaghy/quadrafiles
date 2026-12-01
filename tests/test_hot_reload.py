@@ -26,6 +26,7 @@ from quadraui.app.hot_reload import restore_modules
 
 import quadrafiles.app as app_module
 import quadrafiles.ops as ops_module
+import quadrafiles.views.chrome as chrome_module
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, ENTER_KEY, HOT_RELOAD_WAKE, _key_event
 
@@ -165,6 +166,26 @@ def test_the_default_watch_list_hot_reloads_a_moved_module_too(fm):
         assert fm.rename_target is not None and fm.rename_target.name == "untitled folder"
     finally:
         restore_modules({ops_module.__name__: saved_ops})
+
+
+def test_the_default_watch_list_hot_reloads_an_edit_to_a_views_module(fm):
+    """`chrome.py`/`details.py`/`overlays.py` hold the render code `view()`
+    composes every frame -- moved out of `app.py` into `quadrafiles.views`,
+    where `enable_hot_reload()`'s default watch list must still cover them
+    (`_HOT_RELOAD_DEPENDENCY_MODULES`'s own doc). Touching `chrome.py`'s
+    mtime alone -- not `app.py`'s -- and asserting the reload fires proves
+    `chrome` is genuinely in the watched set: `app.py`'s own `from .views
+    import chrome` is a plain already-imported-module lookup, not a
+    re-execution, so a reload driven only by `app.py`'s mtime would pass
+    even with `chrome` missing from the list, masking this exact
+    regression."""
+    fm.enable_hot_reload(interval=None)  # no modules: the CLI's own call
+    assert any(m.__name__ == "quadrafiles.views.chrome" for m in fm._hr_watcher.modules)
+
+    _touch(Path(chrome_module.__file__))
+
+    assert fm.reload_if_changed() is True
+    assert fm.reload_error is None
 
 
 def test_a_successful_reload_shows_a_live_counter_in_the_status_bar(fm):

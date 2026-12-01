@@ -748,6 +748,10 @@ def preview_header_leaf(fm) -> dict:
     def on_segment_click(clicked_id: str) -> None:
         if clicked_id == PREVIEW_HEADER_CLOSE_ACTION:
             fm.preview_visible = False
+        # Claimed by `App._dispatch` ahead of `fm._handle` (same reasoning
+        # as `chrome.address_bar`'s own `on_segment_click`) -- run the same
+        # post-dispatch work `_handle` would have.
+        fm._after_event()
 
     return StatusBar(
         left_segments, right_segments, id="fm:preview_header", on_segment_click=on_segment_click
