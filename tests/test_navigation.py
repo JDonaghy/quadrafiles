@@ -101,6 +101,23 @@ def test_super_up_and_super_bracket_navigate_on_a_simulated_macos_host(sample_tr
     assert fm.cursor.path == sample_tree
 
 
+def test_super_backspace_trashes_on_a_simulated_macos_host(sample_tree, monkeypatch):
+    """#70 review: a standard Mac keyboard's key labelled "delete" sends
+    Backspace, not the forward-Delete `fm:accel:delete` also registers --
+    Finder's own Move to Trash chord is Cmd-Backspace (`fm:accel:trash_mac`),
+    so that's what must fire the delete-confirm dialog on a mac-native
+    build, simulated the same way the Cmd-Up/Cmd-[ test above is."""
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "macos")
+    fm = FileManager(sample_tree, width=160, height=30)
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # select alpha
+
+    fm.step(_meta_key({"Named": "Backspace"}))
+
+    dialog_screen = fm.app.screen()
+    assert "Move to Trash" in dialog_screen
+    assert "alpha" in dialog_screen
+
+
 def test_left_goes_up_and_selects_the_folder_we_came_from(sample_tree):
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
 
@@ -168,6 +185,56 @@ def test_ctrl_t_opens_a_tab_ctrl_w_closes_it_and_the_last_tab_stays(sample_tree)
     fm.step(_accel("fm:accel:close_tab"))
     assert len(fm.open) == 1, "the last tab closed"
     assert "the last tab stays open" in fm.app.screen()
+
+
+def _open_three_tabs(sample_tree) -> FileManager:
+    """A window with 3 open tabs (root plus alpha/beta, each in its own
+    tab via `fm:accel:new_tab`) -- `_new_tab`'s own doc inserts each new
+    tab right after whichever one is active, so the resulting order/active
+    index is an implementation detail the tests below don't rely on."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha
+    fm.step(_accel("fm:accel:new_tab"))
+    fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 1}}]})  # beta
+    fm.step(_accel("fm:accel:new_tab"))
+    assert len(fm.open) == 3
+    return fm
+
+
+def test_ctrl_tab_and_ctrl_shift_tab_cycle_through_the_open_tabs(sample_tree):
+    """#70 review: Next/Prev Tab (`fm:accel:next_tab`/`fm:accel:prev_tab`)
+    wrap past either end, the same way a real tab strip does."""
+    fm = _open_three_tabs(sample_tree)
+    start = fm.active_tab
+
+    fm.step(_accel("fm:accel:next_tab"))
+    assert fm.active_tab == (start + 1) % 3
+
+    fm.step(_accel("fm:accel:next_tab"))
+    assert fm.active_tab == (start + 2) % 3
+
+    fm.step(_accel("fm:accel:next_tab"))
+    assert fm.active_tab == start, "Next Tab must wrap back to the start after a full cycle"
+
+    fm.step(_accel("fm:accel:prev_tab"))
+    assert fm.active_tab == (start - 1) % 3, "Prev Tab must wrap past the first tab"
+
+
+def test_alt_digit_jumps_straight_to_that_tab(sample_tree):
+    """#70 review: the TUI's Alt-1..9 (`fm:accel:select_tab_N`) select a
+    tab by number outright, rather than stepping Next/Prev Tab; a digit
+    past the open tab count is a no-op."""
+    fm = _open_three_tabs(sample_tree)
+
+    fm.step(_accel("fm:accel:select_tab_1"))
+    assert fm.active_tab == 0
+
+    fm.step(_accel("fm:accel:select_tab_3"))
+    assert fm.active_tab == 2
+
+    fm.step(_accel("fm:accel:select_tab_9"))  # only 3 tabs open -- no-op
+    assert fm.active_tab == 2
 
 
 def test_typing_a_bare_t_no_longer_opens_a_tab(sample_tree):

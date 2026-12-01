@@ -50,9 +50,15 @@ issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
 Quick Look, Select All, Cut, Redo, a toggleable "show hidden", Go to
-Folder, next/prev tab, opening the menu bar itself rather than a row's
-context menu) are simply absent here, not wired to an inert chord -- see
-the issue's own "Commands whose feature has not landed yet" rule."""
+Folder, opening the menu bar itself rather than a row's context menu) are
+simply absent here, not wired to an inert chord -- see the issue's own
+"Commands whose feature has not landed yet" rule. Next/Prev tab is *not*
+on that list: tab switching already exists (`app.py`'s own `TabActivated`
+handling, `_close_tab`'s `active_tab` bookkeeping), so `fm:accel:next_tab`/
+`fm:accel:prev_tab` below just give it a chord; `fm:accel:select_tab`
+wires the TUI column's Alt-1..9 the same way -- nine accelerator ids under
+one `Command`, since each selects a different tab rather than stepping
+one over (see that `Command`'s own doc on why its `run` is a no-op)."""
 
 from __future__ import annotations
 
@@ -235,7 +241,15 @@ COMMANDS: tuple[Command, ...] = (
         "Move to Trash",
         run=lambda fm: fm._request_delete(fm._delete_candidate()),
         enabled=lambda fm: fm._delete_candidate() is not None,
-        accelerators=(Accel("fm:accel:delete", "Delete", (MAC, WIN_LINUX, TUI)),),
+        accelerators=(
+            # A standard Mac keyboard's key labelled "delete" sends
+            # Backspace -- forward-Delete needs fn -- so Finder's own trash
+            # chord is Cmd-Backspace, not the bare `Delete` below; listed
+            # first so a MAC context's `accel_for` (the menu/help text)
+            # shows it rather than `Delete`.
+            Accel("fm:accel:trash_mac", "cmd+Backspace", (MAC,)),
+            Accel("fm:accel:delete", "Delete", (MAC, WIN_LINUX, TUI)),
+        ),
         tui=("Delete",),
     ),
     Command(
@@ -289,6 +303,28 @@ COMMANDS: tuple[Command, ...] = (
         run=lambda fm: fm._close_tab(fm.active_tab),
         accelerators=(Accel("fm:accel:close_tab", "Close", (MAC, WIN_LINUX, TUI)),),
         tui=("Close",),
+    ),
+    Command(
+        "fm:accel:next_tab",
+        "Next Tab",
+        run=lambda fm: fm._next_tab(),
+        accelerators=(
+            Accel("fm:accel:next_tab_mac", "cmd+shift+]", (MAC,)),
+            Accel("fm:accel:next_tab", "ctrl+Tab", (WIN_LINUX,)),
+            Accel("fm:accel:next_tab_pagedown", "ctrl+PageDown", (TUI,)),
+        ),
+        tui=("ctrl+PageDown",),
+    ),
+    Command(
+        "fm:accel:prev_tab",
+        "Previous Tab",
+        run=lambda fm: fm._prev_tab(),
+        accelerators=(
+            Accel("fm:accel:prev_tab_mac", "cmd+shift+[", (MAC,)),
+            Accel("fm:accel:prev_tab", "ctrl+shift+Tab", (WIN_LINUX,)),
+            Accel("fm:accel:prev_tab_pageup", "ctrl+PageUp", (TUI,)),
+        ),
+        tui=("ctrl+PageUp",),
     ),
     Command(
         "fm:accel:refresh",
@@ -380,7 +416,29 @@ COMMANDS: tuple[Command, ...] = (
         accelerators=(Accel("fm:accel:help", "F1", (MAC, WIN_LINUX, TUI)),),
         tui=("F1",),
     ),
+    Command(
+        "fm:accel:select_tab",
+        "Select Tab",
+        # Nine real chords, one `Command` -- unlike every other row in
+        # this table, each of the nine fires a *different* tab index, and
+        # `Command.run` takes no payload beyond `fm`, so a shared `run`
+        # here could never tell the nine apart. `run` is therefore a
+        # no-op; `_on_accelerator` (`app.py`) dispatches each of these
+        # nine ids straight off `TAB_NUMBER_ACCEL_INDEX` below instead, the
+        # one place in the whole pipeline that needs to.
+        run=lambda fm: None,
+        accelerators=tuple(
+            Accel(f"fm:accel:select_tab_{n}", f"alt+{n}", (TUI,)) for n in range(1, 10)
+        ),
+        tui=tuple(f"alt+{n}" for n in range(1, 10)),
+    ),
 )
+
+# `fm:accel:select_tab_N`'s own id -> its 0-based tab index -- the one
+# lookup `_on_accelerator` needs ahead of `COMMAND_BY_ACCEL_ID` below, since
+# every one of these nine ids shares a single (no-op) `Command.run`; see
+# that `Command`'s own doc.
+TAB_NUMBER_ACCEL_INDEX: dict[str, int] = {f"fm:accel:select_tab_{n}": n - 1 for n in range(1, 10)}
 
 # Every `Command` above, by its own canonical `id` -- `views/chrome.py`'s
 # `_menu_bar` looks a command up this way to build a menu item's own

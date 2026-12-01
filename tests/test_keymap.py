@@ -98,3 +98,31 @@ def test_key_equivalent_is_none_for_a_command_with_no_chord_in_this_context():
     (`keymap.COMMANDS`'s own doc) -- `key_equivalent` is `None` there, not
     a made-up binding."""
     assert keymap.key_equivalent("fm:accel:duplicate", keymap.WIN_LINUX) is None
+
+
+def test_mac_trash_key_equivalent_is_cmd_backspace_not_delete():
+    """#70 review: a standard Mac keyboard's "delete" key sends Backspace,
+    so Finder's own Move to Trash chord -- and the mac menu's own hint --
+    is Cmd-Backspace, not the bare `Delete` the Windows/Linux/TUI columns
+    use (`fm:accel:trash`'s own doc on why it's listed first)."""
+    assert keymap.key_equivalent("fm:accel:trash", keymap.MAC) == {
+        "id": "fm:accel:trash_mac",
+        "binding": {"Literal": "cmd+Backspace"},
+        "scope": "Global",
+    }
+
+
+def test_next_prev_tab_have_a_chord_in_every_context():
+    """#70 review: tab switching already exists in the app, so Next/Prev
+    Tab must carry a real chord in all three contexts, not be left off the
+    table the way a genuinely-unlanded feature is."""
+    for command_id in ("fm:accel:next_tab", "fm:accel:prev_tab"):
+        for ctx in (keymap.MAC, keymap.WIN_LINUX, keymap.TUI):
+            assert keymap.key_equivalent(command_id, ctx) is not None
+
+
+def test_select_tab_registers_nine_alt_digit_accelerators():
+    """#70 review: Alt-1..9 select a tab by number on the TUI column."""
+    select_tab = keymap.BY_ID["fm:accel:select_tab"]
+    assert [accel.chord for accel in select_tab.accelerators] == [f"alt+{n}" for n in range(1, 10)]
+    assert keymap.TAB_NUMBER_ACCEL_INDEX == {f"fm:accel:select_tab_{n}": n - 1 for n in range(1, 10)}
