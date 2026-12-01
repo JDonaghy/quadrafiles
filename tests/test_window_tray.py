@@ -118,6 +118,29 @@ def test_window_title_tracks_navigation_into_a_folder(sample_tree):
     assert spy.titles == [fm.window_title]
 
 
+def test_window_title_syncs_after_an_address_bar_crumb_click(sample_tree):
+    """A breadcrumb click is claimed by the address bar's own typed
+    `StatusBar`'s `on_segment_click` before `fm._handle` ever runs
+    (`App._dispatch` claims a node-callback event first -- see `app.py`'s
+    module doc on replacing `_dispatch`'s old string-`action_id` branches
+    with on-node callbacks). `_after_event` (prime the native chrome, sync
+    the window title, check for a pending quit) must run from that
+    callback too, not only from `_handle`'s own fallback path, or the
+    title would stay on the folder the cursor left until some unrelated
+    later event happened to reach `_handle` and catch it up."""
+    fm = FileManager(sample_tree / "alpha", width=160, height=30)
+    fm.live_title = True  # what `cli.py` sets before `run_tui`/`run_native`
+    spy = _ActionSpy(fm.actions)
+    fm.actions = spy
+    depth = len(sample_tree.parts) - 1  # crumb 0 is the filesystem root
+
+    fm.step({"StatusBar": ["fm:addr:0", {"SegmentClicked": {"id": f"fm:crumb:{depth}"}}]})
+
+    assert fm.cursor.path == sample_tree
+    assert fm.window_title == _window_title(sample_tree)
+    assert spy.titles == [fm.window_title]
+
+
 def test_a_headless_run_never_writes_a_title_escape_to_stdout(sample_tree, capfd):
     """With no terminal or window to title (Python driving `step`, piped
     output), construction and navigation keep the title cache current but

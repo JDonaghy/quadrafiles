@@ -244,6 +244,11 @@ def address_bar(fm, index: int, folder) -> dict:
             fm._set_search_scope(clicked_id[len(SEARCH_SCOPE_ACTION_PREFIX):])
         elif clicked_id.startswith(CRUMB_ACTION_PREFIX):
             fm._on_crumb(int(clicked_id[len(CRUMB_ACTION_PREFIX):]))
+        # `App._dispatch` claims this event before `fm._handle` ever runs
+        # (the module doc's own note), so this callback -- not `_handle` --
+        # is what must run the post-dispatch work `_after_event` does
+        # (native-chrome priming, the window-title resync, the quit check).
+        fm._after_event()
 
     return StatusBar(
         segments["left_segments"],

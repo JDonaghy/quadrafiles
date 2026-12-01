@@ -2352,10 +2352,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # on): `fs`/`places`/`tags` have no quadrafiles dependencies of their
     # own, `search` imports from `fs`, `theme` has none, `ops` imports from
     # `fs` and `search`, and `native_chrome` imports from `search` and
-    # `theme`. `enable_hot_reload()`'s default watch list (no arguments --
-    # the `--reload` shape in `cli.py` and this module's own `__main__`)
-    # watches all of these plus this module itself, so an edit to any of
-    # them hot-swaps, not just an edit to `app.py`.
+    # `theme`. The three `views` modules -- the render code that used to
+    # live in this file -- come next, in their own dependency order:
+    # `chrome` imports only `search`/`theme`, `details` also imports
+    # `chrome` (`from . import chrome`), and `overlays` imports `details`.
+    # `enable_hot_reload()`'s default watch list (no arguments -- the
+    # `--reload` shape in `cli.py` and this module's own `__main__`) watches
+    # all of these plus this module itself, so an edit to any of them
+    # hot-swaps, not just an edit to `app.py`.
     _HOT_RELOAD_DEPENDENCY_MODULES = (
         "quadrafiles.fs",
         "quadrafiles.places",
@@ -2364,6 +2368,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         "quadrafiles.theme",
         "quadrafiles.ops",
         "quadrafiles.native_chrome",
+        "quadrafiles.views.chrome",
+        "quadrafiles.views.details",
+        "quadrafiles.views.overlays",
     )
 
     # --- hot reload ----------------------------------------------------------
@@ -2794,20 +2801,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
         A hot-reload or filesystem-watch wake from one of the watcher
         threads runs its own reaction first (on the dispatch thread, as it
-        must be), then `_prime_native_chrome` (C13) on the very first
-        dispatch of a run that opted into it, then `_dispatch` does the
-        real work, then this syncs the window title against wherever the
-        cursor landed -- after every event, not just a navigation one, so
-        it still catches a `TabClosed`/`_forget` pulling the cursor back
-        onto a different node with no dedicated "move" call of its own.
+        must be), then `_dispatch` does the real work, then `_after_event`
+        (prime the native chrome, sync the window title, check for a
+        pending quit) runs the same way it does after a typed node's own
+        callback claims the event instead -- see that method's own doc for
+        why both paths need it.
 
         `_real_run` (off by default, `_wrap_quit`'s own doc) raises `_Quit`
-        on a bare `q`/Escape, or once `self._quit_requested` was set (the
-        tray's own Quit item, `_on_menu_item`) -- the same unwind
-        `run_tui()`/`run_native()` need since a terminal has no
-        window-manager close event, done here instead of a second Python
-        function wrapped around the engine's own handler, since `App`
-        itself, not `FileManager`, now owns that slot."""
+        on a bare `q`/Escape -- the same unwind `run_tui()`/`run_native()`
+        need since a terminal has no window-manager close event, done here
+        instead of a second Python function wrapped around the engine's
+        own handler, since `App` itself, not `FileManager`, now owns that
+        slot. `_after_event` raises it too, once `self._quit_requested`
+        was set (the tray's own Quit item, `_on_menu_item`)."""
         if self._real_run:
             key = _event_key(event) if isinstance(event, dict) else None
             if self.edit_mode is None and key in ("q", "Escape"):
@@ -2823,8 +2829,24 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if self._fw_watcher is not None:
                 self.fs_watch_if_changed()
             return
-        self._prime_native_chrome()
         self._dispatch(event)
+        self._after_event()
+
+    def _after_event(self) -> None:
+        """Runs after *every* event this app ever sees, regardless of which
+        path handled it: `_handle`'s own fallback dispatch above, or a
+        typed node's own callback (`chrome.address_bar`'s/
+        `details.preview_header_leaf`'s `on_segment_click`) that
+        `App._dispatch` ran instead, before `_handle` was ever called --
+        see the module doc's note on replacing `_dispatch`'s string-
+        `action_id` branches with on-node callbacks. Both paths need the
+        same three things done afterward: `_prime_native_chrome` (C13) on
+        the very first dispatch of a run that opted into it, a window-title
+        resync against wherever the cursor landed (so a breadcrumb click or
+        a preview-header close reaches `live_title` the same frame a
+        `_dispatch` navigation would have), and the quit check `_wrap_quit`
+        needs since a terminal has no window-manager close event."""
+        self._prime_native_chrome()
         self._sync_window_title()
         if self._real_run and self._quit_requested:
             raise _Quit
