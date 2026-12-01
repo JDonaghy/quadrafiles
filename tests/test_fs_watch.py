@@ -79,7 +79,7 @@ def test_the_watcher_threads_wake_event_triggers_a_refresh(fm, sample_tree):
     # A `User` payload is in-process-only (`push_event` rejects it); it
     # reaches the loop through the waker, exactly as the watcher thread
     # posts it.
-    fm.app.waker().post(FS_WATCH_WAKE)
+    fm.app.qui.waker().post(FS_WATCH_WAKE)
     fm.app.step()
 
     assert "new_from_outside.txt" in fm.app.screen()

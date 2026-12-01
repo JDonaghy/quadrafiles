@@ -181,10 +181,10 @@ def find_row(fm: FileManager, text: str) -> tuple[float, float]:
 def h(quadraui_harness):
     """A `quadraui.testing.Harness` factory bound to this test's own
     `quadraui_harness` (so its teardown is still handled): `h(fm)` wraps a
-    `FileManager` built with whatever constructor args the test needs --
-    `FileManager` only ever exposes a plain `QuiApp`, so the harness needs
-    the same `_render_frame` the app was given, same as
-    `quadraui.testing.harness(qui_app, render=...)`'s own doc describes.
+    `FileManager` built with whatever constructor args the test needs.
+    `FileManager.app` is a `quadraui.app.App`, which already knows how to
+    render itself (its own `view=` callback, given at construction) -- no
+    `render=` argument needed, unlike wrapping a plain `QuiApp`.
 
         def test_x(sample_tree, h):
             fm = FileManager(sample_tree)
@@ -193,10 +193,7 @@ def h(quadraui_harness):
     """
 
     def build(fm: FileManager) -> Harness:
-        # A trampoline, not a bound method -- same reason `app.py` installs
-        # one on `fm.app` itself: re-resolves `fm._render_frame` on every
-        # call, so a hot reload that swaps `fm.__class__` is still reflected.
-        return quadraui_harness(fm.app, render=lambda: fm._render_frame())
+        return quadraui_harness(fm.app)
 
     return build
 

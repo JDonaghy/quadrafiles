@@ -183,6 +183,7 @@ from stat import filemode
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
+from quadraui.app import App, Split
 from quadraui.app.hot_reload import (
     HOT_RELOAD_WAKE,
     ModuleWatcher,
@@ -295,6 +296,66 @@ from .native_chrome import (
     _window_title,
 )
 
+# The render-side counterpart to the six re-exports above: `views/chrome.py`
+# (menu bar, address bar, tab bar, status bar), `views/details.py` (the
+# details `data_table` + its preview) and `views/overlays.py` (context-menu/
+# tooltip payloads) hold the descriptor builders `_render`/`_handle` used to
+# build inline -- moved out unchanged, not rewritten, same "tests and
+# `enable_hot_reload`'s module-`__dict__` snapshot keep importing their names
+# from here unchanged" story the six modules above already have. `chrome`/
+# `details`/`overlays` themselves are used by `_render`/`_handle`/
+# `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
+# below; the explicit names are the backward-compat re-export.
+from .views import chrome, details, overlays
+from .views.chrome import (
+    CRUMB_ACTION_PREFIX,
+    MENU_BAR_ID,
+    MENU_EDIT_COPY_ID,
+    MENU_EDIT_ID,
+    MENU_EDIT_PASTE_ID,
+    MENU_FILE_FIND_ID,
+    MENU_FILE_ID,
+    MENU_FILE_NEW_FOLDER_ID,
+    MENU_FILE_NEW_TAB_ID,
+    MENU_VIEW_ID,
+    MENU_VIEW_PREVIEW_ID,
+    MENU_VIEW_SIDEBAR_ID,
+    MENU_WINDOW_CLOSE_TAB_ID,
+    MENU_WINDOW_ID,
+    TAB_BAR_ID,
+    _menu_bar,
+)
+from .views.details import (
+    PREVIEW_HEADER_CLOSE_ACTION,
+    PREVIEW_MAX_BYTES,
+    _CODE_EXTS,
+    _CODICON_CODE_GLYPH,
+    _CODICON_FILE_GLYPH,
+    _CODICON_FOLDER_GLYPH,
+    _CODICON_JSON_GLYPH,
+    _CODICON_MD_GLYPH,
+    _CODICON_MEDIA_GLYPH,
+    _CODICON_PDF_GLYPH,
+    _CODICON_ZIP_GLYPH,
+    _PANE_GAP_PX,
+    _PANE_PADDING_PX,
+    _codicon_glyph,
+    _ellipsize,
+    _filter_children,
+    _human_kind,
+    _human_mtime,
+    _human_size,
+    _preview_header_parts,
+    _quantise_cols,
+    _quantise_rows,
+    _sort_children,
+    details_table,
+    preview_leaf,
+    preview_lines,
+    unreadable_leaf,
+)
+from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
+
 try:
     # Which native backend (if any) a `run_native()` call on this build would
     # actually open -- `"gtk"` / `"macos"` / `"win"` / `None` (headless-only
@@ -354,69 +415,6 @@ _TREE_BORDER_INSET = 1.0 if TREE_STYLE["bordered"] else 0.0
 FOLDER_ICON = {"codicon": "folder", "fallback": "/", "color": None}
 FOLDER_OPEN_ICON = {"codicon": "folder-opened", "fallback": "/", "color": None}
 FILE_ICON = {"codicon": "file", "fallback": " ", "color": None}
-
-# Raw PUA codepoints for the same two codicons, straight from
-# `quadraui::codicon_names::NAMES` -- needed only because `DataTable`'s own
-# `DataRow` has no `Icon`-bearing field the way `Tree`/`Button`/toolbar rows
-# do (see `details_table`'s own doc), so the details pane's file/folder
-# marker has to be baked into the row's plain cell text instead of going
-# through `Icon::resolve`. Picked by hand here for that one case only;
-# nowhere else needs them, since everywhere an `Icon` field exists, the
-# `{"codicon": ...}` wire shape above is resolved automatically.
-_CODICON_FOLDER_GLYPH = ""
-_CODICON_FILE_GLYPH = ""
-
-# Type-specific raw PUA codepoints for the details pane's per-file marker,
-# same provenance and same why as the two above (also straight out of
-# `quadraui::codicon_names::NAMES`): media (image/audio/video), PDF,
-# archives, JSON, Markdown, and source code -- so a row's marker says what
-# kind of thing it is, not just "file". The Kind column spells the type
-# out in words; this is the at-a-glance version.
-_CODICON_CODE_GLYPH = ""
-_CODICON_MEDIA_GLYPH = ""
-_CODICON_PDF_GLYPH = ""
-_CODICON_ZIP_GLYPH = ""
-_CODICON_JSON_GLYPH = ""
-_CODICON_MD_GLYPH = ""
-
-# Extensions `mimetypes` won't call source code but a file manager should:
-# `_codicon_glyph` matches these before falling back to the MIME rules.
-_CODE_EXTS = {
-    "asm", "bash", "c", "cc", "clj", "cpp", "cs", "css", "dart", "go",
-    "h", "hh", "hpp", "hs", "html", "java", "js", "jsx", "kt", "lua",
-    "mjs", "mm", "php", "pl", "py", "pyi", "rb", "rs", "sass", "scss",
-    "sh", "sql", "swift", "ts", "tsx", "vim", "xml", "yaml", "yml",
-    "toml",
-}
-
-
-def _codicon_glyph(node: Node) -> str:
-    """The Nerd Font marker glyph for one details-table row: `folder` for a
-    directory, else a type-specific file icon -- media for images/audio/
-    video, the dedicated PDF/JSON/Markdown glyphs, archives as a zip, and
-    source code (matched by extension, since `mimetypes` calls e.g. `.py`
-    just `text/x-python`) as a code file. Everything else stays the plain
-    `file` glyph rather than reaching for a wrong-ish fit."""
-    if node.is_dir:
-        return _CODICON_FOLDER_GLYPH
-    name = node.name.lower()
-    ext = name.rpartition(".")[2] if "." in name else ""
-    if ext == "json":
-        return _CODICON_JSON_GLYPH
-    if ext in ("md", "markdown"):
-        return _CODICON_MD_GLYPH
-    if ext in _CODE_EXTS:
-        return _CODICON_CODE_GLYPH
-    mime = mimetypes.guess_type(name)[0]
-    if mime is None:
-        return _CODICON_FILE_GLYPH
-    if mime.startswith(("image/", "audio/", "video/")):
-        return _CODICON_MEDIA_GLYPH
-    if mime == "application/pdf":
-        return _CODICON_PDF_GLYPH
-    if "zip" in mime or "tar" in mime or mime == "application/x-7z-compressed":
-        return _CODICON_ZIP_GLYPH
-    return _CODICON_FILE_GLYPH
 
 
 def sidebar_rows(
@@ -478,688 +476,6 @@ def sidebar_leaf(
             "scroll_offset": scroll_offset,
             "has_focus": has_focus,
             "style": TREE_STYLE,
-        },
-    }
-
-
-# --- folder -> details data_table --------------------------------------------
-#
-# Each details tab lists the immediate children (files + subfolders) of one
-# opened folder. `width` is `{"Flex": w}` -- unitless proportional weights that
-# lay out the same on every backend, unlike `{"Fixed": n}` (surface-native
-# units: cells on TUI, *pixels* on native). A single click emits
-# `DataTable/RowSelected` (select + preview only); a double-click, or Enter
-# once the table has focus, emits `RowDoubleClicked`/`RowActivated` (open --
-# drill into a subfolder, or hand a file to the OS). `idx` indexes straight
-# into the row order the table was painted with (`_visible_children`'s
-# filtered/sorted order, not necessarily raw `folder.children`).
-#
-# `selected_idx`/`has_focus` are fed back from `self.selected_file`/
-# `self.table_focus` every frame. Engine key routing to the table engages on
-# its own, from a `MouseDown` on the table moving the engine's live focused
-# id (nothing here drives that -- see `sync_forms`' "engine-level focus is
-# already an authoritative value" doc upstream); what this feedback actually
-# does is give `data_table_key_event` the `selected_idx`/row count it reads
-# off the *painted* descriptor, which Up/Down and Enter both need to resolve
-# to `RowSelected`/`RowActivated` instead of falling through unhandled.
-# `RowSelected` arriving on the handler does not, by itself, update that
-# painted state the way this app's own Python model does.
-
-_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
-
-
-def _human_size(n: int | None) -> str:
-    """Human-readable byte count; "" for directories (size_bytes is None)."""
-    if n is None:
-        return ""
-    size = float(n)
-    i = 0
-    while size >= 1024 and i < len(_SIZE_UNITS) - 1:
-        size /= 1024
-        i += 1
-    return f"{int(size)} {_SIZE_UNITS[i]}" if i == 0 else f"{size:.1f} {_SIZE_UNITS[i]}"
-
-
-def _human_kind(node: Node) -> str:
-    """Finder-style "Kind" for the grid's fourth column: `Folder` for a
-    directory, else a short label derived from the name's MIME type --
-    `Plain Text` (text/plain), `PNG Image` (image/png), `PDF Document`
-    (application/pdf). The subtype carries the format and the main type the
-    noun (text→Text, image→Image, application→Document, ...); a short
-    subtype (png, pdf, zip, json) is upper-cased the way file managers
-    print acronyms. Anything `mimetypes` can't place -- no extension, an
-    unknown one -- is honestly just a `File`."""
-    if node.is_dir:
-        return "Folder"
-    mime = mimetypes.guess_type(node.name)[0]
-    if mime is None:
-        return "File"
-    main, _, subtype = mime.partition("/")
-    noun = {
-        "text": "Text",
-        "image": "Image",
-        "audio": "Audio",
-        "video": "Video",
-        "application": "Document",
-        "font": "Font",
-    }.get(main, main.title())
-    label = subtype.removeprefix("x-").replace("-", " ").title()
-    if len(label) <= 4:  # an acronym-sized subtype prints upper-case
-        label = label.upper()
-    return f"{label} {noun}".strip() if label else noun
-
-
-def _human_mtime(ts: float | None) -> str:
-    """Human-readable last-modified timestamp; "" if unreadable or
-    out of `datetime`'s representable range -- a pathological `st_mtime`
-    (`OverflowError`/`OSError`/`ValueError`) must not break the whole
-    details table it renders inside, same as `_safe_size`/`_safe_mtime`
-    are defensive about a bad `stat()`."""
-    if ts is None:
-        return ""
-    try:
-        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-    except (OverflowError, OSError, ValueError):
-        return ""
-
-
-def _filter_children(children: list[Node], query: str) -> list[Node]:
-    """`children` narrowed to those whose name contains `query`
-    (case-insensitive); an empty/blank query matches everything."""
-    q = query.strip().lower()
-    if not q:
-        return list(children)
-    return [c for c in children if q in c.name.lower()]
-
-
-def _size_sort_key(node: Node) -> tuple[bool, int]:
-    """Size ascending, with a missing value (a directory's size) first."""
-    return (node.size_bytes is None, node.size_bytes or 0)
-
-
-def _mtime_sort_key(node: Node) -> tuple[bool, float]:
-    """Modified-time ascending, with a missing value first."""
-    return (node.mtime is None, node.mtime or 0.0)
-
-
-def _kind_sort_key(node: Node) -> tuple[bool, str, str]:
-    """Kind ascending (directories first, like every other column), with
-    the name as the tiebreak so rows of one kind keep their Name order."""
-    return (not node.is_dir, _human_kind(node).lower(), node.name.lower())
-
-
-def _where_sort_key(node: Node) -> tuple[str, str]:
-    """A search result's Where column (#56): its folder, then its name."""
-    return (str(node.path.parent).lower(), node.name.lower())
-
-
-_COLUMN_SORT_KEYS = {0: _sort_key, 1: _size_sort_key, 2: _mtime_sort_key, 3: _kind_sort_key, 4: _where_sort_key}
-
-
-def _sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
-    """`children` ordered by details-table column `col` (0 Name, 1 Size, 2
-    Modified, 3 Kind). Name sorts directories first then case-insensitive
-    name -- the tree's own order, so the unsorted (`col == 0`, not
-    `reverse`) case matches a freshly loaded folder exactly. Size/Modified
-    sort purely by value, with a missing value (a directory's size) sorting
-    first; Kind sorts by its label, directories first, name as tiebreak."""
-    key = _COLUMN_SORT_KEYS.get(col, _sort_key)
-    ordered = sorted(children, key=key)
-    return list(reversed(ordered)) if reverse else ordered
-
-
-def details_table(
-    folder: Node,
-    index: int,
-    *,
-    children: list[Node] | None = None,
-    sort_col: int = 0,
-    sort_reverse: bool = False,
-    selected_idx: int | None = None,
-    has_focus: bool = False,
-    nerd_fonts_enabled: bool = False,
-    column_overrides: list[float | None] | None = None,
-    tag_color_for: Callable[[Node], str | None] | None = None,
-    where_for: Callable[[Node], str] | None = None,
-    empty_note: str | None = None,
-) -> dict:
-    """The data_table descriptor for one opened folder's contents, as the
-    content subtree of tab `index`. `children` is the rows' display order
-    (filtered/sorted by the caller); defaults to `folder.children` as-is.
-    Row order matches `children`, so a click/double-click/Enter `idx` maps
-    straight back to the same list the caller used to build it. `sort_col`/
-    `sort_reverse` only drive a `▲`/`▼` marker on the active column's
-    title -- the actual ordering is `children`'s, already sorted by the
-    caller. `selected_idx`/`has_focus` are only meaningful on the active
-    tab's own table (see `_details_pane`); passing them lets the real
-    backends paint the current selection and route Up/Down/Enter here.
-    `nerd_fonts_enabled` (`FileManager`'s own one-time-cached read of
-    `QuiApp.nerd_fonts_enabled()`, see its own doc) picks whether a Nerd
-    Font marker leads the Name cell: `DataRow` has no `Icon`-bearing field
-    the way `Tree`/`Button` rows do, so there is no engine-side
-    `Icon::resolve` to lean on here, and the ASCII fallback marker has to
-    be chosen by hand instead. The marker is type-specific (`_codicon_glyph`
-    -- media/PDF/JSON/code/...), and with no Nerd Font there's nothing an
-    ASCII marker would say that doesn't duplicate the trailing "/" a
-    folder already carries, so it only appears once there's an actual
-    glyph to show. `column_overrides` is the same list `_on_column_resized`
-    builds from a real divider-drag (`DataTableEvent::ColumnResized`'s own
-    doc: "App should update `column_overrides[col]`") -- one entry per
-    column, `None` leaving that column's own `width` spec (the `Flex`
-    ratios below) in effect, a `float` pinning it to that many surface
-    units instead. Shared globally across every tab's own table (like
-    `ratio`/`sort_col`, not per-tab), so resizing a column in one tab
-    resizes it everywhere -- defaults to no overrides at all for a direct
-    caller (`--dump`, a test) that never passes one. `tag_color_for` (#54)
-    is `FileManager._tag_color_for`, or `None` for a direct caller that
-    doesn't care about tags -- when given, it leads the Name cell with
-    `_tag_dot_span`'s colored dot for whichever child carries a Finder tag,
-    same no-op-when-`None`-per-row story `_NullTagReader` already gives a
-    real caller on a platform with no tags to show. `where_for` (#56) adds
-    a fifth, Where column -- a search tab's results come from many folders
-    -- and `empty_note` replaces the "(empty folder)" placeholder (a search
-    with no hits isn't an empty folder)."""
-    table_id = f"fm:grid:{index}"
-    columns = [
-        {"title": "Name", "width": {"Flex": 2.0}, "align": "Left"},
-        {"title": "Size", "width": {"Flex": 1.0}, "align": "Right"},
-        {"title": "Modified", "width": {"Flex": 1.5}, "align": "Left"},
-        {"title": "Kind", "width": {"Flex": 1.2}, "align": "Left"},
-    ]
-    if where_for is not None:
-        columns.append({"title": "Where", "width": {"Flex": 2.0}, "align": "Left"})
-    if 0 <= sort_col < len(columns):
-        arrow = "▼" if sort_reverse else "▲"
-        columns[sort_col] = {**columns[sort_col], "title": f"{columns[sort_col]['title']} {arrow}"}
-
-    all_children = folder.children or []
-    shown = all_children if children is None else children
-    if not shown:
-        if folder.load_error:
-            # `FileManager._details_pane` shows `unreadable_leaf` instead;
-            # this only covers a direct caller (the `--dump` path).
-            reason = folder.load_error_reason
-            notes = [f"(can't read: {reason})" if reason else "(unreadable)"]
-        elif all_children:
-            notes = ["(no matches)"]
-        else:
-            notes = [empty_note or "(empty folder)"]
-        blank = _styled_text("")
-        rows = [
-            {"cells": [_styled_text(n), *[blank] * (len(columns) - 1)], "decoration": "Muted"} for n in notes
-        ]
-    else:
-        rows = []
-        for child in shown:
-            # A trailing "/" already hints a folder row is navigable
-            # (activate to drill in); off a Nerd Font there's nothing an
-            # ASCII marker would say that doesn't duplicate that, so the
-            # leading codicon marker only appears once there's an actual
-            # glyph to show -- no "/ name/" (marker's "/" vs. the trailing
-            # one) or "  name" (two stacked blanks) in the ASCII fallback.
-            if nerd_fonts_enabled:
-                # A type-specific marker (media/PDF/JSON/code/...), not just
-                # folder-or-file -- see `_codicon_glyph`.
-                marker = _codicon_glyph(child)
-                name = f"{marker} {child.name}/" if child.is_dir else f"{marker} {child.name}"
-            else:
-                name = f"{child.name}/" if child.is_dir else child.name
-            size = "" if child.is_dir else _human_size(child.size_bytes)
-            modified = _human_mtime(child.mtime)
-            kind = _human_kind(child)
-            dot = _tag_dot_span(tag_color_for(child)) if tag_color_for is not None else None
-            name_spans = [dot] if dot is not None else []
-            name_spans.append({"text": name, "fg": None, "bg": None})
-            cells = [{"spans": name_spans}, _styled_text(size), _styled_text(modified), _styled_text(kind)]
-            if where_for is not None:
-                cells.append(_styled_text(where_for(child)))
-            rows.append({"cells": cells})
-
-    return {
-        "id": table_id,
-        "columns": columns,
-        "rows": rows,
-        "selected_idx": selected_idx,
-        "has_focus": has_focus,
-        # Reserve a 1-cell margin so the TUI focus ring lands on that border
-        # instead of overwriting the header/first column/last row -- same
-        # fix as `TreeStyle.bordered` above (JDonaghy/quadraui#2447).
-        "bordered": True,
-        "column_overrides": [None] * len(columns) if column_overrides is None else column_overrides,
-    }
-
-
-def unreadable_leaf(folder: Node, widget_id: str) -> dict:
-    """What the listing shows for a folder that couldn't be read: the OS's
-    reason, and on macOS's "Operation not permitted" -- its privacy
-    protection (TCC) -- where to grant access. The grant belongs to the
-    *terminal app* running this program, which is why it's spelled out."""
-    reason = folder.load_error_reason or "unknown error"
-    lines = [f"Can't read {folder.path}", f"  {reason}"]
-    if sys.platform == "darwin" and reason == "Operation not permitted":
-        lines += [
-            "",
-            "macOS is blocking access to this folder. Allow the app",
-            "running quadrafiles (your terminal, for --tui) under",
-            "System Settings › Privacy & Security › Files and Folders",
-            "(or Full Disk Access), then restart that app.",
-        ]
-    return {
-        "id": widget_id,
-        "text_display": {
-            "id": widget_id,
-            "lines": [_styled_text(line) for line in lines],
-            "scroll_offset": 0,
-            "auto_scroll": False,
-        },
-    }
-
-
-# --- selected file -> read-only preview --------------------------------------
-#
-# A third region, to the right of the details tabs: a read-only preview of
-# whichever file was last selected (activated) in a details table. Built with
-# `text_display`, the same read-only line-list primitive the empty-details
-# placeholder already uses -- the installed quadraui's `editor` primitive
-# wants a caller-measured pixel `rect` and a long list of editor-only fields
-# (gutter, diagnostics, git-status markers) rather than slotting into a split
-# leaf sized by the layout tree the way every other primitive here does, so
-# it does not fit this app's "backend lays out, app only describes" model yet.
-# `text_display` is the documented fallback for exactly that gap.
-#
-# `text_display` defaults to auto-scrolling to the tail of `lines` (built for
-# a log/console tail, not a document viewer), but its descriptor also carries
-# `scroll_offset` and `auto_scroll` fields -- `auto_scroll: False` plus
-# `scroll_offset: 0` pins it to row 0 instead, which is what a preview wants.
-# `preview_leaf` sets both explicitly. The `capacity` cap on top of that is
-# no longer what keeps the head on screen; it just bounds how much of an
-# arbitrarily large file ever gets read and painted.
-
-PREVIEW_MAX_BYTES = 64 * 1024  # read at most this many bytes before truncating
-
-
-def _looks_binary(sample: bytes) -> bool:
-    """A NUL byte or invalid UTF-8 anywhere in `sample` marks it binary --
-    the same quick heuristic common file-preview tools use rather than a
-    full content-type sniff."""
-    if b"\x00" in sample:
-        return True
-    try:
-        sample.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    return False
-
-
-def _trim_incomplete_utf8_tail(data: bytes) -> bytes:
-    """Drop a trailing partial UTF-8 multi-byte sequence, if one is there.
-    A hard byte cutoff (like `PREVIEW_MAX_BYTES`) can slice through the
-    middle of a multi-byte character; left alone, that dangling fragment
-    makes an otherwise-valid text sample decode as invalid (or, worse, read
-    as binary). Looks back at most 4 bytes -- the longest a UTF-8 sequence
-    gets -- for a lead byte whose sequence runs past the end of `data`."""
-    limit = min(4, len(data))
-    for i in range(1, limit + 1):
-        byte = data[-i]
-        if byte & 0xC0 == 0x80:
-            continue  # a continuation byte; keep walking back
-        if byte & 0xE0 == 0xC0:
-            seq_len = 2
-        elif byte & 0xF0 == 0xE0:
-            seq_len = 3
-        elif byte & 0xF8 == 0xF0:
-            seq_len = 4
-        else:
-            return data  # an ASCII byte (or an invalid lead byte): nothing to trim
-        return data[:-i] if seq_len > i else data
-    return data
-
-
-def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None = None) -> str:
-    """"N bytes · <mime>" placeholder text, shared by a binary file's own
-    inline preview line (`preview_lines`' binary branch) and an image's
-    `fallback_text` (`preview_leaf`'s image branch -- shown only if the
-    backend's own decode fails: a corrupt file, or a raster format it
-    doesn't support). `byte_count` overrides `node.size_bytes` only when
-    the caller already read a truncated sample and wants to report exactly
-    what it read, not the file's full on-disk size -- `preview_lines` is
-    the only caller that ever passes it; the image branch never does, since
-    it never reads the file into Python at all."""
-    size = _human_size(node.size_bytes if node.size_bytes is not None else byte_count)
-    return f"{size} · {mime or 'binary'}"
-
-
-# `image/svg+xml` is excluded from `preview_leaf`'s image branch below --
-# it's valid UTF-8 XML text (`_looks_binary` already says so), and quadraui's
-# `Image` primitive decodes raster formats, not vector ones, so routing it
-# through there would trade today's actual markup preview for a plain
-# fallback placeholder. Every other `image/*` MIME type is a raster guess
-# worth trying -- an unsupported one just shows `fallback_text` instead of
-# painting anything, never raises (verified against both a corrupt file and
-# a missing path).
-_RASTER_IMAGE_EXCLUDED_MIME = {"image/svg+xml"}
-
-
-def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
-    """Styled-text lines for the preview pane: no selection, a directory, or
-    a non-regular file (pipe/socket/device -- opening one of those can block
-    or hang) all get a short hint; a binary/undecodable file gets a one-line
-    "N bytes · <type>" placeholder; a text file gets its content, truncated
-    (by bytes read, and again to `capacity` lines) so an arbitrarily large
-    file never has to be painted in full. `capacity` is always at least 1,
-    so there is room for a lone truncation marker even against a one-row
-    pane."""
-    if node is None:
-        return [_styled_text("No file selected.")]
-    if node.is_dir:
-        return [_styled_text("Select a file to preview it.")]
-    if not node.path.is_file():
-        return [_styled_text("Not a regular file.")]
-    capacity = max(1, capacity)
-    try:
-        with node.path.open("rb") as f:
-            data = f.read(PREVIEW_MAX_BYTES + 1)
-    except FileNotFoundError:
-        return [_styled_text(f"{node.name} is no longer there")]
-    except OSError as exc:
-        reason = exc.strerror or str(exc)
-        return [_styled_text(f"{node.name} can't be read ({reason})")]
-    byte_truncated = len(data) > PREVIEW_MAX_BYTES
-    if byte_truncated:
-        data = _trim_incomplete_utf8_tail(data[:PREVIEW_MAX_BYTES])
-    if _looks_binary(data):
-        kind, _encoding = mimetypes.guess_type(node.name)
-        return [_styled_text(_size_kind_placeholder(node, kind, len(data)))]
-    lines = data.decode("utf-8", errors="replace").splitlines() or [""]
-    line_truncated = len(lines) > capacity
-    needs_marker = byte_truncated or line_truncated
-    # Only steal a content row for the truncation marker when there isn't
-    # already a free one below the last line -- otherwise `capacity` rows
-    # of a file that just barely overflowed its byte cap would lose a line
-    # it didn't need to.
-    shown = capacity - 1 if (needs_marker and len(lines) >= capacity) else min(capacity, len(lines))
-    rows = [_styled_text(line) for line in lines[:shown]]
-    if needs_marker:
-        rows.append(_styled_text("… (truncated)"))
-    return rows
-
-
-def preview_leaf(node: Node | None, *, capacity: int) -> dict:
-    """The layout-tree leaf for the preview pane. A raster image (any
-    `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
-    own doc) gets a real `image` leaf pointed straight at the file -- a
-    no-op on the TUI (`fallback_text` paints instead, worded exactly like
-    the binary-file placeholder `preview_lines` already shows for one), but
-    a real decoded picture on every native backend. Everything else gets
-    the existing read-only `text_display` of `preview_lines(node,
-    capacity=capacity)`, pinned to the head of the file (`auto_scroll:
-    False`, `scroll_offset: 0`) rather than its default tail-follow
-    behavior."""
-    if node is not None and not node.is_dir and node.path.is_file():
-        mime, _encoding = mimetypes.guess_type(node.name)
-        if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
-            return {
-                "id": "fm:preview",
-                "image": {
-                    "id": "fm:preview",
-                    "source": {"Path": str(node.path)},
-                    "intrinsic_size": None,
-                    "fit": "Contain",
-                    "fallback_text": _size_kind_placeholder(node, mime),
-                },
-            }
-    return {
-        "id": "fm:preview",
-        "text_display": {
-            "id": "fm:preview",
-            "lines": preview_lines(node, capacity=capacity),
-            "auto_scroll": False,
-            "scroll_offset": 0,
-        },
-    }
-
-
-# --- preview header: name/size/type + a close control ------------------------
-#
-# A one-line header above the preview's own content, naming what it's
-# showing: the file name (ellipsised -- there's no char-width/pixel-width
-# metric this app can read back from either backend, so this is a
-# conservative character cap rather than a pixel-exact one) and its size,
-# paired the same way `_tooltip_payload` already pairs them for a file,
-# both in the header's *left* segments -- `StatusBar`'s own layout
-# never drops a left segment, unlike the right half's priority-drop (see
-# `fit_right_start`'s doc at the pin), so the size survives at realistic
-# window widths instead of being the first thing dropped. The modified
-# time and the close control are the right segments, ordered least-
-# important first (`fit_right_start`'s own convention) so a narrow column
-# drops the timestamp before ever touching the close control. Built with
-# `status_bar` -- the same left/right-segment primitive the bottom status
-# bar already uses -- rather than `text_display`, because a
-# `StatusBarSegment` can carry an `action_id`: the close control is just a
-# segment with one set, and clicking it raises a `StatusBar`/`SegmentClicked`
-# event carrying that id back, same mechanism a closable tab's × already
-# relies on for its own `TabClosed`. No bespoke hit-testing or widget needed.
-
-PREVIEW_HEADER_CLOSE_ACTION = "fm:preview:close"
-
-# Address-bar breadcrumb clicks: `f"{CRUMB_ACTION_PREFIX}{depth}"`, depth 0
-# being the filesystem root -- see `FileManager._address_leaf`.
-CRUMB_ACTION_PREFIX = "fm:crumb:"
-
-TAB_BAR_ID = "fm:tabs"
-_PREVIEW_NAME_MAX_CHARS = 40  # upper bound; the header leaf tightens this per the column's own width
-_PREVIEW_HEADER_RESERVED_CELLS = 2 + 3  # MIN_GAP_CELLS + " × " -- see the header leaf's own doc
-
-
-def _ellipsize(name: str, max_chars: int) -> str:
-    """`name` capped to `max_chars` characters, with a trailing "…" marker
-    when it had to be cut."""
-    if len(name) <= max_chars:
-        return name
-    return name[: max_chars - 1] + "…"
-
-
-def _preview_header_parts(node: Node | None) -> tuple[str, str, str]:
-    """`(name, size, modified)` text for the preview header. `name` is the
-    raw, un-ellipsized file name (or "No file selected") -- how much of it
-    actually fits depends on the column's current cell width, which this
-    free function has no way to read, so sizing it is the header leaf's
-    job. `size`/`modified` are `""` where there's nothing to say about
-    either (no selection, or a folder -- `_tooltip_payload` already
-    reports a folder's own size/mtime as meaningless, see its own doc)."""
-    if node is None:
-        return "No file selected", "", ""
-    if node.is_dir:
-        return node.name, "", ""
-    return node.name, _human_size(node.size_bytes), _human_mtime(node.mtime)
-
-
-# --- layout spacing -----------------------------------------------------------
-#
-# `padding`/`gap` are wire keys siblings of a node's own key (`{"split":
-# {...}, "padding": 8.0, "gap": 8.0}`, not nested inside it) on a `row`/
-# `column`/`split`/`tabs`/`panel` node. Every value is "surface-native
-# pixels" (`quadraui_binding_core
-# ::layout::Spacing`'s own doc): rounded up to a whole pixel on a real
-# pixel backend (GTK/macOS/Win, a no-op for the whole-pixel values this app
-# uses), and rounded up to whole terminal cells on the TUI, against the
-# engine's own 8x16 nominal-cell-size fallback (`Backend::char_width`/
-# `line_height` both report `1.0` there, not a real font measurement, so
-# they can't supply the pixel-to-cell ratio themselves). `_PANE_PADDING_PX`/
-# `_PANE_GAP_PX` are `8.0` -- exactly `_NOMINAL_CELL_PX_WIDTH` horizontally,
-# but half of `_NOMINAL_CELL_PX_HEIGHT` vertically -- so `math.ceil` rounds
-# both up to exactly one TUI row/column on every edge/gap either way, while
-# staying a modest, VS-Code-ish inset on a real pixel backend.
-_NOMINAL_CELL_PX_WIDTH = 8.0
-_NOMINAL_CELL_PX_HEIGHT = 16.0
-
-_PANE_PADDING_PX = 8.0  # inset around a split's own area (every edge, or `x`-only)
-_PANE_GAP_PX = 8.0  # gap between side-by-side panes (fm:split, fm:detail_split)
-
-
-def _quantise_cols(px: float, char_width: float) -> float:
-    """How many of the viewport's own horizontal units (pixels on a real
-    backend, columns on the TUI) a `padding`/`gap` wire value of `px`
-    actually costs -- mirrors `quadraui_binding_core::layout
-    ::quantise_horizontal` exactly: `math.ceil`'d to a whole pixel on a
-    pixel backend (`char_width > 1.0`, a real font measurement -- the
-    engine ceils here too, see its own doc; a no-op for the whole-pixel
-    values this app uses, but kept so the two never silently diverge for a
-    fractional one), rounded up to a whole column against
-    `_NOMINAL_CELL_PX_WIDTH` on the TUI."""
-    if char_width > 1.0:
-        return math.ceil(px)
-    return math.ceil(px / _NOMINAL_CELL_PX_WIDTH)
-
-
-def _quantise_rows(px: float, line_height: float) -> float:
-    """`_quantise_cols`'s vertical counterpart, against `quantise_vertical`
-    and `_NOMINAL_CELL_PX_HEIGHT`."""
-    if line_height > 1.0:
-        return math.ceil(px)
-    return math.ceil(px / _NOMINAL_CELL_PX_HEIGHT)
-
-
-# --- chrome: menu bar ---------------------------------------------------------
-#
-# Finder has a real menu bar; this app's own `menu_bar` leaf is quadraui's
-# equivalent. On macOS, `Backend::install_menu_bar` is *supposed* to hoist
-# it into the real `NSApp.mainMenu` for free -- "every generic caller ...
-# gets this with no macOS-specific call site required". At the previously
-# pinned quadraui 0.11.0, a `menu_bar` leaf nested inside a `split` (this
-# app's own shape, to pin it to one row) never installed there: the
-# system menu bar showed only AppKit's unbundled-script boilerplate, not
-# this app's own items (JDonaghy/quadraui#2560). `compose::MenuSystem::
-# render`'s own fix for that landed in quadraui 0.12.0 (the per-frame
-# repaint pass that followed the initial paint was overwriting
-# `Backend::install_menu_bar`'s correctly-populated `NSMenu` with an
-# empty one) -- not independently re-verified here against a real macOS
-# window (native behavior is manual-verification-only, see the repo's own
-# testing doc), but the exact symptom this paragraph used to describe. A
-# real, interactive menu bar in every other sense on the TUI: open/close, hover-to-switch
-# between top-level menus, Alt+<mnemonic-letter> activation (an item's
-# `&` prefix marks which letter -- `&View` underlines "V"), arrow-key
-# navigation within an open dropdown, and Escape-to-close are all handled
-# internally by the engine's own interaction layer, the same way `DataTable`
-# row selection is once it has focus -- this app never tracks `open_item`/
-# `focused_item` itself (always `None`) and never sees an "opened"/"closed"
-# event for a dropdown, only `MenuActivated` once an actual item (not a
-# parent with its own submenu) is chosen. A click on a top-level item opens/
-# closes/switches dropdowns with no app involvement at all regardless of
-# what currently has focus; clicking or Enter-ing a leaf item fires
-# `{"MenuActivated": "<that item's id>"}` and closes the dropdown, both
-# without any other event this app has to filter out first. Alt+<letter>
-# does the same, but only once the strip itself already has real engine
-# focus (`Tab`, the same way a sidebar click or `Tab` gives the sidebar
-# tree real focus) -- `MenuBar::handle_key`'s own Alt-mnemonic branch is
-# reached only through normal focused-widget routing, so a fresh session's
-# first Alt+<letter> does nothing (see `tests/test_menu_bar.py`'s own
-# `_focus_menu_bar`). The installed quadraui build's own
-# `MenuBar` is also a widget-contract `Interactive` widget in its own
-# right, so it is a real `Tab` stop -- the first `Tab` press of a fresh
-# session lands focus there (`{"FocusChanged": "fm:menubar"}`), ahead of
-# the sidebar tree/details table this app does track (`table_focus`); this
-# app has no equivalent state for menu-bar focus itself, since every other
-# effect of having it (opening a dropdown, picking an item) still only
-# ever reaches Python as `MenuActivated`.
-#
-# Pinned to its own 1-line `first_min` the same way the now-removed
-# toolbar was -- see `_render`'s own doc -- above everything else in the
-# window, including the status bar. Four menus so far, each wired to
-# existing actions rather than new ones invented to fill a slot:
-#   File   New Folder, New Tab -- `_new_folder`/`_open`, already behind
-#          the context menu/`t`. Find… -- `_start_search` (#56), also
-#          `cmd+f`/`ctrl+f`.
-#   Edit   Copy, Paste -- `_copy`/`_paste`, already behind the context
-#          menu/`cmd+c`+`cmd+v`. Paste is `disabled` (greyed, not hidden --
-#          unlike the context menu's own Paste, which only appears at all
-#          once something's been copied) when the clipboard is empty, the
-#          conventional menu-bar way to show "nothing to paste" without
-#          the item's presence itself jumping around.
-#   View   Hide/Show Sidebar, Hide/Show Preview, each item's own label
-#          flipping with the state it toggles, the way Finder's real
-#          "Hide Sidebar"/"Show Sidebar" does -- not a static label plus
-#          a `checked` checkmark.
-#   Window Close Tab -- `_close_tab`, already behind `w`. Real Finder's
-#          Window menu is about actual OS windows (Minimize/Zoom/Merge
-#          All) that don't exist here -- this app's "windows" are tabs
-#          within one, and quadraui-py exposes no minimize/zoom call to
-#          Python at all (only `set_document_edited`/
-#          `set_represented_filename`) -- so Close Tab is what's real to
-#          offer, not a placeholder standing in for window chrome this
-#          app doesn't have.
-# Help is a natural follow-up once there's a real action (an About box,
-# a docs link) to hang on it.
-
-MENU_BAR_ID = "fm:menubar"
-MENU_FILE_ID = "menu:file"
-MENU_FILE_NEW_FOLDER_ID = "file:new_folder"
-MENU_FILE_NEW_TAB_ID = "file:new_tab"
-MENU_FILE_FIND_ID = "file:find"
-MENU_EDIT_ID = "menu:edit"
-MENU_EDIT_COPY_ID = "edit:copy"
-MENU_EDIT_PASTE_ID = "edit:paste"
-MENU_VIEW_ID = "menu:view"
-MENU_VIEW_SIDEBAR_ID = "view:sidebar"
-MENU_VIEW_PREVIEW_ID = "view:preview"
-MENU_WINDOW_ID = "menu:window"
-MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
-
-
-def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bool) -> dict:
-    """The `menu_bar` leaf for `_render`'s own topmost strip. Rebuilt every
-    frame (like `_toolbar` used to be) since an item's own label/`disabled`
-    state depends on live state."""
-    return {
-        "id": MENU_BAR_ID,
-        "menu_bar": {
-            "id": MENU_BAR_ID,
-            "items": [
-                {
-                    "id": MENU_FILE_ID,
-                    "label": "&File",
-                    "submenu": [
-                        {"id": MENU_FILE_NEW_FOLDER_ID, "label": _styled_text("New Folder")},
-                        {"id": MENU_FILE_NEW_TAB_ID, "label": _styled_text("New Tab")},
-                        {"id": MENU_FILE_FIND_ID, "label": _styled_text("Find…")},
-                    ],
-                },
-                {
-                    "id": MENU_EDIT_ID,
-                    "label": "&Edit",
-                    "submenu": [
-                        {"id": MENU_EDIT_COPY_ID, "label": _styled_text("Copy")},
-                        {
-                            "id": MENU_EDIT_PASTE_ID,
-                            "label": _styled_text("Paste"),
-                            "disabled": not has_clipboard,
-                        },
-                    ],
-                },
-                {
-                    "id": MENU_VIEW_ID,
-                    "label": "&View",
-                    "submenu": [
-                        {
-                            "id": MENU_VIEW_SIDEBAR_ID,
-                            "label": _styled_text("Hide Sidebar" if sidebar_visible else "Show Sidebar"),
-                        },
-                        {
-                            "id": MENU_VIEW_PREVIEW_ID,
-                            "label": _styled_text("Hide Preview" if preview_visible else "Show Preview"),
-                        },
-                    ],
-                },
-                {
-                    "id": MENU_WINDOW_ID,
-                    "label": "&Window",
-                    "submenu": [
-                        {"id": MENU_WINDOW_CLOSE_TAB_ID, "label": _styled_text("Close Tab")},
-                    ],
-                },
-            ],
-            "open_item": None,
-            "focused_item": None,
         },
     }
 
@@ -1328,16 +644,6 @@ _TOOLTIP_SHOW = "show"
 _TOOLTIP_HIDE = "hide"
 
 
-def _tooltip_payload(widget_id: str, node: Node) -> dict:
-    """A `Tooltip` descriptor for `node`. A folder's `size_bytes`/`mtime`
-    describe the folder itself, not a meaningful "contents" summary, so
-    only a file gets the second line."""
-    lines = [str(node.path)]
-    if not node.is_dir:
-        lines.append(f"{_human_size(node.size_bytes)} · {_human_mtime(node.mtime)}")
-    return {"id": widget_id, "text": "\n".join(lines)}
-
-
 # --- native chrome: divider-drag cursor --------------------------------------
 #
 # C13: the pointer cursor swaps to a resize glyph during a divider drag,
@@ -1478,10 +784,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._undo_target: Node | None = None
         self._toast_seq = 0  # makes each toast's id unique
         # Tray's `Quit` item (C13) can't raise `_Quit` itself -- that
-        # exception only means anything to `_wrap_quit`'s own wrapper, two
-        # call frames up from `_on_menu_item`. Set here, checked there,
-        # right after every `inner(event)` dispatch.
+        # exception only means anything to `_handle`'s own `_real_run`
+        # branch, see `_wrap_quit`'s doc. Set here, checked there, right
+        # after every dispatch.
         self._quit_requested = False
+        # Off by default: `_handle` only raises `_Quit` on `q`/Escape or
+        # `self._quit_requested` while this is `True` -- `_wrap_quit` turns
+        # it on for a real `run_tui()`/`run_native()` session, never for
+        # headless/test driving through `step()`, which must not raise out
+        # of a plain `q` keystroke a test presses for an unrelated reason.
+        self._real_run = False
         # Opt-in: only `MacBackend` implements `WindowControl::
         # set_document_edited`/`set_represented_filename` (see this
         # section's own "native chrome" doc, above `_window_title`) --
@@ -1513,12 +825,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # whatever event ends the drag -- see `_dispatch`'s own doc.
         self._dragging = False
         # `_tree_capacity` needs these, but `_render` -- which calls it --
-        # cannot query them live: `QuiApp`'s constructor below renders frame
-        # 0 synchronously, before `self.app` itself exists to query, and
+        # cannot query them live: `App`'s constructor below renders frame 0
+        # synchronously, before `self.app` itself exists to query, and
         # every later render runs from inside an active `self.app` call
         # (`step`/`screen`/`screen_contains`), which cannot be re-entered.
         # These placeholders cover that first render; overwritten with the
-        # real measured values from `self.app` right after it exists.
+        # real measured values from `self.app.qui` right after it exists.
         self._line_height = 1.0
         self._chrome_line_height = 1.0
         self._char_width = 1.0
@@ -1534,7 +846,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `_tooltip_visible`, see those properties' own doc below) lives on
         # `self.model` too, already defaulted by the `Model()` call above.
         # `_tooltip_delay_ms` is placeholder-then-overwrite like the metrics
-        # above -- `QuiApp.style()` can't be read before `self.app` exists.
+        # above -- `QuiApp.style()` can't be read before `self.app` exists
+        # (`self.app.qui.style()`, since `App` itself has no `style`).
         self._tooltip_delay_ms = _DEFAULT_TOOLTIP_DELAY_MS
         # `True` on every backend -- the TUI/headless backends `self.app`/
         # headless tests always talk to, and native too, since `run_native`
@@ -1574,29 +887,46 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # here unconditionally).
         self._fw_watcher: _FolderSnapshot | None = None
         self._fw_thread: tuple[threading.Event, threading.Thread] | None = None
-        self.app = QuiApp(width, height, render=lambda: self._render_frame())
+        # `quadraui.app.App` around `_render_frame`'s own layout tree,
+        # dispatched through `_handle` for whatever no typed node's own
+        # callback claims first (see the module doc's "Replace the
+        # `QuiApp(render=…)` construction" note and `_handle`'s own doc).
+        # `quit_keys=False`: this app's own q/Escape-quits-the-real-run-loop
+        # story is `_wrap_quit`/`_real_run`'s, unchanged from before this
+        # class used `App` at all -- `App`'s own built-in quit-key handling
+        # would otherwise race it on a bare `q`/Escape.
+        self.app = App(
+            width,
+            height,
+            view=lambda: self._render_frame(),
+            on_event=lambda event: self._handle(event),
+            quit_keys=False,
+        )
         # Obtained here, from top-level code: `actions()` is the only way the
         # handler can reach an overlay/OS call, and it is unreachable once a
         # run loop owns the app. See the module doc.
-        self.actions = self.app.actions()
+        self.actions = self.app.actions
         # Obtained here too, same "once, from top-level code, shared with
         # the handler" story `self.actions` has: `_on_hover_entered` posts
         # the delayed show/auto-dismiss timers this section's own doc
         # describes through this handle, and `enable_hot_reload`'s watcher
-        # thread posts its wake through it.
-        self.waker = self.app.waker()
-        self.app.set_handler(lambda event: self._handle(event))
-        self._line_height = self.app.line_height()
-        self._chrome_line_height = self.app.chrome_line_height()
-        self._char_width = self.app.char_width()
-        self._viewport_width, self._viewport_height, _scale = self.app.viewport()
-        self._nerd_fonts_enabled = self.app.nerd_fonts_enabled()
+        # thread posts its wake through it. `self.app.qui.waker()`, not
+        # `App`'s own (private) `_waker` -- `App` exposes no public
+        # `waker()` of its own, but `QuiApp.waker()` is a handle onto the
+        # same underlying wake queue either way, safe to obtain more than
+        # once.
+        self.waker = self.app.qui.waker()
+        self._line_height = self.app.qui.line_height()
+        self._chrome_line_height = self.app.qui.chrome_line_height()
+        self._char_width = self.app.qui.char_width()
+        self._viewport_width, self._viewport_height, _scale = self.app.qui.viewport()
+        self._nerd_fonts_enabled = self.app.qui.nerd_fonts_enabled()
         self.refresh_tooltip_delay()
         self._refresh_preview()  # frame 0 ran with the placeholder capacity above
         self._apply_system_theme()
         for accelerator in ACCELERATORS:
             try:
-                self.app.register_accelerator(accelerator)
+                self.app.qui.register_accelerator(accelerator)
             except QuadrauiError:
                 # A backend that doesn't recognize this chord (`cmd+f` off
                 # macOS, say) rejects the registration; skip just that one
@@ -2001,18 +1331,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # --- hover tooltips (see that section's own doc) -------------------------
 
     def refresh_tooltip_delay(self) -> None:
-        """Re-reads `Style.tooltip_delay_ms` off `self.app.style()` into
+        """Re-reads `Style.tooltip_delay_ms` off `self.app.qui.style()` into
         `_tooltip_delay_ms` -- VS Code's own 500ms default if that key is
         ever absent or non-positive. `__init__` calls this once up front;
-        top-level code that calls `self.app.set_style(...)` afterwards
+        top-level code that calls `self.app.qui.set_style(...)` afterwards
         (e.g. a test shortening the delay, same real-short-sleep pattern
         `quadraui-py/tests/test_tooltips.py` uses) calls this right after
         to make a later hover observe the new value -- `_on_hover_entered`
-        itself cannot read `self.app.style()` fresh every time it arms a
-        timer, since it runs from inside a handler, where any further call
-        on `self.app` hits the same "already borrowed" wall the module doc
-        describes for every other overlay/OS call."""
-        delay = self.app.style().get("tooltip_delay_ms")
+        itself cannot read `self.app.qui.style()` fresh every time it arms
+        a timer, since it runs from inside a handler, where any further
+        call on `self.app.qui` hits the same "already borrowed" wall the
+        module doc describes for every other overlay/OS call."""
+        delay = self.app.qui.style().get("tooltip_delay_ms")
         self._tooltip_delay_ms = (
             int(delay) if isinstance(delay, (int, float)) and delay > 0 else _DEFAULT_TOOLTIP_DELAY_MS
         )
@@ -2131,7 +1461,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 + (row - self.scroll) * self._line_height
             )
             width = max(1.0, self.ratio * self._viewport_width - 2 * _TREE_BORDER_INSET - left_inset)
-            return (x, y, width, self._line_height), _tooltip_payload("fm:tooltip:tree", node)
+            return (x, y, width, self._line_height), tooltip_payload("fm:tooltip:tree", node)
         if kind == "details":
             if not self.open:
                 return None, None
@@ -2149,7 +1479,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 second_split_width * self.preview_ratio if self.preview_visible else second_split_width
             )
             width = max(1.0, details_width)
-            return (x, y, width, self._line_height), _tooltip_payload("fm:tooltip:details", node)
+            return (x, y, width, self._line_height), tooltip_payload("fm:tooltip:details", node)
         return None, None
 
     def _scroll_to_cursor(self, cursor_index: int, row_count: int) -> None:
@@ -2926,63 +2256,28 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         submenu right after "Get Info", same adjacency real Finder's own
         context menu has, and only appears at all while `self._tags_supported`
         -- hidden on Windows/Linux, same "no equivalent metadata" story
-        `_NullTagReader` is for."""
+        `_NullTagReader` is for. `overlays.context_menu_items` builds the
+        `items` list itself; this method only decides *when* to show it."""
         target = node or self._search_root()
         self._menu_target = target
-        items = [
-            {"id": "open", "label": _styled_text("Open")},
-            {"id": "reveal", "label": _styled_text("Reveal")},
-            {"id": "get_info", "label": _styled_text("Get Info")},
-        ]
-        if self._tags_supported:
-            items.append({"id": "tags", "label": _styled_text("Tags"), "submenu": self._tag_menu_items(target)})
-        items += [
-            {"id": "rename", "label": _styled_text("Rename")},
-            {"id": "duplicate", "label": _styled_text("Duplicate")},
-            {"id": "copy", "label": _styled_text("Copy")},
-            {"id": "new_folder", "label": _styled_text("New Folder")},
-        ]
-        if self._clipboard is not None:
-            items.append({"id": "paste", "label": _styled_text("Paste")})
-        items.append({"id": "trash", "label": _styled_text("Move to Trash")})
-        self.actions.show_overlay("context_menu", {"items": items}, (2, 2, 0.0, 0.0))
-
-    def _tag_menu_items(self, node: Node) -> list[dict]:
-        """The tag-color picker's own items (#54): "No Tag" plus one entry
-        per `TAG_COLOR_NAMES`, each with a colored-dot `icon` and `checked`
-        set on whichever one is `node`'s own current tag. Used both as the
-        context menu's "Tags" submenu (`_request_context_menu`) and as a
-        standalone top-level menu Get Info's own "Tags…" button opens
-        (`_open_tag_picker`) -- either way, picking one fires the same
-        `"tag:<name>"` id `_on_menu_item` applies through `_set_tag_color`."""
-        current = self._tag_color_for(node)
-        tag_items = [{"id": "tag:None", "label": _styled_text("No Tag"), "checked": current is None}]
-        for color in TAG_COLOR_NAMES:
-            r, g, b = _TAG_RGB[color]
-            tag_items.append(
-                {
-                    "id": f"tag:{color}",
-                    "label": _styled_text(color),
-                    "checked": current == color,
-                    "icon": {"glyph": _TAG_DOT_GLYPH, "fallback": "*", "color": {"r": r, "g": g, "b": b, "a": 255}},
-                }
-            )
-        return tag_items
+        self.actions.show_overlay(
+            "context_menu", {"items": overlays.context_menu_items(self, target)}, (2, 2, 0.0, 0.0)
+        )
 
     def _open_tag_picker(self, node: Node) -> None:
-        """Get Info's "Tags…" button (#54): opens `_tag_menu_items(node)` as
-        a standalone context menu, with `self._menu_target` set to `node` so
-        `_on_menu_item`'s existing `"tag:<name>"` handling applies the pick
-        -- the exact same path a right-click's own "Tags" submenu uses, just
-        reached from a different door. A real button click resolves (and
-        the backend's own widget removes) the Get Info dialog before this
-        ever runs, so there is nothing here to dismiss by calling
-        `self.actions.dismiss_overlay("message_dialog")`; only a
+        """Get Info's "Tags…" button (#54): opens `overlays.tag_menu_items(node)`
+        as a standalone context menu, with `self._menu_target` set to `node`
+        so `_on_menu_item`'s existing `"tag:<name>"` handling applies the
+        pick -- the exact same path a right-click's own "Tags" submenu
+        uses, just reached from a different door. A real button click
+        resolves (and the backend's own widget removes) the Get Info
+        dialog before this ever runs, so there is nothing here to dismiss
+        by calling `self.actions.dismiss_overlay("message_dialog")`; only a
         *synthetic* `MessageDialogResolved` pushed straight at `step()`,
         skipping that real click, leaves the dialog's own box stacked
         underneath this."""
         self._menu_target = node
-        self.actions.show_overlay("context_menu", {"items": self._tag_menu_items(node)}, (2, 2, 0.0, 0.0))
+        self.actions.show_overlay("context_menu", {"items": overlays.tag_menu_items(self, node)}, (2, 2, 0.0, 0.0))
 
     def _on_menu_item(self, item_id: str) -> None:
         """A `ContextMenuItemActivated` event: a tray-menu item (C13) fires
@@ -3213,9 +2508,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return True
 
     def _render_frame(self) -> dict:
-        """The render entry the engine's trampoline calls: `_render` plus the
-        hot-reload safety net. The first frame after a reload runs with a
-        rollback armed; if the new code raises there, the previous module
+        """The `view=` callback `App` calls: `_render` plus the hot-reload
+        safety net. The first frame after a reload runs with a rollback
+        armed; if the new code raises there, the previous module
         namespaces and class go back, `reload_error` records why, and that
         frame renders with the last good code."""
         rollback, self._hr_rollback = self._hr_rollback, None
@@ -3363,425 +2658,88 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             node = node.parent
         return chain[::-1]
 
-    def _search_field_segment(self, folder: Node) -> dict:
-        """Finder's always-visible toolbar search field, at the right end of
-        every tab's address bar (#56). A clickable status-bar segment rather
-        than a `text_input`: quadraui's text input is always bordered, three
-        rows tall even on the TUI, which a one-row bar can't hold. Shows the
-        live query with a caret while the field has the keyboard, the
-        search's own query on a search tab, else a placeholder."""
-        search = _search_of(folder)
-        if self.edit_mode == "search":
-            return self._segment(f" ⌕ {self.edit_text}▏ ", accent=True, bold=True)
-        if search is not None:
-            return self._segment(f" ⌕ {search.query} ", accent=True, action_id=SEARCH_FIELD_ACTION)
-        return self._segment(" ⌕ Search ", action_id=SEARCH_FIELD_ACTION)
-
-    def _address_leaf(self, index: int, folder: Node) -> dict:
-        """One tab's address bar: the folder's path as clickable breadcrumbs
-        (Explorer's address bar / Finder's path bar). A `status_bar` because
-        its segments are the one clickable-text-run primitive there is
-        (a real breadcrumbs primitive: JDonaghy/quadraui#2452) --
-        each crumb's `action_id` comes back as a `SegmentClicked`. Only the
-        active tab's crumbs are live; the others aren't on screen. A search
-        tab shows its scope toggle here instead (#56): Finder's own
-        "Search: This Mac | <folder>" bar, each scope a clickable segment."""
-        search = _search_of(folder)
-        if search is not None:
-            scopes = [(SEARCH_SCOPE_FOLDER, f'"{self._folder_label(search.root)}"')]
-            if getattr(self, "_spotlight", None) is not None:
-                scopes.insert(0, (SEARCH_SCOPE_MAC, "This Mac"))
-            segments = [self._segment(" Search: ")]
-            for n, (scope, label) in enumerate(scopes):
-                if n:
-                    segments.append(self._segment("|"))
-                active = scope == search.scope
-                segments.append(
-                    self._segment(
-                        f" {label} ",
-                        accent=active,
-                        bold=active,
-                        action_id=None if active else f"{SEARCH_SCOPE_ACTION_PREFIX}{scope}",
-                    )
-                )
-            return {
-                "id": f"fm:addr:{index}",
-                "status_bar": {
-                    "id": f"fm:addr:{index}",
-                    "left_segments": segments,
-                    "right_segments": [self._search_field_segment(folder)],
-                },
-            }
-        chain: list[Node] = []
-        node: Node | None = folder
-        while node is not None:
-            chain.append(node)
-            node = node.parent
-        chain.reverse()
-        segments = []
-        for depth, crumb in enumerate(chain):
-            if depth:
-                segments.append(self._segment("›"))
-            last = depth == len(chain) - 1
-            segments.append(
-                self._segment(
-                    f" {self._folder_label(crumb)} ",
-                    bold=last,
-                    action_id=None if last else f"{CRUMB_ACTION_PREFIX}{depth}",
-                )
-            )
-        return {
-            "id": f"fm:addr:{index}",
-            "status_bar": {
-                "id": f"fm:addr:{index}",
-                "left_segments": segments,
-                "right_segments": [self._search_field_segment(folder)],
-            },
-        }
-
-    def _details_pane(self) -> dict:
-        """The body split's second pane: a one-row `tab_bar` (one tab per
-        browsing location) over the active tab's address bar, over its
-        folder's data_table -- each bar held to one chrome row by
-        `first_min`. A raw `tab_bar` leaf rather than the `tabs` layout node,
-        whose TUI strip reserves two blank rows under the tab labels
-        (JDonaghy/quadraui#2446); only
-        the active tab's content exists, which is all either one paints."""
-
-        def _grid(i: int, folder: Node) -> dict:
-            children = self._visible_children(folder)
-            is_active = i == self.active_tab
-            # Suppress both the selection and the focus feedback while the
-            # filter/rename edit box owns the keyboard. Otherwise painting
-            # `selected_idx` lets the pinned upstream's `data_table_key_event`
-            # resolve a plain Enter to `RowActivated` even though the engine's
-            # own focus is still on the table from the click that selected
-            # this row, hijacking the Enter that should commit the edit box
-            # (see `_dispatch`'s `edit_mode` branch) instead of opening the
-            # file. Real mouse clicks still reach `RowSelected`/
-            # `RowDoubleClicked` regardless of this, since those come from
-            # `HitDetail::DataTableRow`, not from the painted descriptor.
-            selected_idx = (
-                children.index(self.selected_file)
-                if is_active and self.selected_file in children and not self.edit_mode
-                else None
-            )
-            search = _search_of(folder)
-            return details_table(
-                folder,
-                i,
-                children=children,
-                sort_col=self.sort_col,
-                sort_reverse=self.sort_reverse,
-                selected_idx=selected_idx,
-                has_focus=is_active and self.table_focus and not self.edit_mode,
-                nerd_fonts_enabled=self._nerd_fonts_enabled,
-                column_overrides=(
-                    self.column_overrides
-                    if search is None
-                    else [*self.column_overrides, getattr(self, "_where_width", None)]
-                ),
-                tag_color_for=self._tag_color_for,
-                where_for=(
-                    None
-                    if search is None
-                    else (
-                        lambda node, root=search.root, label=self._folder_label(search.root): _where_text(
-                            node.path, root.path, label
-                        )
-                    )
-                ),
-                empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
-            )
-
-        header_rows = self._chrome_line_height / self._line_height
-        available = max(3.0, float(self._tree_capacity()))
-        i = self.active_tab
-        folder = self.cursor
-        closable = len(self.open) > 1
-        tab_bar = {
-            "id": TAB_BAR_ID,
-            "tab_bar": {
-                "id": TAB_BAR_ID,
-                "tabs": [
-                    {"label": self._folder_label(f), "is_active": n == i, "is_closable": closable}
-                    for n, f in enumerate(self.open)
-                ],
-                "show_tab_close": closable,
-            },
-        }
-        # Only each bar's own row is pinned (`first_min`); the listing takes
-        # whatever is left, so no `second_min` has to guess the band height.
-        listing = {
-            "split": {
-                "id": "fm:addr_split",
-                "orientation": "vertical",  # address bar over the listing
-                "ratio": header_rows / available,
-                "first_min": header_rows,
-                "second_min": 1.0,
-                "first": self._address_leaf(i, folder),
-                "second": (
-                    unreadable_leaf(folder, f"fm:grid:{i}")
-                    if folder.load_error
-                    else {"id": f"fm:grid:{i}", "data_table": _grid(i, folder)}
-                ),
-            }
-        }
-        return {
-            "split": {
-                "id": "fm:tab_split",
-                "orientation": "vertical",  # tab strip over the active tab
-                "ratio": header_rows / available,
-                "first_min": header_rows,
-                "second_min": 1.0,
-                "first": tab_bar,
-                "second": listing,
-            }
-        }
-
-    def _preview_column_width_cells(self) -> float:
-        """Cell width of the preview column (header + content): the
-        viewport's share left after the tree pane (`ratio`) and the
-        details pane (`preview_ratio` of what's left) are taken out --
-        the complementary fraction to `_hover_anchor_and_payload`'s own
-        details-pane width. Also deducts `fm:split`'s right-edge `padding`
-        (this pane is the rightmost thing on screen, so only the right edge
-        touches it) and `fm:detail_split`'s own `gap` (between it and the
-        details pane next to it), both quantised the same way
-        `_hover_anchor_and_payload`'s own insets are -- left out, this would
-        over-count by those two cells and budget a header name a few
-        characters longer than the column can actually paint. Still
-        doesn't account for the two splits' own divider columns, same as
-        before this pane got any padding/gap."""
-        right_padding = _quantise_cols(_PANE_PADDING_PX, self._char_width)
-        detail_gap = _quantise_cols(_PANE_GAP_PX, self._char_width)
-        return max(
-            1.0,
-            (1.0 - self.ratio) * (1.0 - self.preview_ratio) * self._viewport_width
-            - right_padding
-            - detail_gap,
-        )
-
-    def _preview_header_name_max_chars(self, size_text: str) -> int:
-        """How many characters the header's name segment gets before
-        `_ellipsize` has to cut it: the preview column's own cell width,
-        less the size segment sitting next to it (never priority-dropped,
-        so it must always fit too) and `_PREVIEW_HEADER_RESERVED_CELLS`
-        for the close control and the left/right min gap -- capped at
-        `_PREVIEW_NAME_MAX_CHARS` so a very wide window doesn't paint an
-        absurdly long name."""
-        column_width = int(self._preview_column_width_cells())
-        size_cells = len(size_text) + 2 if size_text else 0  # padded " <size> "
-        name_padding = 2  # padded " <name> "
-        budget = column_width - size_cells - _PREVIEW_HEADER_RESERVED_CELLS - name_padding
-        return max(4, min(_PREVIEW_NAME_MAX_CHARS, budget))
-
-    def _preview_header_leaf(self) -> dict:
-        """The preview column's one-line header: the file name and its size
-        as left segments (left segments are never priority-dropped, so the
-        size always survives), the modified time and a close (×) control
-        as right segments ordered least-important first (so a narrow
-        column drops the timestamp, never the close control) -- see the
-        preview-header section's own doc for why a `status_bar` fits this
-        and how the close control actually fires."""
-        name, size, mtime = _preview_header_parts(self.selected_file)
-        name = _ellipsize(name, self._preview_header_name_max_chars(size))
-        left_segments = [self._segment(f" {name} ", bold=True)]
-        if size:
-            left_segments.append(self._segment(f" {size} "))
-        right_segments = []
-        if mtime:
-            right_segments.append(self._segment(f" {mtime} "))
-        right_segments.append(self._segment(" × ", action_id=PREVIEW_HEADER_CLOSE_ACTION))
-        return {
-            "id": "fm:preview_header",
-            "status_bar": {
-                "id": "fm:preview_header",
-                "left_segments": left_segments,
-                "right_segments": right_segments,
-            },
-        }
-
-    def _preview_pane(self) -> dict:
-        """The detail split's second pane: a vertical split stacking the
-        one-line header over the preview's own content, sized so the
-        header always gets exactly one *chrome* row (`chrome_line_height`
-        -- VS Code's own 22px status/row pitch on a real pixel backend,
-        one TUI cell either way, not a hard `1.0`-row assumption) and the
-        content gets the rest of the shared row band (`_tree_capacity`) --
-        the same `first_min`/`second_min` floor-at-a-line-count trick
-        `_render`'s outer split already uses for its own status bar, just
-        with the fixed pane on top instead of the bottom. No `padding`/
-        `gap` key here, unlike `fm:split`/`fm:detail_split`: a nonzero
-        `gap` (even `x`-only `padding`) would shift either the preview's
-        first content row into the details-row hover tooltip's own
-        auto-grown box on a long enough path, or narrow the header enough
-        to truncate the name/size segments
-        `_preview_header_name_max_chars`/`_preview_column_width_cells`
-        budget for -- both outside this split's own row math.
-
-        `total_rows` is the band `_tree_capacity` measures; `available` is
-        one row less than that, since this split (like the outer one) gets
-        its own divider row free, on top of whatever its two panes get --
-        `ratio` has to target that reduced space, not `total_rows` itself,
-        or the header would end up taller than intended. `second_min`
-        matches `_preview_content_capacity`'s own `- 2` on the TUI, where
-        `header_rows` is exactly `1.0`; on a real pixel backend the two can
-        differ by a fraction of a row, since `header_rows` there is
-        `chrome_line_height / line_height` rather than a flat `1`."""
-        total_rows = max(3.0, float(self._tree_capacity()))
-        header_rows = self._chrome_line_height / self._line_height
-        available = total_rows - 1.0
-        return {
-            "split": {
-                "id": "fm:preview_header_split",
-                "orientation": "vertical",  # header stacked over content
-                "ratio": header_rows / available,
-                "first_min": header_rows,
-                "second_min": available - header_rows,
-                "first": self._preview_header_leaf(),
-                "second": self._preview_leaf,
-            },
-        }
-
-    def _segment(
-        self,
-        text: str,
-        *,
-        accent: bool = False,
-        bold: bool = False,
-        action_id: str | None = None,
-    ) -> dict:
-        """One `StatusBarSegment`: styled text with the colors
-        `_apply_system_theme`/`_dispatch`'s `SystemThemeChanged` branch most
-        recently picked for the current OS light/dark preference (see
-        `_STATUS_DARK_FG`'s own doc for why this needs its own
-        instance-level colors rather than theme-driven `StyledText`).
-        `action_id`, left unset everywhere but the preview header's close
-        control, makes the segment clickable -- a click raises a
-        `StatusBar`/`SegmentClicked` event carrying it back (see the
-        preview-header section's own doc)."""
-        segment = {
-            "text": text,
-            "fg": self._status_accent if accent else self._status_fg,
-            "bg": self._status_bg,
-            "bold": bold,
-        }
-        if action_id is not None:
-            segment["action_id"] = action_id
-        return segment
-
-    def _status_leaf(self) -> dict:
-        """The outer split's bottom pane: a live status bar showing the current
-        folder, its item count, the open-tab summary, and any transient hint."""
-        node = self.cursor
-        search = _search_of(node)
-        if search is not None:
-            count_text = self._search_status(search)
-        elif node.children is None:
-            count_text = "unopened"
-        else:
-            count_text = f"{len(node.children)} items"
-        left = [
-            self._segment(f" {self._folder_label(node)} ", accent=True, bold=True),
-            self._segment(f" {count_text} "),
-        ]
-        if self.message:
-            left.append(self._segment(f" {self.message} "))
-        if self.reload_error is not None:
-            exc = self.reload_error
-            left.append(self._segment(f" reload failed: {type(exc).__name__} ", accent=True, bold=True))
-        if self.reload_count:  # hot reload: live proof each save took, state intact
-            left.append(self._segment(f" reloads: {self.reload_count} "))
-        if self.filter_text:
-            left.append(self._segment(f' filter: "{self.filter_text}" '))
-        right = [self._segment(f" tab {self.active_tab + 1}/{len(self.open)} ")]
-        right.append(self._segment(f" {int(round(self.ratio * 100))}% "))
-        return {
-            "id": "fm:status",
-            "status_bar": {
-                "id": "fm:status",
-                "left_segments": left,
-                "right_segments": right,
-            },
-        }
-
-    def _edit_leaf(self) -> dict:
-        """The outer split's bottom pane while the filter/rename box is
-        open: a live text_input showing its label and buffer, swapped in
-        for the status bar."""
-        label = "Filter" if self.edit_mode == "filter" else "Rename"
-        text = f"{label}: {self.edit_text}"
-        return {
-            "id": "fm:edit",
-            "text_input": {
-                "id": "fm:edit",
-                "lines": [text],
-                "cursor_line": 0,
-                "cursor_col": len(text),
-                "has_focus": True,
-            },
-        }
-
     def _render(self) -> dict:
-        """Per-frame: rebuild the whole frame from state. A menu bar (View >
-        Hide/Show Sidebar, Hide/Show Preview) sits above everything else,
-        pinned to its own 1-line `first_min` the same way the now-removed
-        toolbar was. Below it, an outer vertical split stacks the body over
-        a one-line status bar; the body is the resizable sidebar/
-        (details|preview) split -- unless `sidebar_visible` is off, in
-        which case the sidebar is dropped and the details/preview pane
-        fills the whole body on its own, giving its width back without
-        disturbing `ratio` (restored, unchanged, the next time the sidebar
-        is shown again). The details and preview panes are themselves a
-        nested resizable split, so the frame is menu bar | sidebar |
-        details | preview | status bar overall -- unless `preview_visible`
-        is off, in which case the preview (header and content both) is
-        dropped the same `ratio`-preserving way. Reads only."""
+        """Per-frame: rebuild the whole frame from state -- `view(model)` in
+        the sense `quadraui.app.App` wants it, with `self` standing in for
+        both (`FileManager` owns the state `view()` reads, the way the
+        module doc describes). A menu bar (View > Hide/Show Sidebar,
+        Hide/Show Preview) sits above everything else, pinned to its own
+        1-line `first_min` the same way the now-removed toolbar was. Below
+        it, an outer vertical split stacks the body over a one-line status
+        bar; the body is the resizable sidebar/(details|preview) split --
+        unless `sidebar_visible` is off, in which case the sidebar is
+        dropped and the details/preview pane fills the whole body on its
+        own, giving its width back without disturbing `ratio` (restored,
+        unchanged, the next time the sidebar is shown again). The details
+        and preview panes are themselves a nested resizable split, so the
+        frame is menu bar | sidebar | details | preview | status bar
+        overall -- unless `preview_visible` is off, in which case the
+        preview (header and content both) is dropped the same
+        `ratio`-preserving way. Reads only.
+
+        `views/chrome.py` (menu bar, address bar, tab bar, status bar) and
+        `views/details.py` (the details `data_table` + its preview) build
+        every region below `fm:menubar_split`/`fm:outer` themselves --
+        including the two splits nested inside `details.details_pane`/
+        `details.preview_pane`. Every split here is a typed `Split`,
+        including `fm:split` (`body`, below) and the `fm:detail_split`
+        wrapper, which need a `padding`/`gap` `Split` itself takes no
+        parameter for -- set by mutating the built `Node`'s own `layout`
+        dict afterwards (merged onto its wire dict as sibling keys by
+        `quadraui.app.runtime._walk`), never by falling back to a raw
+        dict: a `Node` nested as a bare value inside a hand-built raw
+        dict is never walked/resolved (`_walk`'s raw-dict branch is a
+        pure passthrough, read literally), so it would leak an
+        unresolved `Node` object into the wire payload instead of the
+        dict that `Node.build` would have produced."""
         rows, entries = self._sidebar()
         selected_index = self._sidebar_selected_index(entries)
         selected_path = None if selected_index is None else rows[selected_index]["path"]
         if selected_index is not None and self.sidebar_visible:
             self._scroll_to_cursor(selected_index, len(rows))
-        details_and_preview = (
-            {
-                "split": {
-                    "id": "fm:detail_split",
-                    "orientation": "horizontal",  # details beside its preview, vertical divider
-                    "ratio": self.preview_ratio,
-                    "first": self._details_pane(),
-                    "second": self._preview_pane(),
-                },
-                "gap": _PANE_GAP_PX,
-            }
-            if self.preview_visible
-            else self._details_pane()
-        )
-        body = (
-            {
-                "split": {
-                    "id": "fm:split",
-                    "orientation": "horizontal",  # panes side by side, vertical divider
-                    "ratio": self.ratio,
-                    "first": sidebar_leaf(
-                        rows,
-                        selected_path=selected_path,
-                        scroll_offset=self.scroll,
-                        has_focus=not self.table_focus,
-                    ),
-                    "second": details_and_preview,
-                },
-                "padding": _PANE_PADDING_PX,
-                "gap": _PANE_GAP_PX,
-            }
-            if self.sidebar_visible
+        if self.preview_visible:
+            details_and_preview = Split(
+                details.details_pane(self),
+                details.preview_pane(self),
+                id="fm:detail_split",
+                orientation="horizontal",  # details beside its preview, vertical divider
+                ratio=self.preview_ratio,
+            )
+            # `Split` has no `gap` parameter -- a `Node`'s own `layout` dict
+            # is merged onto its built wire dict as sibling keys by
+            # `quadraui.app.runtime._walk` (`{**wire, **value.layout}`), the
+            # same escape hatch `quadraui.app.nodes._sized` already uses for
+            # `size`/`min`/`max`; this is that same merge for the one field
+            # `Split` doesn't expose a parameter for.
+            details_and_preview.layout["gap"] = _PANE_GAP_PX
+        else:
+            details_and_preview = details.details_pane(self)
+        if self.sidebar_visible:
+            body = Split(
+                sidebar_leaf(
+                    rows,
+                    selected_path=selected_path,
+                    scroll_offset=self.scroll,
+                    has_focus=not self.table_focus,
+                ),
+                details_and_preview,
+                id="fm:split",
+                orientation="horizontal",  # panes side by side, vertical divider
+                ratio=self.ratio,
+            )
+            body.layout["padding"] = _PANE_PADDING_PX
+            body.layout["gap"] = _PANE_GAP_PX
+        else:
             # No sidebar to pad *from* -- but `details_and_preview` is
             # always itself a `split` (never a bare leaf), so it still
-            # takes the same outer inset `fm:split` gave the whole body,
-            # on top of whatever `gap` it may already carry for its own
-            # detail/preview divider.
-            else {**details_and_preview, "padding": _PANE_PADDING_PX}
-        )
+            # takes the same outer inset `fm:split` gave the whole body, on
+            # top of whatever `gap` it may already carry for its own
+            # detail/preview divider. Mutating its own `layout` in place
+            # (rather than wrapping it in a new `fm:split` node) is what the
+            # old raw-dict `{**details_and_preview, "padding": ...}` did too
+            # -- no `fm:split` id/wrapper exists at all in this branch.
+            details_and_preview.layout["padding"] = _PANE_PADDING_PX
+            body = details_and_preview
         # Pin the status bar to the bottom line: `ratio` derives from the known
         # height so the bottom pane is ~one chrome-sized line (`chrome_line_height`
         # -- VS Code's own 22px status-bar pitch on a real pixel backend, one TUI
@@ -3802,43 +2760,58 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         status_rows = self._chrome_line_height / self._line_height
         boxed = self.edit_mode in ("filter", "rename")  # Find types into the address bar's own field
         bottom_rows = min(3.0, available_for_bottom) if boxed else min(status_rows, available_for_bottom)
-        outer = {
-            "split": {
-                "id": "fm:outer",
-                "orientation": "vertical",  # body stacked over the status bar
-                "ratio": (h - bottom_rows) / h,
-                "first_min": first_min,
-                "second_min": bottom_rows,
-                "first": body,
-                "second": self._edit_leaf() if boxed else self._status_leaf(),
-            }
-        }
+        outer = Split(
+            body,
+            chrome.edit_leaf(self) if boxed else chrome.status_leaf(self),
+            id="fm:outer",
+            orientation="vertical",  # body stacked over the status bar
+            ratio=(h - bottom_rows) / h,
+            first_min=first_min,
+            second_min=bottom_rows,
+        )
         h_total = max(self.height, 2.0)
-        return {
-            "split": {
-                "id": "fm:menubar_split",
-                "orientation": "vertical",  # menu bar over everything else
-                "ratio": menu_rows / h_total,  # `first` (the menu bar) is the *small* pane here
-                "first_min": menu_rows,
-                "first": _menu_bar(
-                    sidebar_visible=self.sidebar_visible,
-                    preview_visible=self.preview_visible,
-                    has_clipboard=self._clipboard is not None,
-                ),
-                "second": outer,
-            }
-        }
+        return Split(
+            _menu_bar(
+                sidebar_visible=self.sidebar_visible,
+                preview_visible=self.preview_visible,
+                has_clipboard=self._clipboard is not None,
+            ),
+            outer,
+            id="fm:menubar_split",
+            orientation="vertical",  # menu bar over everything else
+            ratio=menu_rows / h_total,  # `first` (the menu bar) is the *small* pane here
+            first_min=menu_rows,
+        )
 
     def _handle(self, event) -> None:
-        """Per-event entry point: a hot-reload or filesystem-watch wake from
-        one of the watcher threads runs its own reaction first (on the
-        dispatch thread, as it must be), then `_prime_native_chrome` (C13)
-        on the very first dispatch of a run that opted into it, then
-        `_dispatch` does the real work, then this syncs the window title
-        against wherever the cursor landed -- after every event, not just a
-        navigation one, so it still catches a `TabClosed`/`_forget` pulling
-        the cursor back onto a different node with no dedicated "move" call
-        of its own."""
+        """The `on_event` callback given to `App(...)`: the fallback for
+        whatever event no typed node's own callback claimed first (a
+        global key, a hot-reload/search/fs-watch wake, a raw `DataTable`/
+        `Tree`/`TabBar`/`menu_bar`/`SplitDividerDragged` event -- none of
+        those widgets are typed nodes with a registered callback, so every
+        one of their events still arrives here, same as before this class
+        used `App` at all).
+
+        A hot-reload or filesystem-watch wake from one of the watcher
+        threads runs its own reaction first (on the dispatch thread, as it
+        must be), then `_prime_native_chrome` (C13) on the very first
+        dispatch of a run that opted into it, then `_dispatch` does the
+        real work, then this syncs the window title against wherever the
+        cursor landed -- after every event, not just a navigation one, so
+        it still catches a `TabClosed`/`_forget` pulling the cursor back
+        onto a different node with no dedicated "move" call of its own.
+
+        `_real_run` (off by default, `_wrap_quit`'s own doc) raises `_Quit`
+        on a bare `q`/Escape, or once `self._quit_requested` was set (the
+        tray's own Quit item, `_on_menu_item`) -- the same unwind
+        `run_tui()`/`run_native()` need since a terminal has no
+        window-manager close event, done here instead of a second Python
+        function wrapped around the engine's own handler, since `App`
+        itself, not `FileManager`, now owns that slot."""
+        if self._real_run:
+            key = _event_key(event) if isinstance(event, dict) else None
+            if self.edit_mode is None and key in ("q", "Escape"):
+                raise _Quit
         if isinstance(event, dict) and event.get("User") == HOT_RELOAD_WAKE:
             if self._hr_watcher is not None:
                 self.reload_if_changed()
@@ -3853,6 +2826,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._prime_native_chrome()
         self._dispatch(event)
         self._sync_window_title()
+        if self._real_run and self._quit_requested:
+            raise _Quit
 
     def _dispatch(self, event) -> None:
         """Per-event: move the cursor, expand/collapse, open/close tabs, drill
@@ -4026,19 +3001,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                     self._set_selected_file(None)
             elif "TabClosed" in activation:
                 self._close_tab(activation["TabClosed"]["index"])
-        elif "StatusBar" in event:
-            activation = event["StatusBar"][1]
-            if "SegmentClicked" in activation:
-                clicked_id = activation["SegmentClicked"]["id"]
-                if clicked_id == PREVIEW_HEADER_CLOSE_ACTION:
-                    self.preview_visible = False
-                elif clicked_id == SEARCH_FIELD_ACTION:
-                    if self.edit_mode is None:
-                        self._start_search()
-                elif clicked_id.startswith(SEARCH_SCOPE_ACTION_PREFIX):
-                    self._set_search_scope(clicked_id[len(SEARCH_SCOPE_ACTION_PREFIX):])
-                elif clicked_id.startswith(CRUMB_ACTION_PREFIX):
-                    self._on_crumb(int(clicked_id[len(CRUMB_ACTION_PREFIX):]))
+        # No "StatusBar" branch here: the address bar, the preview header
+        # and the plain status bar are all a typed `StatusBar` node now
+        # (`chrome.address_bar`/`details.preview_header_leaf`/
+        # `chrome.status_leaf`), so `App`'s own registry-based dispatch
+        # claims every `SegmentClicked` through each one's own
+        # `on_segment_click` before this method is ever called -- see the
+        # module doc's note on replacing `_dispatch`'s string-`action_id`
+        # branches with a callback built right where the segments are.
         elif "SplitDividerDragged" in event:
             drag = event["SplitDividerDragged"]
             # Only the two body splits are user-resizable; the outer
@@ -4213,43 +3183,34 @@ class _Quit(Exception):
 
 
 def _wrap_quit(fm: FileManager) -> None:
-    """Wrap the handler so `q`/Escape exits the real run loops, leaving the
-    headless demo (which never sees those keys) untouched.
+    """Turn on the `q`/Escape-exits-the-real-run-loop behaviour `_handle`'s
+    own `_real_run` branch implements, leaving the headless demo (which
+    never sees those keys, and must not raise `_Quit` out of a test
+    pressing one for an unrelated reason) untouched.
 
     `run_tui()`/`run_native()` block the Python thread for their whole run,
-    dispatching events straight to this handler with no point in between
-    where top-level script code -- the only place free to call `QuiApp`,
-    per the module doc's reentrant-borrow note -- ever gets control back.
-    The file actions do not need such a point: they are queued on the
-    deferred-action handle and drained by those loops' own pumps, so the
-    confirm dialog, context menu, toast and OS calls appear on a real
-    backend exactly as they do headlessly. Only the quit keystroke needs
-    this wrapper, since a terminal has no close event to unwind on.
+    dispatching events straight to `fm.app`'s own `on_event` (`fm._handle`)
+    with no point in between where top-level script code -- the only place
+    free to call `QuiApp`, per the module doc's reentrant-borrow note --
+    ever gets control back. The file actions do not need such a point:
+    they are queued on the deferred-action handle and drained by those
+    loops' own pumps, so the confirm dialog, context menu, toast and OS
+    calls appear on a real backend exactly as they do headlessly. Only the
+    quit keystroke needs this, since a terminal has no close event to
+    unwind on.
 
     Skipped entirely while the filter/rename box is open: `q` is then a
     character to type, not a shortcut, and `Escape` cancels the box
-    instead of the whole app -- both routed to `inner` just like every
-    other key, which already knows how to tell the two states apart.
+    instead of the whole app -- both routed to `_handle`'s own normal
+    dispatch just like every other key, which already knows how to tell
+    the two states apart.
 
-    Also the only place the tray's `Quit` item (C13) can end a real run
-    loop: `_on_menu_item` can't raise `_Quit` itself (it has no idea this
-    wrapper exists), so it just sets `fm._quit_requested` and this checks
-    that flag right after every dispatch, same as it checks the plain
-    keystroke above.
-
-    `fm._handle` is looked up per dispatch, not captured once, so a hot
-    reload's `__class__` swap (see `enable_hot_reload`) takes effect here
-    without re-wrapping."""
-
-    def handler(event) -> None:
-        key = _event_key(event) if isinstance(event, dict) else None
-        if fm.edit_mode is None and key in ("q", "Escape"):
-            raise _Quit
-        fm._handle(event)
-        if fm._quit_requested:
-            raise _Quit
-
-    fm.app.set_handler(handler)
+    Also the only path the tray's `Quit` item (C13) can end a real run
+    loop through: `_on_menu_item` can't raise `_Quit` itself (it has no
+    idea `_real_run` is even set), so it just sets `fm._quit_requested`
+    and `_handle` checks that flag right after every dispatch, same as it
+    checks the plain keystroke above."""
+    fm._real_run = True
 
 
 def _key_event(key: dict) -> dict:

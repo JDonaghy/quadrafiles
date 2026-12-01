@@ -183,35 +183,37 @@ class _ThemeMixin:
         headless TUI backend with no `$COLORFGBG` set (see that method's own
         doc).
 
-        Only ever reads the headless driver `self.app` wraps before any run
-        loop starts -- `run_tui()`/`run_native()` haven't moved this app's
-        state onto a real terminal/window backend yet at construction time,
-        so this call's own result is still only the TUI-only `$COLORFGBG`
-        heuristic, not the OS's own light/dark preference. That is not the
-        last word, though: once a run loop hands this app's state to a real
-        terminal/window backend, every `SystemThemeChanged` that backend
-        ever reports -- its own first read of the OS's actual preference,
-        or a later live switch -- reaches `_dispatch`'s matching branch,
-        which applies it live via the deferred `set_theme` action (see that
-        branch's own doc). This call only covers the gap before the first
-        such event arrives, if the running backend ever sends one."""
+        Only ever reads the headless driver `self.app.qui` wraps before any
+        run loop starts -- `run_tui()`/`run_native()` haven't moved this
+        app's state onto a real terminal/window backend yet at
+        construction time, so this call's own result is still only the
+        TUI-only `$COLORFGBG` heuristic, not the OS's own light/dark
+        preference. That is not the last word, though: once a run loop
+        hands this app's state to a real terminal/window backend, every
+        `SystemThemeChanged` that backend ever reports -- its own first
+        read of the OS's actual preference, or a later live switch --
+        reaches `_dispatch`'s matching branch, which applies it live via
+        the deferred `set_theme` action (see that branch's own doc). This
+        call only covers the gap before the first such event arrives, if
+        the running backend ever sends one."""
         try:
-            info = self.app.system_theme()
+            info = self.app.qui.system_theme()
         except InternalError:
             return
         self._set_theme(info["dark"])
 
     def _set_theme(self, dark: bool) -> None:
         """Merge in the VS Code light/dark palette and pick the matching
-        status-bar colors for `dark`, by calling `self.app.set_theme`
-        directly. Only safe to call from top-level code holding no
-        handler-dispatch borrow on `self.app` -- i.e. from `__init__`
-        itself, before any run loop starts. `_dispatch`'s `SystemThemeChanged`
-        branch cannot reach this (the same reentrant-borrow restriction the
-        module doc describes for every other `QuiApp` call made mid-dispatch);
-        it queues the equivalent change through the deferred `self.actions.set_theme`
-        instead."""
-        self.app.set_theme(_theme_overrides(dark))
+        status-bar colors for `dark`, by calling `self.app.qui.set_theme`
+        directly (`App` itself has no `set_theme` of its own). Only safe
+        to call from top-level code holding no handler-dispatch borrow on
+        `self.app.qui` -- i.e. from `__init__` itself, before any run loop
+        starts. `_dispatch`'s `SystemThemeChanged` branch cannot reach
+        this (the same reentrant-borrow restriction the module doc
+        describes for every other `QuiApp` call made mid-dispatch); it
+        queues the equivalent change through the deferred
+        `self.actions.set_theme` instead."""
+        self.app.qui.set_theme(_theme_overrides(dark))
         self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
 
     def set_nerd_fonts(self, enabled: bool) -> None:
@@ -219,5 +221,5 @@ class _ThemeMixin:
         of their plain fallbacks. Top-level only, like `_set_theme` -- call
         before `run_tui()`; quadraui replays it onto the real terminal
         backend. Native backends bundle the codicon font and need no call."""
-        self.app.set_nerd_fonts(enabled)
-        self._nerd_fonts_enabled = self.app.nerd_fonts_enabled()
+        self.app.qui.set_nerd_fonts(enabled)
+        self._nerd_fonts_enabled = self.app.qui.nerd_fonts_enabled()

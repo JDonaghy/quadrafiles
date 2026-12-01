@@ -136,13 +136,15 @@ class _NativeChromeMixin:
     def start_live_title(self) -> None:
         """Turn on window/terminal titling and send the current title. Call
         from top-level code right before `run_tui()` -- like
-        `register_accelerator` in `__init__`, it calls `self.app` directly,
-        which a handler cannot. `TuiBackend::set_title` writes straight to
-        stdout, so a closed or console-less stdout can make it fail; a
-        cosmetic call must not stop the app from starting."""
+        `register_accelerator` in `__init__`, it calls `self.app.qui`
+        directly, which a handler cannot (`App` itself has no `set_title`
+        of its own; `self.app.qui` is the underlying `QuiApp` it wraps).
+        `TuiBackend::set_title` writes straight to stdout, so a closed or
+        console-less stdout can make it fail; a cosmetic call must not
+        stop the app from starting."""
         self.live_title = True
         try:
-            self.app.set_title(self._title_cache)
+            self.app.qui.set_title(self._title_cache)
         except QuadrauiError:
             pass
 

@@ -1,0 +1,95 @@
+"""Payload builders behind an overlay: a context menu's items (and its
+"Tags" submenu, reused standalone for Get Info's own tag picker) and a
+hover tooltip's text.
+
+None of these decide *when* to show an overlay -- that is still
+`FileManager`'s own job (`_request_context_menu`, `_open_tag_picker`,
+`_on_hover_timer`, ...), reaching `self.actions.show_overlay(...)` the
+same way it always has; see `app.py`'s module doc on why that call can
+only ever go through the deferred `actions` handle, never straight at
+`self.app`. These functions are the pure part: given the state, what the
+overlay's own payload says. `fm` is a live `FileManager` instance,
+duck-typed rather than imported, same convention `ops.py`/`theme.py`/
+`native_chrome.py` already use for their own mixins.
+
+A `message_dialog`'s body/buttons (Get Info, the trash confirm) stay in
+`app.py`: both are entangled with the handler's own early-return/state-
+mutation control flow (`self.message = ...`, `self._get_info_target =
+node`, ...) rather than a tree `view()` builds every frame, so splitting
+the payload out from that control flow would cost more clarity than it
+would gain. The toast payload (the trash undo's own) is `ops.py`'s, out
+of this module's scope for the same "not a per-frame view() builder"
+reason, and `ops.py` isn't part of this change."""
+
+from __future__ import annotations
+
+from ..fs import Node
+from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
+from ..theme import _styled_text
+from .details import _human_mtime, _human_size
+
+
+def tooltip_payload(widget_id: str, node: Node) -> dict:
+    """A `Tooltip` descriptor for `node`. A folder's `size_bytes`/`mtime`
+    describe the folder itself, not a meaningful "contents" summary, so
+    only a file gets the second line."""
+    lines = [str(node.path)]
+    if not node.is_dir:
+        lines.append(f"{_human_size(node.size_bytes)} · {_human_mtime(node.mtime)}")
+    return {"id": widget_id, "text": "\n".join(lines)}
+
+
+def tag_menu_items(fm, node: Node) -> list[dict]:
+    """The tag-color picker's own items (#54): "No Tag" plus one entry
+    per `TAG_COLOR_NAMES`, each with a colored-dot `icon` and `checked`
+    set on whichever one is `node`'s own current tag. Used both as the
+    context menu's "Tags" submenu (`context_menu_items`) and as a
+    standalone top-level menu Get Info's own "Tags…" button opens
+    (`FileManager._open_tag_picker`) -- either way, picking one fires the
+    same `"tag:<name>"` id `FileManager._on_menu_item` applies through
+    `_set_tag_color`."""
+    current = fm._tag_color_for(node)
+    tag_items = [{"id": "tag:None", "label": _styled_text("No Tag"), "checked": current is None}]
+    for color in TAG_COLOR_NAMES:
+        r, g, b = _TAG_RGB[color]
+        tag_items.append(
+            {
+                "id": f"tag:{color}",
+                "label": _styled_text(color),
+                "checked": current == color,
+                "icon": {"glyph": _TAG_DOT_GLYPH, "fallback": "*", "color": {"r": r, "g": g, "b": b, "a": 255}},
+            }
+        )
+    return tag_items
+
+
+def context_menu_items(fm, node: Node) -> list[dict]:
+    """A context menu's items for `node` -- the folder being browsed when
+    nothing is selected, like a right-click on a listing's empty space
+    (see `FileManager._rename`/`_duplicate`/.../`_trash`'s own doc on what
+    each item does). Item order keeps "Open"/"Reveal" first, same
+    positions `tests/test_actions.py` already pins down, with the newer
+    items after them and "Move to Trash" still last. "Tags" (#54) is a
+    submenu right after "Get Info", same adjacency real Finder's own
+    context menu has, and only appears at all while `fm._tags_supported`
+    -- hidden on Windows/Linux, same "no equivalent metadata" story
+    `_NullTagReader` is for. "Paste" only appears once a copy has
+    actually put something in `fm._clipboard`, same as Finder graying it
+    out (here: leaving it off) otherwise."""
+    items = [
+        {"id": "open", "label": _styled_text("Open")},
+        {"id": "reveal", "label": _styled_text("Reveal")},
+        {"id": "get_info", "label": _styled_text("Get Info")},
+    ]
+    if fm._tags_supported:
+        items.append({"id": "tags", "label": _styled_text("Tags"), "submenu": tag_menu_items(fm, node)})
+    items += [
+        {"id": "rename", "label": _styled_text("Rename")},
+        {"id": "duplicate", "label": _styled_text("Duplicate")},
+        {"id": "copy", "label": _styled_text("Copy")},
+        {"id": "new_folder", "label": _styled_text("New Folder")},
+    ]
+    if fm._clipboard is not None:
+        items.append({"id": "paste", "label": _styled_text("Paste")})
+    items.append({"id": "trash", "label": _styled_text("Move to Trash")})
+    return items

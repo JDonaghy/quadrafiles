@@ -63,7 +63,7 @@ def test_backend_caps_reports_the_c13_capability_names_without_raising(sample_tr
     """A caps query is always safe to make from `_render`/`_handle` (unlike
     the mutating calls C13 would need): it never raises, on any backend."""
     fm = FileManager(sample_tree, width=60, height=20)
-    caps = fm.app.backend_caps()
+    caps = fm.app.qui.backend_caps()
     assert {"window_control", "tray", "pointer_cursor"} <= caps.keys()
 
 
@@ -75,7 +75,7 @@ def test_tray_and_pointer_cursor_are_inert_on_the_tui_backend(sample_tree):
     `test_native_window_chrome_and_tray_default_off_on_a_plain_filemanager`),
     so nothing but the always-safe `set_cursor` call ever reaches it."""
     fm = FileManager(sample_tree, width=60, height=20)
-    caps = fm.app.backend_caps()
+    caps = fm.app.qui.backend_caps()
     assert caps["tray"] is False
     assert caps["pointer_cursor"] is False
 
