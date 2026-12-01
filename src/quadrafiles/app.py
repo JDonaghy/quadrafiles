@@ -215,6 +215,7 @@ from .fs import (
     ensure_loaded,
     load_children,
 )
+from .model import Model
 from .places import (
     Place,
     PlaceSection,
@@ -1449,56 +1450,28 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # "only meaningful while its own dialog is up" story `_delete_target`
         # already has for the trash confirm.
         self._get_info_target: Node | None = None
-        self.collapsed_sections: set[str] = set()  # sidebar section titles folded shut
         self._roots: dict[str, Node] = {}  # filesystem anchor -> its model root (see `_node_for`)
         self.root = self._node_for(root_path or Path.home())  # the start folder
         self.height = height
-        self.scroll = 0                 # index of the first painted sidebar row
-        self.ratio = 0.2                # sidebar width fraction
-        self.preview_ratio = 0.65       # details-vs-preview width fraction, within the body's second pane
-        self.preview_visible = False    # `p`/header-×/View menu toggle; preview_ratio is kept either way
-        self.sidebar_visible = True     # View menu's Hide/Show Sidebar; `ratio` is kept either way
-        # One entry per tab: the folder it shows, and its own Back/Forward
-        # stacks (most recent last). There is always at least one tab.
-        self.open: list[Node] = [self.root]
-        self.back: list[list[Node]] = [[]]
-        self.forward: list[list[Node]] = [[]]
-        self.active_tab = 0             # index into self.open
-        self.message = ""               # transient status hint
-        self.selected_file: Node | None = None  # last row selected/activated in a details tab
-        self.table_focus = True         # whether the active details table (vs the sidebar) has focus
+        # Everything `render`/`_handle` push back and forth every frame --
+        # tabs (with their own Back/Forward history), selection/focus,
+        # layout ratios, filter/sort/rename, clipboard, hover -- lives on
+        # one `Model` (`model.py`), not as loose attributes here. Properties
+        # below (grouped the same way `Model`'s own fields are) forward
+        # `self.<name>` reads/writes onto it, so the rest of this class and
+        # `ops.py` keep spelling them the same way they always did.
+        self.model = Model(open=[self.root], back=[[]], forward=[[]])
         # The start folder's own load was already attempted; surface a
         # failure right away rather than leaving the list looking like an
         # ordinary empty folder with no explanation -- e.g. macOS blocking a
         # sandboxed terminal's access to `~/Documents`.
         self._report_load_error(self.root)
 
-        # Filter/sort/rename state for the active details table.
-        self.filter_text = ""           # live search query; "" narrows nothing
-        self.sort_col = 0               # details column last clicked (0 Name/1 Size/2 Modified)
-        self.sort_reverse = False       # reversed by a second click on the same column
-        # One entry per details column (Name/Size/Modified/Kind), `None`
-        # leaving that column's own Flex ratio in effect -- a real divider
-        # drag's `ColumnResized` sets the dragged column's entry to its new
-        # width, shared globally across every tab's own table, same as
-        # `sort_col` above.
-        self.column_overrides: list[float | None] = [None, None, None, None]
-        self.edit_mode: str | None = None  # None | "filter" | "rename": which box the bottom panel shows
-        self.edit_text = ""             # live buffer for whichever box is open
-        self.rename_target: Node | None = None  # node a "rename" edit_mode would commit onto
-
         # Which node the currently open confirm dialog / context menu is for,
         # so the `MessageDialogResolved` / `ContextMenuItemActivated` event that
         # closes it knows what to act on.
         self._delete_target: Node | None = None
         self._menu_target: Node | None = None
-        # Copy/Paste clipboard: an in-app buffer, not the OS clipboard --
-        # `QuiAppActions` has `clipboard_read_file_list` but no matching
-        # writer (JDonaghy/quadraui#2553), so a real Finder-interoperable
-        # Copy isn't possible yet. Holds the node Copy last captured; Paste
-        # reads it without clearing it, so pasting into several folders in a
-        # row (like a real clipboard) works.
-        self._clipboard: Node | None = None
         # The one trashed node an `Undo` click may put back, consumed on use:
         # a second restore of the same path has nothing left to find and fails
         # inside the event pump, where this app cannot catch it.
@@ -1557,21 +1530,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `set_nerd_fonts` call, were one ever made (this app never makes
         # one), and the TUI backend's permanent default either way.
         self._nerd_fonts_enabled = False
-        # Hover-tooltip state (see that section's own doc). `_hover` is the
-        # current pointer target (`None` when nothing is hovered); `_hover_gen`
-        # is the generation token every armed `post_after` timer carries, so
-        # a later hover change (or a re-arm of the auto-dismiss window on
-        # continued movement, see `_on_hover_moved`) can invalidate one still
-        # in flight. `_tooltip_visible` is `True` only once a "show" timer has
-        # actually fired -- `_on_hover_moved` re-arms the auto-dismiss window
-        # on continued movement only while this is set, never while still
-        # waiting out the initial show delay. `_tooltip_delay_ms` is
-        # placeholder-then-overwrite like the metrics above -- `QuiApp.
-        # style()` can't be read before `self.app` exists.
-        self._hover: dict | None = None
-        self._hover_pointer: tuple[float, float] | None = None
-        self._hover_gen = 0
-        self._tooltip_visible = False
+        # Hover-tooltip state (`_hover`/`_hover_pointer`/`_hover_gen`/
+        # `_tooltip_visible`, see those properties' own doc below) lives on
+        # `self.model` too, already defaulted by the `Model()` call above.
+        # `_tooltip_delay_ms` is placeholder-then-overwrite like the metrics
+        # above -- `QuiApp.style()` can't be read before `self.app` exists.
         self._tooltip_delay_ms = _DEFAULT_TOOLTIP_DELAY_MS
         # `True` on every backend -- the TUI/headless backends `self.app`/
         # headless tests always talk to, and native too, since `run_native`
@@ -1654,6 +1617,194 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # called once from the first `_handle` dispatch instead, is what
         # actually sets these up on a `native_tray`/`native_window_chrome`
         # run.
+
+    # --- Model properties -----------------------------------------------
+    # `self.model` (`model.py`) holds the state these forward onto; every
+    # name here is exactly the loose attribute `__init__` used to set
+    # directly, so the rest of this class and `ops.py` keep reading/writing
+    # `self.<name>` unchanged. `open`/`back`/`forward` return the model's
+    # own list objects (not copies), so in-place mutation (`self.back[i].
+    # append(...)`, `del self.open[i]`, ...) still reaches `self.model`.
+
+    @property
+    def open(self) -> list[Node]:
+        return self.model.open
+
+    @property
+    def back(self) -> list[list[Node]]:
+        return self.model.back
+
+    @property
+    def forward(self) -> list[list[Node]]:
+        return self.model.forward
+
+    @property
+    def active_tab(self) -> int:
+        return self.model.active_tab
+
+    @active_tab.setter
+    def active_tab(self, value: int) -> None:
+        self.model.active_tab = value
+
+    @property
+    def selected_file(self) -> Node | None:
+        return self.model.selected_file
+
+    @selected_file.setter
+    def selected_file(self, value: Node | None) -> None:
+        self.model.selected_file = value
+
+    @property
+    def table_focus(self) -> bool:
+        return self.model.table_focus
+
+    @table_focus.setter
+    def table_focus(self, value: bool) -> None:
+        self.model.table_focus = value
+
+    @property
+    def scroll(self) -> int:
+        return self.model.scroll
+
+    @scroll.setter
+    def scroll(self, value: int) -> None:
+        self.model.scroll = value
+
+    @property
+    def collapsed_sections(self) -> set[str]:
+        return self.model.collapsed_sections
+
+    @property
+    def ratio(self) -> float:
+        return self.model.ratio
+
+    @ratio.setter
+    def ratio(self, value: float) -> None:
+        self.model.ratio = value
+
+    @property
+    def preview_ratio(self) -> float:
+        return self.model.preview_ratio
+
+    @preview_ratio.setter
+    def preview_ratio(self, value: float) -> None:
+        self.model.preview_ratio = value
+
+    @property
+    def preview_visible(self) -> bool:
+        return self.model.preview_visible
+
+    @preview_visible.setter
+    def preview_visible(self, value: bool) -> None:
+        self.model.preview_visible = value
+
+    @property
+    def sidebar_visible(self) -> bool:
+        return self.model.sidebar_visible
+
+    @sidebar_visible.setter
+    def sidebar_visible(self, value: bool) -> None:
+        self.model.sidebar_visible = value
+
+    @property
+    def filter_text(self) -> str:
+        return self.model.filter_text
+
+    @filter_text.setter
+    def filter_text(self, value: str) -> None:
+        self.model.filter_text = value
+
+    @property
+    def sort_col(self) -> int:
+        return self.model.sort_col
+
+    @sort_col.setter
+    def sort_col(self, value: int) -> None:
+        self.model.sort_col = value
+
+    @property
+    def sort_reverse(self) -> bool:
+        return self.model.sort_reverse
+
+    @sort_reverse.setter
+    def sort_reverse(self, value: bool) -> None:
+        self.model.sort_reverse = value
+
+    @property
+    def column_overrides(self) -> list[float | None]:
+        return self.model.column_overrides
+
+    @property
+    def edit_mode(self) -> str | None:
+        return self.model.edit_mode
+
+    @edit_mode.setter
+    def edit_mode(self, value: str | None) -> None:
+        self.model.edit_mode = value
+
+    @property
+    def edit_text(self) -> str:
+        return self.model.edit_text
+
+    @edit_text.setter
+    def edit_text(self, value: str) -> None:
+        self.model.edit_text = value
+
+    @property
+    def rename_target(self) -> Node | None:
+        return self.model.rename_target
+
+    @rename_target.setter
+    def rename_target(self, value: Node | None) -> None:
+        self.model.rename_target = value
+
+    @property
+    def _clipboard(self) -> Node | None:
+        return self.model.clipboard
+
+    @_clipboard.setter
+    def _clipboard(self, value: Node | None) -> None:
+        self.model.clipboard = value
+
+    @property
+    def message(self) -> str:
+        return self.model.message
+
+    @message.setter
+    def message(self, value: str) -> None:
+        self.model.message = value
+
+    @property
+    def _hover(self) -> dict | None:
+        return self.model.hover
+
+    @_hover.setter
+    def _hover(self, value: dict | None) -> None:
+        self.model.hover = value
+
+    @property
+    def _hover_pointer(self) -> tuple[float, float] | None:
+        return self.model.hover_pointer
+
+    @_hover_pointer.setter
+    def _hover_pointer(self, value: tuple[float, float] | None) -> None:
+        self.model.hover_pointer = value
+
+    @property
+    def _hover_gen(self) -> int:
+        return self.model.hover_gen
+
+    @_hover_gen.setter
+    def _hover_gen(self, value: int) -> None:
+        self.model.hover_gen = value
+
+    @property
+    def _tooltip_visible(self) -> bool:
+        return self.model.tooltip_visible
+
+    @_tooltip_visible.setter
+    def _tooltip_visible(self, value: bool) -> None:
+        self.model.tooltip_visible = value
 
     # --- model + navigation helpers ------------------------------------------
 

@@ -1,0 +1,93 @@
+"""`Model`: the live UI state `FileManager`'s `render`/`_handle` read and
+mutate every frame, held as one dataclass instead of ~25 loose attributes.
+Framework-free -- no `quadraui` import, so a test can construct one with
+`quadraui` not even importable, same promise `fs.py`'s `Node` makes.
+
+`FileManager` keeps a single `self.model` and reads/writes through it
+(`self.model.<field>`); properties on `FileManager` named after the old
+loose attributes (`self.message`, `self.selected_file`, ...) forward to it,
+so `ops.py` and every other call site keep working unchanged -- this issue
+only relocates the storage, it does not touch behaviour.
+
+Left out, staying plain `FileManager` attributes: the pending-modal targets
+(`_delete_target`, `_menu_target`, `_get_info_target` -- the eventual MVU
+port turns these into overlay-callback closures, not model fields) and
+"infrastructure" state that isn't part of the render/handle loop's own
+state -- viewport metrics, hot-reload, fs-watch, tags, native chrome."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .fs import Node
+
+
+@dataclass
+class TabState:
+    """One tab's own navigable state: the folder it shows, and its own
+    Back/Forward history (most recent last). Not `Model`'s actual storage --
+    `Model.open`/`back`/`forward` below stay the three parallel, index-
+    aligned lists `FileManager` already mutates in place (`back[i].append`,
+    `del open[i]`, a new tab's `insert` into all three...) -- this bundles
+    one tab's three pieces as a single value for a caller that wants that
+    instead (a test, the eventual MVU port)."""
+
+    node: "Node"
+    back: list["Node"] = field(default_factory=list)
+    forward: list["Node"] = field(default_factory=list)
+
+
+@dataclass
+class Model:
+    """Exactly today's `FileManager` state, relocated -- no new fields, no
+    redesign. Grouped the way `FileManager.__init__`'s own comments already
+    grouped them."""
+
+    # One entry per open tab, each with its own Back/Forward stacks (most
+    # recent last). There is always at least one tab. Required (no
+    # default): a fresh `Model` always starts from a real start folder.
+    open: list["Node"]
+    back: list[list["Node"]]
+    forward: list[list["Node"]]
+    active_tab: int = 0
+
+    # Selection/focus.
+    selected_file: "Node | None" = None
+    table_focus: bool = True  # whether the active details table (vs the sidebar) has focus
+
+    # Sidebar scroll/collapse.
+    scroll: int = 0  # index of the first painted sidebar row
+    collapsed_sections: set[str] = field(default_factory=set)  # sidebar section titles folded shut
+
+    # Layout ratios/visibility.
+    ratio: float = 0.2  # sidebar width fraction
+    preview_ratio: float = 0.65  # details-vs-preview width fraction, within the body's second pane
+    preview_visible: bool = False  # `p`/header-×/View menu toggle; preview_ratio is kept either way
+    sidebar_visible: bool = True  # View menu's Hide/Show Sidebar; `ratio` is kept either way
+
+    # Filter/sort/rename state for the active details table.
+    filter_text: str = ""  # live search query; "" narrows nothing
+    sort_col: int = 0  # details column last clicked (0 Name/1 Size/2 Modified)
+    sort_reverse: bool = False  # reversed by a second click on the same column
+    column_overrides: list[float | None] = field(default_factory=lambda: [None, None, None, None])
+    edit_mode: str | None = None  # None | "filter" | "rename" | "search": which box the bottom panel shows
+    edit_text: str = ""  # live buffer for whichever box is open
+    rename_target: "Node | None" = None  # node a "rename" edit_mode would commit onto
+
+    # Copy/Paste clipboard: an in-app buffer, not the OS clipboard.
+    clipboard: "Node | None" = None
+
+    # Transient status-bar hint.
+    message: str = ""
+
+    # Hover-tooltip state. `hover` is the current pointer target (`None`
+    # when nothing is hovered); `hover_gen` is the generation token every
+    # armed `post_after` timer carries, so a later hover change can
+    # invalidate one still in flight. `tooltip_visible` is `True` only
+    # once a "show" timer has actually fired.
+    hover: dict | None = None
+    hover_pointer: tuple[float, float] | None = None
+    hover_gen: int = 0
+    tooltip_visible: bool = False
