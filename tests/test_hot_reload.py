@@ -138,6 +138,35 @@ def test_an_edit_to_a_mixin_module_hot_reloads_too(fm):
         restore_modules({ops_module.__name__: saved_ops})
 
 
+def test_the_default_watch_list_hot_reloads_a_moved_module_too(fm):
+    """The actual `--reload` shape (`cli.py`, `app.py`'s own `__main__`) calls
+    `enable_hot_reload()` with no modules at all -- the default has to cover
+    the mixin modules `FileManager` is built from, not just `app.py` itself,
+    or an edit to `ops.py` would silently stop hot-swapping under a real
+    `--reload` session."""
+    saved_ops = dict(ops_module.__dict__)
+    try:
+        fm.enable_hot_reload(interval=None)  # no modules: the CLI's own call
+        fm.step(_key_event(ENTER_KEY))  # open the root as a tab (session state)
+        old_class = type(fm)
+
+        _touch(Path(ops_module.__file__))
+
+        assert fm.reload_if_changed() is True
+        assert fm.reload_error is None
+        assert type(fm) is not old_class, "the class never swapped to the reloaded one"
+        assert [n.name for n in fm.open] == [fm.root.name], "open tabs lost"
+
+        # `_new_folder` lives on `_OpsMixin` (`ops.py`); still callable and
+        # still finds its `app.py` collaborators through the reloaded
+        # instance, proving the default watch list picked the edit up.
+        fm._new_folder()
+        assert fm.edit_mode == "rename"
+        assert fm.rename_target is not None and fm.rename_target.name == "untitled folder"
+    finally:
+        restore_modules({ops_module.__name__: saved_ops})
+
+
 def test_a_successful_reload_shows_a_live_counter_in_the_status_bar(fm):
     fm.enable_hot_reload(interval=None)
     assert "reloads" not in fm.app.screen()

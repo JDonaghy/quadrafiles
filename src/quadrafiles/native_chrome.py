@@ -171,8 +171,8 @@ class _NativeChromeMixin:
         """One-time native-chrome setup, called from the top of `_handle` on
         the first dispatch of whichever run loop set `native_window_chrome`/
         `native_tray` (`__init__` can't do this itself -- see this module's
-        own doc, above `_window_title`, for why `self.app`/`self.actions`
-        there could never reach a real window or tray).
+        own docstring for why `self.app`/`self.actions` there could never
+        reach a real window or tray).
 
         A represented-filename proxy icon for the *start* folder, where
         `native_window_chrome` says that's safe -- `_sync_window_title`

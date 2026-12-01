@@ -63,8 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     fm = FileManager(root)
 
     if "--reload" in flags:
-        # Watch the app's own module and re-import it on save, keeping the
-        # running session's state -- see `FileManager.enable_hot_reload`.
+        # Watch this module plus the mixin modules it is built from and
+        # re-import whichever changed on save, keeping the running
+        # session's state -- see `FileManager.enable_hot_reload`'s default.
         fm.enable_hot_reload()
 
     if "--tui" in flags or "--native" in flags:
