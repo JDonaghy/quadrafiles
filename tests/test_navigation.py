@@ -14,6 +14,7 @@ import pytest
 from conftest import activate_child, double_click, find_row
 from quadrafiles import FileManager
 from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
+from quadrafiles.views import chrome
 
 BACKSPACE_KEY = {"Named": "Backspace"}
 
@@ -88,7 +89,7 @@ def test_the_address_bar_shows_the_path_as_breadcrumbs(sample_tree):
     """Asserted on the descriptor: pytest's long temp path doesn't fit the
     bar, which (no breadcrumb primitive yet) clips instead of eliding."""
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
-    segments = fm._address_leaf(0, fm.cursor)["status_bar"]["left_segments"]
+    segments = chrome.address_bar_segments(fm, fm.cursor)["left_segments"]
     crumbs = [s["text"].strip() for s in segments if s["text"] != "›"]
     assert crumbs[-2:] == [sample_tree.name, "alpha"]
     assert [s.get("action_id") for s in segments][-1] is None, "the current folder isn't a link"

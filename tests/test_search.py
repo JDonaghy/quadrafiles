@@ -62,7 +62,7 @@ def _settle(fm: FileManager) -> None:
     while not search.done:
         assert time.time() < deadline, "search worker never finished"
         time.sleep(0.01)
-    fm.app.waker().post(SEARCH_WAKE)
+    fm.app.qui.waker().post(SEARCH_WAKE)
     fm.app.step()
 
 

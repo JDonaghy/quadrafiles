@@ -31,20 +31,20 @@ def _open_root_tab(fm: FileManager) -> None:
 def test_dark_system_theme_paints_the_vscode_dark_palette(sample_tree, monkeypatch):
     monkeypatch.setenv("COLORFGBG", "15;0")  # light-on-dark -> system is dark
     fm = FileManager(sample_tree, width=60, height=20)
-    assert fm.app.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
+    assert fm.app.qui.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
     # Prove it actually painted, not just that `theme()` reads the override
     # back (`cell_colors`'s own doc): cell (12, 1) sits on the menu bar's
     # own divider row, theme-driven background with nothing else painted
     # over it at this width/height.
-    _fg, bg = fm.app.cell_colors(12, 1)
+    _fg, bg = fm.app.qui.cell_colors(12, 1)
     assert bg == (30, 30, 30), f"background not repainted dark: {bg}"
 
 
 def test_light_system_theme_paints_the_vscode_light_palette(sample_tree, monkeypatch):
     monkeypatch.setenv("COLORFGBG", "0;15")  # dark-on-light -> system is light
     fm = FileManager(sample_tree, width=60, height=20)
-    assert fm.app.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
-    _fg, bg = fm.app.cell_colors(12, 1)
+    assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
+    _fg, bg = fm.app.qui.cell_colors(12, 1)
     assert bg == (255, 255, 255), f"background not repainted light: {bg}"
 
 
@@ -54,7 +54,7 @@ def test_unsupported_system_theme_falls_back_to_the_backend_default(sample_tree,
     theme's own default untouched rather than raising out of `__init__`."""
     monkeypatch.delenv("COLORFGBG", raising=False)
     fm = FileManager(sample_tree, width=60, height=20)
-    assert fm.app.theme()["background"] not in (
+    assert fm.app.qui.theme()["background"] not in (
         {"r": 30, "g": 30, "b": 30, "a": 255},
         {"r": 255, "g": 255, "b": 255, "a": 255},
     )
@@ -68,11 +68,11 @@ def test_light_theme_status_bar_colors_differ_from_dark(sample_tree, monkeypatch
     `cell_colors` proof-of-paint `test_dark_system_theme_...` uses above."""
     monkeypatch.setenv("COLORFGBG", "15;0")  # system is dark
     dark = FileManager(sample_tree, width=60, height=20)
-    _fg_dark, bg_dark = dark.app.cell_colors(0, 19)
+    _fg_dark, bg_dark = dark.app.qui.cell_colors(0, 19)
 
     monkeypatch.setenv("COLORFGBG", "0;15")  # system is light
     light = FileManager(sample_tree, width=60, height=20)
-    _fg_light, bg_light = light.app.cell_colors(0, 19)
+    _fg_light, bg_light = light.app.qui.cell_colors(0, 19)
 
     assert bg_dark != bg_light, f"status bar background didn't change: {bg_dark}"
     assert light._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
@@ -95,19 +95,19 @@ def test_system_theme_changed_event_repaints_the_body_and_status_bar(sample_tree
     dark/light tests above do: the painted body cell (theme-driven) and
     the painted status-bar cell (not theme-driven, picked separately --
     see `_STATUS_DARK_FG`'s own doc) both actually repaint, not just
-    `fm.app.theme()`'s/`fm._status_bg`'s own readback."""
+    `fm.app.qui.theme()`'s/`fm._status_bg`'s own readback."""
     monkeypatch.setenv("COLORFGBG", "15;0")  # system starts dark
     fm = FileManager(sample_tree, width=60, height=20)
-    _fg, body_bg_before = fm.app.cell_colors(12, 1)
-    _fg, status_bg_before = fm.app.cell_colors(0, 19)
-    assert fm.app.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
+    _fg, body_bg_before = fm.app.qui.cell_colors(12, 1)
+    _fg, status_bg_before = fm.app.qui.cell_colors(0, 19)
+    assert fm.app.qui.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
 
     fm.step(SYSTEM_THEME_CHANGED_TO_LIGHT)
 
-    assert fm.app.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
+    assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
     assert fm._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
-    _fg, body_bg_after = fm.app.cell_colors(12, 1)
-    _fg, status_bg_after = fm.app.cell_colors(0, 19)
+    _fg, body_bg_after = fm.app.qui.cell_colors(12, 1)
+    _fg, status_bg_after = fm.app.qui.cell_colors(0, 19)
     assert body_bg_after != body_bg_before, "body didn't repaint light"
     assert status_bg_after != status_bg_before, "status bar didn't repaint light"
 
@@ -120,25 +120,25 @@ def test_system_theme_changed_applies_live_through_the_real_run_loop(sample_tree
     with no call back to top-level code in between. `_dispatch`'s
     `SystemThemeChanged` branch must queue the palette switch on the
     deferred `self.actions.set_theme` handle rather than calling
-    `self.app.set_theme()` directly (which `run`'s internal dispatch would
+    `self.app.qui.set_theme()` directly (which `run`'s internal dispatch would
     reject as a reentrant borrow), so this is the one path that actually
     proves a real `run_tui()`/`run_native()` session -- which never hands
     control back to this app's own top-level code -- repaints live on a
     real OS theme switch."""
     monkeypatch.setenv("COLORFGBG", "15;0")  # system starts dark
     fm = FileManager(sample_tree, width=60, height=20)
-    assert fm.app.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
-    _fg, body_bg_before = fm.app.cell_colors(12, 1)
-    _fg, status_bg_before = fm.app.cell_colors(0, 19)
+    assert fm.app.qui.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
+    _fg, body_bg_before = fm.app.qui.cell_colors(12, 1)
+    _fg, status_bg_before = fm.app.qui.cell_colors(0, 19)
 
     fm.app.push_event(SYSTEM_THEME_CHANGED_TO_LIGHT)
     still_running = fm.app.run(max_steps=1)
 
     assert still_running
-    assert fm.app.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
+    assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
     assert fm._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
-    _fg, body_bg_after = fm.app.cell_colors(12, 1)
-    _fg, status_bg_after = fm.app.cell_colors(0, 19)
+    _fg, body_bg_after = fm.app.qui.cell_colors(12, 1)
+    _fg, status_bg_after = fm.app.qui.cell_colors(0, 19)
     assert body_bg_after != body_bg_before, "body didn't repaint light"
     assert status_bg_after != status_bg_before, "status bar didn't repaint light"
 

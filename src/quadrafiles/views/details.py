@@ -1,0 +1,790 @@
+"""The details `data_table` and the row-selection-driven preview beside it.
+
+Every function here is a pure descriptor builder except the `fm`-taking
+ones at the bottom (`grid_leaf`, `details_pane`, `preview_column_width_cells`,
+`preview_header_name_max_chars`, `preview_header_leaf`, `preview_pane`),
+which read `FileManager` state the way the methods they were moved from
+always did -- `fm` is a live `FileManager` instance, duck-typed rather than
+imported (same convention `ops.py`/`theme.py`/`native_chrome.py` already
+use for their own mixins, to avoid a cycle back into `app.py`).
+
+`details_pane`/`preview_header_leaf` use `quadraui.app.Split`/`StatusBar`
+for the splits/bars that need no field those nodes don't cover; the
+`data_table` leaf itself, and both `text_display` leaves below (`preview_leaf`,
+`unreadable_leaf` -- both need `auto_scroll`/`scroll_offset`, which the
+installed `TextDisplay` node builder doesn't expose), stay raw wire dicts."""
+
+from __future__ import annotations
+
+import math
+import mimetypes
+import sys
+from datetime import datetime
+from typing import Callable
+
+from quadraui.app import Split, StatusBar
+
+from ..fs import Node, _sort_key
+from ..search import _search_of, _where_text
+from ..tags import _tag_dot_span
+from ..theme import _styled_text
+from . import chrome
+
+# `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
+# backend paints instead when nerd fonts are off. Raw PUA codepoints for the
+# details pane's per-file marker, straight from `quadraui::codicon_names::NAMES`
+# -- needed only because `DataTable`'s own `DataRow` has no `Icon`-bearing
+# field the way `Tree`/`Button`/toolbar rows do, so the marker has to be
+# baked into the row's plain cell text instead of going through
+# `Icon::resolve`.
+_CODICON_FOLDER_GLYPH = ""
+_CODICON_FILE_GLYPH = ""
+_CODICON_CODE_GLYPH = ""
+_CODICON_MEDIA_GLYPH = ""
+_CODICON_PDF_GLYPH = ""
+_CODICON_ZIP_GLYPH = ""
+_CODICON_JSON_GLYPH = ""
+_CODICON_MD_GLYPH = ""
+
+# Extensions `mimetypes` won't call source code but a file manager should:
+# `_codicon_glyph` matches these before falling back to the MIME rules.
+_CODE_EXTS = {
+    "asm", "bash", "c", "cc", "clj", "cpp", "cs", "css", "dart", "go",
+    "h", "hh", "hpp", "hs", "html", "java", "js", "jsx", "kt", "lua",
+    "mjs", "mm", "php", "pl", "py", "pyi", "rb", "rs", "sass", "scss",
+    "sh", "sql", "swift", "ts", "tsx", "vim", "xml", "yaml", "yml",
+    "toml",
+}
+
+
+def _codicon_glyph(node: Node) -> str:
+    """The Nerd Font marker glyph for one details-table row: `folder` for a
+    directory, else a type-specific file icon -- media for images/audio/
+    video, the dedicated PDF/JSON/Markdown glyphs, archives as a zip, and
+    source code (matched by extension, since `mimetypes` calls e.g. `.py`
+    just `text/x-python`) as a code file. Everything else stays the plain
+    `file` glyph rather than reaching for a wrong-ish fit."""
+    if node.is_dir:
+        return _CODICON_FOLDER_GLYPH
+    name = node.name.lower()
+    ext = name.rpartition(".")[2] if "." in name else ""
+    if ext == "json":
+        return _CODICON_JSON_GLYPH
+    if ext in ("md", "markdown"):
+        return _CODICON_MD_GLYPH
+    if ext in _CODE_EXTS:
+        return _CODICON_CODE_GLYPH
+    mime = mimetypes.guess_type(name)[0]
+    if mime is None:
+        return _CODICON_FILE_GLYPH
+    if mime.startswith(("image/", "audio/", "video/")):
+        return _CODICON_MEDIA_GLYPH
+    if mime == "application/pdf":
+        return _CODICON_PDF_GLYPH
+    if "zip" in mime or "tar" in mime or mime == "application/x-7z-compressed":
+        return _CODICON_ZIP_GLYPH
+    return _CODICON_FILE_GLYPH
+
+
+_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
+
+
+def _human_size(n: int | None) -> str:
+    """Human-readable byte count; "" for directories (size_bytes is None)."""
+    if n is None:
+        return ""
+    size = float(n)
+    i = 0
+    while size >= 1024 and i < len(_SIZE_UNITS) - 1:
+        size /= 1024
+        i += 1
+    return f"{int(size)} {_SIZE_UNITS[i]}" if i == 0 else f"{size:.1f} {_SIZE_UNITS[i]}"
+
+
+def _human_kind(node: Node) -> str:
+    """Finder-style "Kind" for the grid's fourth column: `Folder` for a
+    directory, else a short label derived from the name's MIME type --
+    `Plain Text` (text/plain), `PNG Image` (image/png), `PDF Document`
+    (application/pdf). The subtype carries the format and the main type the
+    noun (text→Text, image→Image, application→Document, ...); a short
+    subtype (png, pdf, zip, json) is upper-cased the way file managers
+    print acronyms. Anything `mimetypes` can't place -- no extension, an
+    unknown one -- is honestly just a `File`."""
+    if node.is_dir:
+        return "Folder"
+    mime = mimetypes.guess_type(node.name)[0]
+    if mime is None:
+        return "File"
+    main, _, subtype = mime.partition("/")
+    noun = {
+        "text": "Text",
+        "image": "Image",
+        "audio": "Audio",
+        "video": "Video",
+        "application": "Document",
+        "font": "Font",
+    }.get(main, main.title())
+    label = subtype.removeprefix("x-").replace("-", " ").title()
+    if len(label) <= 4:  # an acronym-sized subtype prints upper-case
+        label = label.upper()
+    return f"{label} {noun}".strip() if label else noun
+
+
+def _human_mtime(ts: float | None) -> str:
+    """Human-readable last-modified timestamp; "" if unreadable or
+    out of `datetime`'s representable range -- a pathological `st_mtime`
+    (`OverflowError`/`OSError`/`ValueError`) must not break the whole
+    details table it renders inside, same as `_safe_size`/`_safe_mtime`
+    are defensive about a bad `stat()`."""
+    if ts is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _filter_children(children: list[Node], query: str) -> list[Node]:
+    """`children` narrowed to those whose name contains `query`
+    (case-insensitive); an empty/blank query matches everything."""
+    q = query.strip().lower()
+    if not q:
+        return list(children)
+    return [c for c in children if q in c.name.lower()]
+
+
+def _size_sort_key(node: Node) -> tuple[bool, int]:
+    """Size ascending, with a missing value (a directory's size) first."""
+    return (node.size_bytes is None, node.size_bytes or 0)
+
+
+def _mtime_sort_key(node: Node) -> tuple[bool, float]:
+    """Modified-time ascending, with a missing value first."""
+    return (node.mtime is None, node.mtime or 0.0)
+
+
+def _kind_sort_key(node: Node) -> tuple[bool, str, str]:
+    """Kind ascending (directories first, like every other column), with
+    the name as the tiebreak so rows of one kind keep their Name order."""
+    return (not node.is_dir, _human_kind(node).lower(), node.name.lower())
+
+
+def _where_sort_key(node: Node) -> tuple[str, str]:
+    """A search result's Where column (#56): its folder, then its name."""
+    return (str(node.path.parent).lower(), node.name.lower())
+
+
+_COLUMN_SORT_KEYS = {0: _sort_key, 1: _size_sort_key, 2: _mtime_sort_key, 3: _kind_sort_key, 4: _where_sort_key}
+
+
+def _sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
+    """`children` ordered by details-table column `col` (0 Name, 1 Size, 2
+    Modified, 3 Kind). Name sorts directories first then case-insensitive
+    name -- the tree's own order, so the unsorted (`col == 0`, not
+    `reverse`) case matches a freshly loaded folder exactly. Size/Modified
+    sort purely by value, with a missing value (a directory's size) sorting
+    first; Kind sorts by its label, directories first, name as tiebreak."""
+    key = _COLUMN_SORT_KEYS.get(col, _sort_key)
+    ordered = sorted(children, key=key)
+    return list(reversed(ordered)) if reverse else ordered
+
+
+def details_table(
+    folder: Node,
+    index: int,
+    *,
+    children: list[Node] | None = None,
+    sort_col: int = 0,
+    sort_reverse: bool = False,
+    selected_idx: int | None = None,
+    has_focus: bool = False,
+    nerd_fonts_enabled: bool = False,
+    column_overrides: list[float | None] | None = None,
+    tag_color_for: Callable[[Node], str | None] | None = None,
+    where_for: Callable[[Node], str] | None = None,
+    empty_note: str | None = None,
+) -> dict:
+    """The data_table descriptor for one opened folder's contents, as the
+    content subtree of tab `index`. `children` is the rows' display order
+    (filtered/sorted by the caller); defaults to `folder.children` as-is.
+    Row order matches `children`, so a click/double-click/Enter `idx` maps
+    straight back to the same list the caller used to build it. `sort_col`/
+    `sort_reverse` only drive a `▲`/`▼` marker on the active column's
+    title -- the actual ordering is `children`'s, already sorted by the
+    caller. `selected_idx`/`has_focus` are only meaningful on the active
+    tab's own table (see `details_pane`); passing them lets the real
+    backends paint the current selection and route Up/Down/Enter here.
+    `nerd_fonts_enabled` (`FileManager`'s own one-time-cached read of
+    `QuiApp.nerd_fonts_enabled()`, see its own doc) picks whether a Nerd
+    Font marker leads the Name cell: `DataRow` has no `Icon`-bearing field
+    the way `Tree`/`Button` rows do, so there is no engine-side
+    `Icon::resolve` to lean on here, and the ASCII fallback marker has to
+    be chosen by hand instead. The marker is type-specific (`_codicon_glyph`
+    -- media/PDF/JSON/code/...), and with no Nerd Font there's nothing an
+    ASCII marker would say that doesn't duplicate the trailing "/" a
+    folder already carries, so it only appears once there's an actual
+    glyph to show. `column_overrides` is the same list `_on_column_resized`
+    builds from a real divider-drag (`DataTableEvent::ColumnResized`'s own
+    doc: "App should update `column_overrides[col]`") -- one entry per
+    column, `None` leaving that column's own `width` spec (the `Flex`
+    ratios below) in effect, a `float` pinning it to that many surface
+    units instead. Shared globally across every tab's own table (like
+    `ratio`/`sort_col`, not per-tab), so resizing a column in one tab
+    resizes it everywhere -- defaults to no overrides at all for a direct
+    caller (`--dump`, a test) that never passes one. `tag_color_for` (#54)
+    is `FileManager._tag_color_for`, or `None` for a direct caller that
+    doesn't care about tags -- when given, it leads the Name cell with
+    `_tag_dot_span`'s colored dot for whichever child carries a Finder tag,
+    same no-op-when-`None`-per-row story `_NullTagReader` already gives a
+    real caller on a platform with no tags to show. `where_for` (#56) adds
+    a fifth, Where column -- a search tab's results come from many folders
+    -- and `empty_note` replaces the "(empty folder)" placeholder (a search
+    with no hits isn't an empty folder)."""
+    table_id = f"fm:grid:{index}"
+    columns = [
+        {"title": "Name", "width": {"Flex": 2.0}, "align": "Left"},
+        {"title": "Size", "width": {"Flex": 1.0}, "align": "Right"},
+        {"title": "Modified", "width": {"Flex": 1.5}, "align": "Left"},
+        {"title": "Kind", "width": {"Flex": 1.2}, "align": "Left"},
+    ]
+    if where_for is not None:
+        columns.append({"title": "Where", "width": {"Flex": 2.0}, "align": "Left"})
+    if 0 <= sort_col < len(columns):
+        arrow = "▼" if sort_reverse else "▲"
+        columns[sort_col] = {**columns[sort_col], "title": f"{columns[sort_col]['title']} {arrow}"}
+
+    all_children = folder.children or []
+    shown = all_children if children is None else children
+    if not shown:
+        if folder.load_error:
+            # `details_pane` shows `unreadable_leaf` instead; this only
+            # covers a direct caller (the `--dump` path).
+            reason = folder.load_error_reason
+            notes = [f"(can't read: {reason})" if reason else "(unreadable)"]
+        elif all_children:
+            notes = ["(no matches)"]
+        else:
+            notes = [empty_note or "(empty folder)"]
+        blank = _styled_text("")
+        rows = [
+            {"cells": [_styled_text(n), *[blank] * (len(columns) - 1)], "decoration": "Muted"} for n in notes
+        ]
+    else:
+        rows = []
+        for child in shown:
+            # A trailing "/" already hints a folder row is navigable
+            # (activate to drill in); off a Nerd Font there's nothing an
+            # ASCII marker would say that doesn't duplicate that, so the
+            # leading codicon marker only appears once there's an actual
+            # glyph to show -- no "/ name/" (marker's "/" vs. the trailing
+            # one) or "  name" (two stacked blanks) in the ASCII fallback.
+            if nerd_fonts_enabled:
+                # A type-specific marker (media/PDF/JSON/code/...), not just
+                # folder-or-file -- see `_codicon_glyph`.
+                marker = _codicon_glyph(child)
+                name = f"{marker} {child.name}/" if child.is_dir else f"{marker} {child.name}"
+            else:
+                name = f"{child.name}/" if child.is_dir else child.name
+            size = "" if child.is_dir else _human_size(child.size_bytes)
+            modified = _human_mtime(child.mtime)
+            kind = _human_kind(child)
+            dot = _tag_dot_span(tag_color_for(child)) if tag_color_for is not None else None
+            name_spans = [dot] if dot is not None else []
+            name_spans.append({"text": name, "fg": None, "bg": None})
+            cells = [{"spans": name_spans}, _styled_text(size), _styled_text(modified), _styled_text(kind)]
+            if where_for is not None:
+                cells.append(_styled_text(where_for(child)))
+            rows.append({"cells": cells})
+
+    return {
+        "id": table_id,
+        "columns": columns,
+        "rows": rows,
+        "selected_idx": selected_idx,
+        "has_focus": has_focus,
+        # Reserve a 1-cell margin so the TUI focus ring lands on that border
+        # instead of overwriting the header/first column/last row -- same
+        # fix as `TreeStyle.bordered` (JDonaghy/quadraui#2447).
+        "bordered": True,
+        "column_overrides": [None] * len(columns) if column_overrides is None else column_overrides,
+    }
+
+
+def unreadable_leaf(folder: Node, widget_id: str) -> dict:
+    """What the listing shows for a folder that couldn't be read: the OS's
+    reason, and on macOS's "Operation not permitted" -- its privacy
+    protection (TCC) -- where to grant access. The grant belongs to the
+    *terminal app* running this program, which is why it's spelled out."""
+    reason = folder.load_error_reason or "unknown error"
+    lines = [f"Can't read {folder.path}", f"  {reason}"]
+    if sys.platform == "darwin" and reason == "Operation not permitted":
+        lines += [
+            "",
+            "macOS is blocking access to this folder. Allow the app",
+            "running quadrafiles (your terminal, for --tui) under",
+            "System Settings › Privacy & Security › Files and Folders",
+            "(or Full Disk Access), then restart that app.",
+        ]
+    return {
+        "id": widget_id,
+        "text_display": {
+            "id": widget_id,
+            "lines": [_styled_text(line) for line in lines],
+            "scroll_offset": 0,
+            "auto_scroll": False,
+        },
+    }
+
+
+# --- selected file -> read-only preview --------------------------------------
+#
+# A third region, to the right of the details tabs: a read-only preview of
+# whichever file was last selected (activated) in a details table. Built with
+# `text_display`, the same read-only line-list primitive the empty-details
+# placeholder already uses -- the installed quadraui's `editor` primitive
+# wants a caller-measured pixel `rect` and a long list of editor-only fields
+# (gutter, diagnostics, git-status markers) rather than slotting into a split
+# leaf sized by the layout tree the way every other primitive here does, so
+# it does not fit this app's "backend lays out, app only describes" model yet.
+# `text_display` is the documented fallback for exactly that gap.
+#
+# `text_display` defaults to auto-scrolling to the tail of `lines` (built for
+# a log/console tail, not a document viewer), but its descriptor also carries
+# `scroll_offset` and `auto_scroll` fields -- `auto_scroll: False` plus
+# `scroll_offset: 0` pins it to row 0 instead, which is what a preview wants.
+# `preview_leaf` sets both explicitly. The `capacity` cap on top of that is
+# no longer what keeps the head on screen; it just bounds how much of an
+# arbitrarily large file ever gets read and painted. Neither this nor
+# `unreadable_leaf` above can use the typed `quadraui.app.TextDisplay` node
+# builder: it doesn't expose `auto_scroll`/`scroll_offset` yet, so both stay
+# raw wire dicts.
+
+PREVIEW_MAX_BYTES = 64 * 1024  # read at most this many bytes before truncating
+
+
+def _looks_binary(sample: bytes) -> bool:
+    """A NUL byte or invalid UTF-8 anywhere in `sample` marks it binary --
+    the same quick heuristic common file-preview tools use rather than a
+    full content-type sniff."""
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def _trim_incomplete_utf8_tail(data: bytes) -> bytes:
+    """Drop a trailing partial UTF-8 multi-byte sequence, if one is there.
+    A hard byte cutoff (like `PREVIEW_MAX_BYTES`) can slice through the
+    middle of a multi-byte character; left alone, that dangling fragment
+    makes an otherwise-valid text sample decode as invalid (or, worse, read
+    as binary). Looks back at most 4 bytes -- the longest a UTF-8 sequence
+    gets -- for a lead byte whose sequence runs past the end of `data`."""
+    limit = min(4, len(data))
+    for i in range(1, limit + 1):
+        byte = data[-i]
+        if byte & 0xC0 == 0x80:
+            continue  # a continuation byte; keep walking back
+        if byte & 0xE0 == 0xC0:
+            seq_len = 2
+        elif byte & 0xF0 == 0xE0:
+            seq_len = 3
+        elif byte & 0xF8 == 0xF0:
+            seq_len = 4
+        else:
+            return data  # an ASCII byte (or an invalid lead byte): nothing to trim
+        return data[:-i] if seq_len > i else data
+    return data
+
+
+def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None = None) -> str:
+    """"N bytes · <mime>" placeholder text, shared by a binary file's own
+    inline preview line (`preview_lines`' binary branch) and an image's
+    `fallback_text` (`preview_leaf`'s image branch -- shown only if the
+    backend's own decode fails: a corrupt file, or a raster format it
+    doesn't support). `byte_count` overrides `node.size_bytes` only when
+    the caller already read a truncated sample and wants to report exactly
+    what it read, not the file's full on-disk size -- `preview_lines` is
+    the only caller that ever passes it; the image branch never does, since
+    it never reads the file into Python at all."""
+    size = _human_size(node.size_bytes if node.size_bytes is not None else byte_count)
+    return f"{size} · {mime or 'binary'}"
+
+
+# `image/svg+xml` is excluded from `preview_leaf`'s image branch below --
+# it's valid UTF-8 XML text (`_looks_binary` already says so), and quadraui's
+# `Image` primitive decodes raster formats, not vector ones, so routing it
+# through there would trade today's actual markup preview for a plain
+# fallback placeholder. Every other `image/*` MIME type is a raster guess
+# worth trying -- an unsupported one just shows `fallback_text` instead of
+# painting anything, never raises (verified against both a corrupt file and
+# a missing path).
+_RASTER_IMAGE_EXCLUDED_MIME = {"image/svg+xml"}
+
+
+def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
+    """Styled-text lines for the preview pane: no selection, a directory, or
+    a non-regular file (pipe/socket/device -- opening one of those can block
+    or hang) all get a short hint; a binary/undecodable file gets a one-line
+    "N bytes · <type>" placeholder; a text file gets its content, truncated
+    (by bytes read, and again to `capacity` lines) so an arbitrarily large
+    file never has to be painted in full. `capacity` is always at least 1,
+    so there is room for a lone truncation marker even against a one-row
+    pane."""
+    if node is None:
+        return [_styled_text("No file selected.")]
+    if node.is_dir:
+        return [_styled_text("Select a file to preview it.")]
+    if not node.path.is_file():
+        return [_styled_text("Not a regular file.")]
+    capacity = max(1, capacity)
+    try:
+        with node.path.open("rb") as f:
+            data = f.read(PREVIEW_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return [_styled_text(f"{node.name} is no longer there")]
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        return [_styled_text(f"{node.name} can't be read ({reason})")]
+    byte_truncated = len(data) > PREVIEW_MAX_BYTES
+    if byte_truncated:
+        data = _trim_incomplete_utf8_tail(data[:PREVIEW_MAX_BYTES])
+    if _looks_binary(data):
+        kind, _encoding = mimetypes.guess_type(node.name)
+        return [_styled_text(_size_kind_placeholder(node, kind, len(data)))]
+    lines = data.decode("utf-8", errors="replace").splitlines() or [""]
+    line_truncated = len(lines) > capacity
+    needs_marker = byte_truncated or line_truncated
+    # Only steal a content row for the truncation marker when there isn't
+    # already a free one below the last line -- otherwise `capacity` rows
+    # of a file that just barely overflowed its byte cap would lose a line
+    # it didn't need to.
+    shown = capacity - 1 if (needs_marker and len(lines) >= capacity) else min(capacity, len(lines))
+    rows = [_styled_text(line) for line in lines[:shown]]
+    if needs_marker:
+        rows.append(_styled_text("… (truncated)"))
+    return rows
+
+
+def preview_leaf(node: Node | None, *, capacity: int) -> dict:
+    """The layout-tree leaf for the preview pane. A raster image (any
+    `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
+    own doc) gets a real `image` leaf pointed straight at the file -- a
+    no-op on the TUI (`fallback_text` paints instead, worded exactly like
+    the binary-file placeholder `preview_lines` already shows for one), but
+    a real decoded picture on every native backend. Everything else gets
+    the existing read-only `text_display` of `preview_lines(node,
+    capacity=capacity)`, pinned to the head of the file (`auto_scroll:
+    False`, `scroll_offset: 0`) rather than its default tail-follow
+    behavior."""
+    if node is not None and not node.is_dir and node.path.is_file():
+        mime, _encoding = mimetypes.guess_type(node.name)
+        if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
+            return {
+                "id": "fm:preview",
+                "image": {
+                    "id": "fm:preview",
+                    "source": {"Path": str(node.path)},
+                    "intrinsic_size": None,
+                    "fit": "Contain",
+                    "fallback_text": _size_kind_placeholder(node, mime),
+                },
+            }
+    return {
+        "id": "fm:preview",
+        "text_display": {
+            "id": "fm:preview",
+            "lines": preview_lines(node, capacity=capacity),
+            "auto_scroll": False,
+            "scroll_offset": 0,
+        },
+    }
+
+
+# --- preview header: name/size/type + a close control ------------------------
+#
+# A one-line header above the preview's own content, naming what it's
+# showing: the file name (ellipsised -- there's no char-width/pixel-width
+# metric this app can read back from either backend, so this is a
+# conservative character cap rather than a pixel-exact one) and its size,
+# paired the same way `_tooltip_payload` already pairs them for a file,
+# both in the header's *left* segments -- `StatusBar`'s own layout
+# never drops a left segment, unlike the right half's priority-drop (see
+# `fit_right_start`'s doc at the pin), so the size survives at realistic
+# window widths instead of being the first thing dropped. The modified
+# time and the close control are the right segments, ordered least-
+# important first (`fit_right_start`'s own convention) so a narrow column
+# drops the timestamp before ever touching the close control. Built with
+# a typed `StatusBar` -- the same left/right-segment primitive the bottom
+# status bar already uses -- rather than `text_display`, because a
+# `StatusBarSegment` can carry an `action_id`: the close control is just a
+# segment with one set, and `on_segment_click` fires with it directly, same
+# mechanism a closable tab's × already relies on for its own `TabClosed`.
+# No bespoke hit-testing or widget needed.
+
+PREVIEW_HEADER_CLOSE_ACTION = "fm:preview:close"
+_PREVIEW_NAME_MAX_CHARS = 40  # upper bound; the header leaf tightens this per the column's own width
+_PREVIEW_HEADER_RESERVED_CELLS = 2 + 3  # MIN_GAP_CELLS + " × " -- see the header leaf's own doc
+
+# `padding`/`gap` are wire keys siblings of a node's own key (`{"split":
+# {...}, "padding": 8.0, "gap": 8.0}`, not nested inside it) -- a shape the
+# typed `Split` node builder's own parameters don't cover. Every split that
+# carries one still stays a typed `Split`, by mutating the built `Node`'s
+# own `layout` dict after construction instead (see `preview_pane`/
+# `app.py`'s own `_render`): `quadraui.app.runtime._walk` merges a `Node`'s
+# `layout` onto its built wire dict as sibling keys, the same mechanism
+# `quadraui.app.nodes._sized` already uses for `size`/`min`/`max`. Every
+# value is "surface-native pixels": rounded up to a whole pixel on a real
+# pixel backend, and to whole terminal cells on the TUI, against the
+# engine's own 8x16 nominal-cell-size fallback. `_PANE_PADDING_PX`/
+# `_PANE_GAP_PX` are `8.0` -- exactly `_NOMINAL_CELL_PX_WIDTH` horizontally,
+# but half of `_NOMINAL_CELL_PX_HEIGHT` vertically -- so `math.ceil` rounds
+# both up to exactly one TUI row/column on every edge/gap either way, while
+# staying a modest, VS-Code-ish inset on a real pixel backend.
+_NOMINAL_CELL_PX_WIDTH = 8.0
+_NOMINAL_CELL_PX_HEIGHT = 16.0
+
+_PANE_PADDING_PX = 8.0  # inset around a split's own area (every edge, or `x`-only)
+_PANE_GAP_PX = 8.0  # gap between side-by-side panes (fm:split, fm:detail_split)
+
+
+def _quantise_cols(px: float, char_width: float) -> float:
+    """How many of the viewport's own horizontal units (pixels on a real
+    backend, columns on the TUI) a `padding`/`gap` wire value of `px`
+    actually costs -- mirrors `quadraui_binding_core::layout
+    ::quantise_horizontal` exactly: `math.ceil`'d to a whole pixel on a
+    pixel backend (`char_width > 1.0`, a real font measurement -- the
+    engine ceils here too, see its own doc; a no-op for the whole-pixel
+    values this app uses, but kept so the two never silently diverge for a
+    fractional one), rounded up to a whole column against
+    `_NOMINAL_CELL_PX_WIDTH` on the TUI."""
+    if char_width > 1.0:
+        return math.ceil(px)
+    return math.ceil(px / _NOMINAL_CELL_PX_WIDTH)
+
+
+def _quantise_rows(px: float, line_height: float) -> float:
+    """`_quantise_cols`'s vertical counterpart, against `quantise_vertical`
+    and `_NOMINAL_CELL_PX_HEIGHT`."""
+    if line_height > 1.0:
+        return math.ceil(px)
+    return math.ceil(px / _NOMINAL_CELL_PX_HEIGHT)
+
+
+def _ellipsize(name: str, max_chars: int) -> str:
+    """`name` capped to `max_chars` characters, with a trailing "…" marker
+    when it had to be cut."""
+    if len(name) <= max_chars:
+        return name
+    return name[: max_chars - 1] + "…"
+
+
+def _preview_header_parts(node: Node | None) -> tuple[str, str, str]:
+    """`(name, size, modified)` text for the preview header. `name` is the
+    raw, un-ellipsized file name (or "No file selected") -- how much of it
+    actually fits depends on the column's current cell width, which this
+    free function has no way to read, so sizing it is the header leaf's
+    job. `size`/`modified` are `""` where there's nothing to say about
+    either (no selection, or a folder -- `_tooltip_payload` already
+    reports a folder's own size/mtime as meaningless, see its own doc)."""
+    if node is None:
+        return "No file selected", "", ""
+    if node.is_dir:
+        return node.name, "", ""
+    return node.name, _human_size(node.size_bytes), _human_mtime(node.mtime)
+
+
+# --- fm-dependent pane assembly -----------------------------------------------
+#
+# `fm` is a live `FileManager` instance. These read its live state (the
+# active tab, selection, filter/sort, measured metrics) the same way the
+# `FileManager` methods they were moved from always did.
+
+
+def grid_leaf(fm, index: int, folder: Node) -> dict:
+    """The data_table (or, for a folder that failed to load,
+    `unreadable_leaf`) subtree for tab `index`'s own folder."""
+    if folder.load_error:
+        return unreadable_leaf(folder, f"fm:grid:{index}")
+    children = fm._visible_children(folder)
+    is_active = index == fm.active_tab
+    # Suppress both the selection and the focus feedback while the
+    # filter/rename edit box owns the keyboard. Otherwise painting
+    # `selected_idx` lets the pinned upstream's `data_table_key_event`
+    # resolve a plain Enter to `RowActivated` even though the engine's own
+    # focus is still on the table from the click that selected this row,
+    # hijacking the Enter that should commit the edit box instead of
+    # opening the file. Real mouse clicks still reach `RowSelected`/
+    # `RowDoubleClicked` regardless of this, since those come from
+    # `HitDetail::DataTableRow`, not from the painted descriptor.
+    selected_idx = (
+        children.index(fm.selected_file)
+        if is_active and fm.selected_file in children and not fm.edit_mode
+        else None
+    )
+    search = _search_of(folder)
+    return {
+        "id": f"fm:grid:{index}",
+        "data_table": details_table(
+            folder,
+            index,
+            children=children,
+            sort_col=fm.sort_col,
+            sort_reverse=fm.sort_reverse,
+            selected_idx=selected_idx,
+            has_focus=is_active and fm.table_focus and not fm.edit_mode,
+            nerd_fonts_enabled=fm._nerd_fonts_enabled,
+            column_overrides=(
+                fm.column_overrides
+                if search is None
+                else [*fm.column_overrides, getattr(fm, "_where_width", None)]
+            ),
+            tag_color_for=fm._tag_color_for,
+            where_for=(
+                None
+                if search is None
+                else (
+                    lambda node, root=search.root, label=fm._folder_label(search.root): _where_text(
+                        node.path, root.path, label
+                    )
+                )
+            ),
+            empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
+        ),
+    }
+
+
+def details_pane(fm) -> dict:
+    """The body split's second pane: a one-row `tab_bar` (one tab per
+    browsing location) over the active tab's address bar, over its
+    folder's data_table -- each bar held to one chrome row by `first_min`.
+    A raw `tab_bar` leaf rather than the `tabs` layout node, whose TUI
+    strip reserves two blank rows under the tab labels
+    (JDonaghy/quadraui#2446); only the active tab's content exists, which
+    is all either one paints. Both splits here carry only `first_min`/
+    `second_min` -- no `padding`/`gap` -- so both use the typed `Split`
+    node."""
+    header_rows = fm._chrome_line_height / fm._line_height
+    available = max(3.0, float(fm._tree_capacity()))
+    i = fm.active_tab
+    folder = fm.cursor
+    addr_split = Split(
+        chrome.address_bar(fm, i, folder),
+        grid_leaf(fm, i, folder),
+        id="fm:addr_split",
+        orientation="vertical",  # address bar over the listing
+        ratio=header_rows / available,
+        first_min=header_rows,
+        second_min=1.0,
+    )
+    return Split(
+        chrome.tab_bar(fm),
+        addr_split,
+        id="fm:tab_split",
+        orientation="vertical",  # tab strip over the active tab
+        ratio=header_rows / available,
+        first_min=header_rows,
+        second_min=1.0,
+    )
+
+
+def preview_column_width_cells(fm) -> float:
+    """Cell width of the preview column (header + content): the
+    viewport's share left after the tree pane (`ratio`) and the
+    details pane (`preview_ratio` of what's left) are taken out --
+    the complementary fraction to `_hover_anchor_and_payload`'s own
+    details-pane width. Also deducts `fm:split`'s right-edge `padding`
+    (this pane is the rightmost thing on screen, so only the right edge
+    touches it) and `fm:detail_split`'s own `gap` (between it and the
+    details pane next to it), both quantised the same way
+    `_hover_anchor_and_payload`'s own insets are -- left out, this would
+    over-count by those two cells and budget a header name a few
+    characters longer than the column can actually paint. Still
+    doesn't account for the two splits' own divider columns, same as
+    before this pane got any padding/gap."""
+    right_padding = _quantise_cols(_PANE_PADDING_PX, fm._char_width)
+    detail_gap = _quantise_cols(_PANE_GAP_PX, fm._char_width)
+    return max(
+        1.0,
+        (1.0 - fm.ratio) * (1.0 - fm.preview_ratio) * fm._viewport_width
+        - right_padding
+        - detail_gap,
+    )
+
+
+def preview_header_name_max_chars(fm, size_text: str) -> int:
+    """How many characters the header's name segment gets before
+    `_ellipsize` has to cut it: the preview column's own cell width,
+    less the size segment sitting next to it (never priority-dropped,
+    so it must always fit too) and `_PREVIEW_HEADER_RESERVED_CELLS`
+    for the close control and the left/right min gap -- capped at
+    `_PREVIEW_NAME_MAX_CHARS` so a very wide window doesn't paint an
+    absurdly long name."""
+    column_width = int(preview_column_width_cells(fm))
+    size_cells = len(size_text) + 2 if size_text else 0  # padded " <size> "
+    name_padding = 2  # padded " <name> "
+    budget = column_width - size_cells - _PREVIEW_HEADER_RESERVED_CELLS - name_padding
+    return max(4, min(_PREVIEW_NAME_MAX_CHARS, budget))
+
+
+def preview_header_leaf(fm) -> dict:
+    """The preview column's one-line header: the file name and its size
+    as left segments (left segments are never priority-dropped, so the
+    size always survives), the modified time and a close (×) control
+    as right segments ordered least-important first (so a narrow
+    column drops the timestamp, never the close control)."""
+    name, size, mtime = _preview_header_parts(fm.selected_file)
+    name = _ellipsize(name, preview_header_name_max_chars(fm, size))
+    left_segments = [chrome._segment(fm, f" {name} ", bold=True)]
+    if size:
+        left_segments.append(chrome._segment(fm, f" {size} "))
+    right_segments = []
+    if mtime:
+        right_segments.append(chrome._segment(fm, f" {mtime} "))
+    right_segments.append(chrome._segment(fm, " × ", action_id=PREVIEW_HEADER_CLOSE_ACTION))
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == PREVIEW_HEADER_CLOSE_ACTION:
+            fm.preview_visible = False
+
+    return StatusBar(
+        left_segments, right_segments, id="fm:preview_header", on_segment_click=on_segment_click
+    )
+
+
+def preview_pane(fm) -> dict:
+    """The detail split's second pane: a vertical split stacking the
+    one-line header over the preview's own content, sized so the
+    header always gets exactly one *chrome* row (`chrome_line_height`
+    -- VS Code's own 22px status/row pitch on a real pixel backend,
+    one TUI cell either way, not a hard `1.0`-row assumption) and the
+    content gets the rest of the shared row band (`_tree_capacity`) --
+    the same `first_min`/`second_min` floor-at-a-line-count trick
+    `app.py`'s own outer split already uses for its own status bar, just
+    with the fixed pane on top instead of the bottom. Only `first_min`/
+    `second_min` here -- no `padding`/`gap` -- so this uses the typed
+    `Split` node.
+
+    `total_rows` is the band `_tree_capacity` measures; `available` is
+    one row less than that, since this split (like the outer one) gets
+    its own divider row free, on top of whatever its two panes get --
+    `ratio` has to target that reduced space, not `total_rows` itself,
+    or the header would end up taller than intended. `second_min`
+    matches `_preview_content_capacity`'s own `- 2` on the TUI, where
+    `header_rows` is exactly `1.0`; on a real pixel backend the two can
+    differ by a fraction of a row, since `header_rows` there is
+    `chrome_line_height / line_height` rather than a flat `1`."""
+    total_rows = max(3.0, float(fm._tree_capacity()))
+    header_rows = fm._chrome_line_height / fm._line_height
+    available = total_rows - 1.0
+    return Split(
+        preview_header_leaf(fm),
+        fm._preview_leaf,
+        id="fm:preview_header_split",
+        orientation="vertical",  # header stacked over content
+        ratio=header_rows / available,
+        first_min=header_rows,
+        second_min=available - header_rows,
+    )

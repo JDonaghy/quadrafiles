@@ -28,8 +28,8 @@ def _enable_nerd_fonts(fm: FileManager) -> None:
     cached read of it (see `FileManager.__init__`'s own doc on why it's
     cached rather than read live from `_render`) -- both top-level calls,
     safe outside a handler/render dispatch, same as `register_accelerator`."""
-    fm.app.set_nerd_fonts(True)
-    fm._nerd_fonts_enabled = fm.app.nerd_fonts_enabled()
+    fm.app.qui.set_nerd_fonts(True)
+    fm._nerd_fonts_enabled = fm.app.qui.nerd_fonts_enabled()
 
 
 def test_sidebar_place_row_shows_its_codicon_once_nerd_fonts_are_on(tmp_path):

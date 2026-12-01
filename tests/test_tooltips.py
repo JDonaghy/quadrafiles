@@ -79,7 +79,7 @@ def _shorten_tooltip_delay(fm: FileManager) -> None:
     """Overrides `Style.tooltip_delay_ms` to `DELAY_MS` and makes `fm` pick
     it up -- see `FileManager.refresh_tooltip_delay`'s own doc for why both
     calls are needed."""
-    fm.app.set_style({"tooltip_delay_ms": DELAY_MS})
+    fm.app.qui.set_style({"tooltip_delay_ms": DELAY_MS})
     fm.refresh_tooltip_delay()
 
 

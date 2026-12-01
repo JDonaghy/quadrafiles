@@ -10,6 +10,7 @@ import pytest
 from conftest import click, find_row, let_double_click_window_pass
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, UP_KEY, _key_event
+from quadrafiles.views import chrome
 
 TAB_KEY = {"Named": "Tab"}
 
@@ -42,7 +43,7 @@ def test_clicking_a_place_shows_it_in_the_active_tab(sidebar_fm, sample_tree):
     assert fm.cursor.path == sample_tree / "alpha"
     screen = fm.app.screen()
     assert "notes.txt" in screen, "alpha's listing not shown"
-    crumbs = fm._address_leaf(0, fm.cursor)["status_bar"]["left_segments"]
+    crumbs = chrome.address_bar_segments(fm, fm.cursor)["left_segments"]
     assert crumbs[-1]["text"].strip() == "alpha", "address bar didn't follow the place"
     assert fm.table_focus is False, "a sidebar click should focus the sidebar"
 
@@ -92,7 +93,13 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
 
     assert fm.cursor.name == "beta"
     assert fm._sidebar_selected_index(entries) is None
-    # past the menu bar (`second`), past the status split (`split`/`first`),
-    # into the sidebar|details split (`split`/`first`) to the tree leaf itself.
-    frame = fm._render()["split"]["second"]["split"]["first"]["split"]["first"]
+    # `_render()` returns a typed `Split` `Node`, not a wire dict -- a
+    # `Node`'s own named children live on `.children`, not as subscript
+    # keys (`_walk` resolves those into the wire shape's `"first"`/
+    # `"second"` keys only once it builds the dict `App` actually sends;
+    # `_render()`'s own return value is one step before that). Past the
+    # menu bar (`second`), past the status split (`.children["first"]`),
+    # into the sidebar|details split (`.children["first"]`) to the tree
+    # leaf itself -- a raw dict, the layout tree's actual terminal leaf.
+    frame = fm._render().children["second"].children["first"].children["first"]
     assert frame["tree"]["selected_path"] is None

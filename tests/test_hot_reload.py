@@ -204,7 +204,7 @@ def test_the_watcher_threads_wake_event_triggers_the_reload(fm):
     # A `User` payload is in-process-only and never survives the wire
     # (`push_event` rejects it) -- it reaches the loop through the waker,
     # exactly as the watcher thread posts it.
-    fm.app.waker().post(HOT_RELOAD_WAKE)
+    fm.app.qui.waker().post(HOT_RELOAD_WAKE)
     fm.app.step()
 
     assert fm.reload_count == 1
