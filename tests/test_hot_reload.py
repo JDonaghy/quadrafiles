@@ -25,6 +25,7 @@ import pytest
 from quadraui.app.hot_reload import restore_modules
 
 import quadrafiles.app as app_module
+import quadrafiles.ops as ops_module
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, ENTER_KEY, HOT_RELOAD_WAKE, _key_event
 
@@ -102,6 +103,39 @@ def test_reimport_keeps_the_session_and_rebinds_the_class(fm):
     # (opening the root handed key focus to its grid -- focus follows the
     # open -- so Down selects that listing's first row, not the tree)
     assert fm.selected_file.name == "alpha"
+
+
+def test_an_edit_to_a_mixin_module_hot_reloads_too(fm):
+    """`FileManager` inherits `_OpsMixin` from `ops.py` (one of the modules
+    #60 split out of this one) -- watching it alongside `app_module`,
+    dependency first per `enable_hot_reload`'s own doc, proves `--reload`
+    still hot-swaps an edit to a *moved* module, not just to `app.py`
+    itself: `reload()` re-executes every watched module (`ops.py` first, so
+    `app.py`'s `class FileManager(_OpsMixin, ...)` statement picks up the
+    fresh one), then rebinds `self.__class__` to the freshly-defined
+    `FileManager`."""
+    saved_ops = dict(ops_module.__dict__)
+    try:
+        fm.enable_hot_reload(ops_module, app_module, interval=None)
+        fm.step(_key_event(ENTER_KEY))  # open the root as a tab (session state)
+        old_class = type(fm)
+
+        _touch(Path(ops_module.__file__))
+
+        assert fm.reload_if_changed() is True
+        assert fm.reload_error is None
+        assert type(fm) is not old_class, "the class never swapped to the reloaded one"
+        assert [n.name for n in fm.open] == [fm.root.name], "open tabs lost"
+
+        # `_new_folder` lives on `_OpsMixin`; still callable on the reloaded
+        # class, and it still finds its usual collaborators
+        # (`_add_child`/`_set_selected_file`/`_start_rename`, all `app.py`'s
+        # own) through the same reloaded instance.
+        fm._new_folder()
+        assert fm.edit_mode == "rename"
+        assert fm.rename_target is not None and fm.rename_target.name == "untitled folder"
+    finally:
+        restore_modules({ops_module.__name__: saved_ops})
 
 
 def test_a_successful_reload_shows_a_live_counter_in_the_status_bar(fm):

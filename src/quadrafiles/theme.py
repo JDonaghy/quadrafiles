@@ -1,0 +1,223 @@
+"""System theme match, the VS Code-like palette `set_theme` overrides merge
+in, the status bar's own light/dark color pairs (`StatusBarSegment` takes
+explicit fg/bg, never theme-driven), and Nerd Font detection -- plus
+`_styled_text`, the plain uncolored-span wrapper every view builder hands
+the theme to paint.
+
+`_ThemeMixin` is one of `FileManager`'s base classes (see `app.py`'s own
+class statement); `_apply_system_theme`/`_set_theme`/`set_nerd_fonts` run
+with a `self` that is a live `FileManager` instance, same as if they were
+defined directly on that class. `quadrafiles.app` re-exports every public
+name here; tests keep importing them from there.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+
+from quadraui import InternalError
+
+
+def _styled_text(text: str) -> dict:
+    """One `StyledText` with a single uncolored span -- the shape tree `text`,
+    data-table cells, and text_display lines all use; the theme picks colors."""
+    return {"spans": [{"text": text, "fg": None, "bg": None}]}
+
+
+# Terminals that ship the Nerd Font symbols built in, so codicon glyphs paint
+# whatever font the user picked. Matched as substrings of `$TERM_PROGRAM`/
+# `$TERM`, or of tmux's `client_termname`/`client_termtype` when running
+# inside tmux (which hides the outer terminal from the environment).
+_NERD_FONT_TERMINALS = ("ghostty", "kitty", "wezterm")
+NERD_FONTS_ENV = "QUADRAFILES_NERD_FONTS"
+# Read when NERD_FONTS_ENV is unset: the variable's name before the app was renamed.
+LEGACY_NERD_FONTS_ENV = "QUADRAUI_FILES_NERD_FONTS"
+
+
+def detect_nerd_fonts(env: dict[str, str] | None = None) -> bool:
+    """Whether this terminal can paint Nerd Font glyphs. A terminal can't
+    report its font, so this is a best guess: `$QUADRAFILES_NERD_FONTS`
+    (`1`/`0`) decides outright; otherwise yes for terminals that bundle the
+    symbols (Ghostty, kitty, WezTerm) -- seen through tmux too -- and no
+    otherwise, which keeps the plain-Unicode fallbacks."""
+    env = dict(os.environ) if env is None else env
+    override = env.get(NERD_FONTS_ENV, env.get(LEGACY_NERD_FONTS_ENV))
+    if override is not None:
+        return override.strip().lower() not in ("", "0", "false", "no", "off")
+    if env.get("GHOSTTY_RESOURCES_DIR") or env.get("KITTY_WINDOW_ID") or env.get("WEZTERM_EXECUTABLE"):
+        return True
+    names = [env.get("TERM_PROGRAM", ""), env.get("TERM", "")]
+    if env.get("TMUX"):
+        try:
+            names.append(
+                subprocess.run(
+                    ["tmux", "display", "-p", "#{client_termname} #{client_termtype}"],
+                    capture_output=True, text=True, timeout=1,
+                ).stdout
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    blob = " ".join(names).lower()
+    return any(name in blob for name in _NERD_FONT_TERMINALS)
+
+
+# --- chrome: status bar -------------------------------------------------------
+#
+# `StatusBarSegment` requires explicit fg + bg (unlike the theme-driven
+# `StyledText` spans elsewhere, `set_theme` never touches it) -- so the status
+# bar needs its own light/dark pair, picked by `_apply_system_theme` from the
+# same `system_theme()` read that chooses between `_VSCODE_DARK_THEME` and
+# `_VSCODE_LIGHT_THEME`, stored on the instance (`self._status_fg`/`_bg`/
+# `_accent`) rather than as one fixed module-level triple -- otherwise the
+# band stayed dark navy regardless of the OS's light/dark preference. The
+# accent foreground highlights the cursored folder's name.
+_STATUS_DARK_FG = {"r": 220, "g": 220, "b": 230, "a": 255}
+_STATUS_DARK_BG = {"r": 30, "g": 32, "b": 48, "a": 255}
+_STATUS_DARK_ACCENT = {"r": 245, "g": 224, "b": 138, "a": 255}
+
+_STATUS_LIGHT_FG = {"r": 40, "g": 40, "b": 40, "a": 255}
+_STATUS_LIGHT_BG = {"r": 225, "g": 225, "b": 225, "a": 255}
+_STATUS_LIGHT_ACCENT = {"r": 0, "g": 95, "b": 184, "a": 255}
+
+
+# --- chrome: OS theme palette -------------------------------------------------
+#
+# `set_theme` is, like `line_height`/`chrome_line_height` in `FileManager.
+# __init__`, only reachable from top-level code: it needs the same exclusive
+# borrow on `QuiApp` that `_handle`/`_render` already hold for the whole
+# dispatch that would invoke it, so calling it from inside one raises the
+# same "already borrowed" error the module doc's reentrancy note describes
+# for the overlay/OS calls -- and it is not on the `QuiApp.actions()` handle
+# that works around that for those. Called once, from `__init__`, before
+# `run_tui`/`run_native` ever takes over: it both "takes effect immediately
+# on this app's own live backend" and is separately replayed onto whichever
+# real backend a later `run_tui`/`run_native` call constructs, so one call
+# there covers every backend.
+
+# A VS Code-like palette, as a `set_theme` override merged onto whichever
+# backend's own default theme -- only the handful of `Theme` fields this app's
+# own chrome (tree, details grid, tabs) actually paints need a value here;
+# every other field keeps the installed theme's own default. The status bar
+# is NOT painted from this palette -- `StatusBarSegment` takes its own
+# explicit fg/bg, so it is picked separately in `_apply_system_theme` from
+# the `_STATUS_DARK_*`/`_STATUS_LIGHT_*` pair, right above.
+_VSCODE_DARK_THEME = {
+    "background": "#1e1e1e",
+    "foreground": "#d4d4d4",
+    "surface_bg": "#252526",
+    "surface_fg": "#cccccc",
+    "accent_bg": "#007acc",
+    "accent_fg": "#ffffff",
+    "selected_bg": "#264f78",
+    "selection_bg": "#264f78",
+    "hover_bg": "#2a2d2e",
+    "hover_fg": "#d4d4d4",
+    "header_bg": "#2d2d2d",
+    "header_fg": "#cccccc",
+    "border_fg": "#3c3c3c",
+    "separator": "#3c3c3c",
+    "muted_fg": "#9d9d9d",
+    "tab_bar_bg": "#252526",
+    "tab_active_bg": "#1e1e1e",
+    "tab_active_fg": "#ffffff",
+    "tab_inactive_fg": "#969696",
+    "input_bg": "#3c3c3c",
+    "scrollbar_thumb": "#424242",
+    "scrollbar_track": "#1e1e1e",
+}
+
+_VSCODE_LIGHT_THEME = {
+    "background": "#ffffff",
+    "foreground": "#1e1e1e",
+    "surface_bg": "#f3f3f3",
+    "surface_fg": "#424242",
+    "accent_bg": "#005fb8",
+    "accent_fg": "#ffffff",
+    "selected_bg": "#add6ff",
+    "selection_bg": "#add6ff",
+    "hover_bg": "#e8e8e8",
+    "hover_fg": "#1e1e1e",
+    "header_bg": "#f3f3f3",
+    "header_fg": "#424242",
+    "border_fg": "#c8c8c8",
+    "separator": "#c8c8c8",
+    "muted_fg": "#6e6e6e",
+    "tab_bar_bg": "#f3f3f3",
+    "tab_active_bg": "#ffffff",
+    "tab_active_fg": "#1e1e1e",
+    "tab_inactive_fg": "#6e6e6e",
+    "input_bg": "#ffffff",
+    "scrollbar_thumb": "#c2c2c2",
+    "scrollbar_track": "#f3f3f3",
+}
+
+
+def _theme_overrides(dark: bool) -> dict:
+    """The VS Code-like `set_theme` override dict for `dark` -- shared by
+    `_set_theme`'s direct `self.app.set_theme` call and `_dispatch`'s
+    deferred `self.actions.set_theme` one, so both apply the exact same
+    palette for the same flag."""
+    return _VSCODE_DARK_THEME if dark else _VSCODE_LIGHT_THEME
+
+
+def _status_colors(dark: bool) -> tuple[dict, dict, dict]:
+    """The `(fg, bg, accent)` status-bar color triple for `dark` -- shared
+    by `_set_theme` and `_dispatch`'s `SystemThemeChanged` branch, same
+    reasoning as `_theme_overrides`."""
+    if dark:
+        return _STATUS_DARK_FG, _STATUS_DARK_BG, _STATUS_DARK_ACCENT
+    return _STATUS_LIGHT_FG, _STATUS_LIGHT_BG, _STATUS_LIGHT_ACCENT
+
+
+class _ThemeMixin:
+    """`FileManager`'s theme/Nerd-Font methods -- see the module doc above."""
+
+    def _apply_system_theme(self) -> None:
+        """OS theme match (C14): read the OS's light/dark preference once at
+        startup and merge in the matching VS Code-like palette, and pick the
+        matching status-bar colors (`StatusBarSegment` isn't theme-driven,
+        see `_STATUS_DARK_FG`'s own doc). Falls back to the backend's own
+        default theme and the dark status colors, both untouched, when
+        `system_theme()` raises `InternalError` -- `Unsupported`, on the
+        headless TUI backend with no `$COLORFGBG` set (see that method's own
+        doc).
+
+        Only ever reads the headless driver `self.app` wraps before any run
+        loop starts -- `run_tui()`/`run_native()` haven't moved this app's
+        state onto a real terminal/window backend yet at construction time,
+        so this call's own result is still only the TUI-only `$COLORFGBG`
+        heuristic, not the OS's own light/dark preference. That is not the
+        last word, though: once a run loop hands this app's state to a real
+        terminal/window backend, every `SystemThemeChanged` that backend
+        ever reports -- its own first read of the OS's actual preference,
+        or a later live switch -- reaches `_dispatch`'s matching branch,
+        which applies it live via the deferred `set_theme` action (see that
+        branch's own doc). This call only covers the gap before the first
+        such event arrives, if the running backend ever sends one."""
+        try:
+            info = self.app.system_theme()
+        except InternalError:
+            return
+        self._set_theme(info["dark"])
+
+    def _set_theme(self, dark: bool) -> None:
+        """Merge in the VS Code light/dark palette and pick the matching
+        status-bar colors for `dark`, by calling `self.app.set_theme`
+        directly. Only safe to call from top-level code holding no
+        handler-dispatch borrow on `self.app` -- i.e. from `__init__`
+        itself, before any run loop starts. `_dispatch`'s `SystemThemeChanged`
+        branch cannot reach this (the same reentrant-borrow restriction the
+        module doc describes for every other `QuiApp` call made mid-dispatch);
+        it queues the equivalent change through the deferred `self.actions.set_theme`
+        instead."""
+        self.app.set_theme(_theme_overrides(dark))
+        self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
+
+    def set_nerd_fonts(self, enabled: bool) -> None:
+        """Paint codicon glyphs (sidebar places, row markers) instead
+        of their plain fallbacks. Top-level only, like `_set_theme` -- call
+        before `run_tui()`; quadraui replays it onto the real terminal
+        backend. Native backends bundle the codicon font and need no call."""
+        self.app.set_nerd_fonts(enabled)
+        self._nerd_fonts_enabled = self.app.nerd_fonts_enabled()
