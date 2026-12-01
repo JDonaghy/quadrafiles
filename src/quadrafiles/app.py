@@ -2900,6 +2900,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.app.push_event(event)
         self.app.step()
 
+    # The mixin modules `FileManager` is built from, dependency-first (a
+    # module must appear after everything it imports from, so its own
+    # `reload_modules` re-execution sees the fresh code of what it is built
+    # on): `fs`/`places`/`tags` have no quadrafiles dependencies of their
+    # own, `search` imports from `fs`, `theme` has none, `ops` imports from
+    # `fs` and `search`, and `native_chrome` imports from `search` and
+    # `theme`. `enable_hot_reload()`'s default watch list (no arguments --
+    # the `--reload` shape in `cli.py` and this module's own `__main__`)
+    # watches all of these plus this module itself, so an edit to any of
+    # them hot-swaps, not just an edit to `app.py`.
+    _HOT_RELOAD_DEPENDENCY_MODULES = (
+        "quadrafiles.fs",
+        "quadrafiles.places",
+        "quadrafiles.tags",
+        "quadrafiles.search",
+        "quadrafiles.theme",
+        "quadrafiles.ops",
+        "quadrafiles.native_chrome",
+    )
+
     # --- hot reload ----------------------------------------------------------
     #
     # Off by default; `quadrafiles --reload` turns it on (see cli.py). The
@@ -2931,9 +2951,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def enable_hot_reload(self, *modules, interval: float | None = 0.5) -> None:
         """Watch `modules` (module objects or dotted names, re-imported in the
         order given -- list a dependency before the module importing from it)
-        and reload them when their source files change. Default: the module
-        this instance's class comes from, which must be an importable module,
-        not a `__main__` script.
+        and reload them when their source files change. Default (no
+        `modules` given, the `--reload` shape): `_HOT_RELOAD_DEPENDENCY_MODULES`
+        -- the mixin modules this class is built from -- followed by the
+        module this instance's class comes from, which must be an importable
+        module, not a `__main__` script.
 
         With `interval` (seconds) a daemon thread checks the files and wakes
         the event loop on a change, so `run_tui()`/`run_native()` pick an edit
@@ -2942,7 +2964,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         again replaces the watch list."""
         self.disable_hot_reload()
         if not modules:
-            modules = (sys.modules[type(self).__module__],)
+            modules = (
+                *self._HOT_RELOAD_DEPENDENCY_MODULES,
+                sys.modules[type(self).__module__],
+            )
         self._hr_watcher = ModuleWatcher(resolve_modules(modules))
         if interval is not None:
             stop = threading.Event()
@@ -4113,7 +4138,7 @@ if __name__ == "__main__":
     fm = FileManager(root)
 
     if "--reload" in flags:
-        fm.enable_hot_reload()  # re-import this module on save, keeping state
+        fm.enable_hot_reload()  # re-import this + the mixin modules on save
 
     # --- the only platform-specific line is the run call below --------------
     if "--tui" in flags:
