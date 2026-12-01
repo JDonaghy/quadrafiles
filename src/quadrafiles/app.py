@@ -168,17 +168,21 @@ from __future__ import annotations
 import math
 import mimetypes
 import os
-import struct
+
+# Unused directly in this module's own code -- kept because
+# `tests/test_color_tags.py` patches `app.subprocess.run` to fake out
+# `tags.py`'s own `_MacTagReader`, which does its own `import subprocess`;
+# both names are bindings onto the one cached `sys.modules["subprocess"]`,
+# so the patch only reaches `_MacTagReader` by way of this attribute.
 import subprocess
 import sys
 import threading
-import zlib
 from datetime import datetime
 from pathlib import Path
 from stat import filemode
 from typing import Callable, Iterable
 
-from quadraui import InternalError, QuadrauiError, QuiApp
+from quadraui import QuadrauiError, QuiApp
 from quadraui.app.hot_reload import (
     HOT_RELOAD_WAKE,
     ModuleWatcher,
@@ -255,6 +259,41 @@ from .tags import (
     _XATTR_BIN,
 )
 
+# `ops.py` (file actions), `theme.py` (system theme + Nerd Font detection)
+# and `native_chrome.py` (window title/dirty-dot/tray) are not framework-free
+# like the four modules above -- their mixin classes reach `self.actions`/
+# `self.app` -- but are re-exported the same way, for the same reason: tests
+# and `enable_hot_reload`'s module-`__dict__` snapshot keep importing their
+# names from here unchanged. `FileManager`'s own class statement, below,
+# lists their mixins as base classes.
+from .ops import (
+    UNDO_SUPPORTED,
+    _OpsMixin,
+)
+from .theme import (
+    LEGACY_NERD_FONTS_ENV,
+    NERD_FONTS_ENV,
+    _STATUS_DARK_ACCENT,
+    _STATUS_DARK_BG,
+    _STATUS_DARK_FG,
+    _STATUS_LIGHT_ACCENT,
+    _STATUS_LIGHT_BG,
+    _STATUS_LIGHT_FG,
+    _ThemeMixin,
+    _status_colors,
+    _styled_text,
+    _theme_overrides,
+    detect_nerd_fonts,
+)
+from .native_chrome import (
+    TRAY_MENU_OPEN_HOME_ID,
+    TRAY_MENU_QUIT_ID,
+    _NativeChromeMixin,
+    _tray_icon_png,
+    _tray_menu_items,
+    _window_title,
+)
+
 try:
     # Which native backend (if any) a `run_native()` call on this build would
     # actually open -- `"gtk"` / `"macos"` / `"win"` / `None` (headless-only
@@ -268,15 +307,6 @@ try:
     from quadraui._quadraui import _NATIVE_BACKEND
 except ImportError:  # pragma: no cover - defensive, see doc above
     _NATIVE_BACKEND = None
-
-# Can a trashed path be put back? `restore_from_trash` is implemented for the
-# freedesktop.org trash spec (Linux/BSD) and the Windows recycle bin, and
-# raises on macOS, which exposes no programmatic trash listing to delegate to.
-# This is a *host* capability, not a backend one -- the same value holds for
-# TUI, GTK, AppKit and Win32 on a given machine -- so gating the undo
-# affordance on it keeps one descriptor set running on every backend.
-UNDO_SUPPORTED = sys.platform != "darwin"
-
 
 # --- places -> sidebar tree descriptor ---------------------------------------
 #
@@ -386,49 +416,6 @@ def _codicon_glyph(node: Node) -> str:
     if "zip" in mime or "tar" in mime or mime == "application/x-7z-compressed":
         return _CODICON_ZIP_GLYPH
     return _CODICON_FILE_GLYPH
-
-
-def _styled_text(text: str) -> dict:
-    """One `StyledText` with a single uncolored span -- the shape tree `text`,
-    data-table cells, and text_display lines all use; the theme picks colors."""
-    return {"spans": [{"text": text, "fg": None, "bg": None}]}
-
-
-# Terminals that ship the Nerd Font symbols built in, so codicon glyphs paint
-# whatever font the user picked. Matched as substrings of `$TERM_PROGRAM`/
-# `$TERM`, or of tmux's `client_termname`/`client_termtype` when running
-# inside tmux (which hides the outer terminal from the environment).
-_NERD_FONT_TERMINALS = ("ghostty", "kitty", "wezterm")
-NERD_FONTS_ENV = "QUADRAFILES_NERD_FONTS"
-# Read when NERD_FONTS_ENV is unset: the variable's name before the app was renamed.
-LEGACY_NERD_FONTS_ENV = "QUADRAUI_FILES_NERD_FONTS"
-
-
-def detect_nerd_fonts(env: dict[str, str] | None = None) -> bool:
-    """Whether this terminal can paint Nerd Font glyphs. A terminal can't
-    report its font, so this is a best guess: `$QUADRAFILES_NERD_FONTS`
-    (`1`/`0`) decides outright; otherwise yes for terminals that bundle the
-    symbols (Ghostty, kitty, WezTerm) -- seen through tmux too -- and no
-    otherwise, which keeps the plain-Unicode fallbacks."""
-    env = dict(os.environ) if env is None else env
-    override = env.get(NERD_FONTS_ENV, env.get(LEGACY_NERD_FONTS_ENV))
-    if override is not None:
-        return override.strip().lower() not in ("", "0", "false", "no", "off")
-    if env.get("GHOSTTY_RESOURCES_DIR") or env.get("KITTY_WINDOW_ID") or env.get("WEZTERM_EXECUTABLE"):
-        return True
-    names = [env.get("TERM_PROGRAM", ""), env.get("TERM", "")]
-    if env.get("TMUX"):
-        try:
-            names.append(
-                subprocess.run(
-                    ["tmux", "display", "-p", "#{client_termname} #{client_termtype}"],
-                    capture_output=True, text=True, timeout=1,
-                ).stdout
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-    blob = " ".join(names).lower()
-    return any(name in blob for name in _NERD_FONT_TERMINALS)
 
 
 def sidebar_rows(
@@ -1176,113 +1163,20 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
     }
 
 
-# --- chrome: status bar -------------------------------------------------------
+# --- chrome: global keybindings -----------------------------------------------
 #
-# `StatusBarSegment` requires explicit fg + bg (unlike the theme-driven
-# `StyledText` spans elsewhere, `set_theme` never touches it) -- so the status
-# bar needs its own light/dark pair, picked by `_apply_system_theme` from the
-# same `system_theme()` read that chooses between `_VSCODE_DARK_THEME` and
-# `_VSCODE_LIGHT_THEME`, stored on the instance (`self._status_fg`/`_bg`/
-# `_accent`) rather than as one fixed module-level triple -- otherwise the
-# band stayed dark navy regardless of the OS's light/dark preference. The
-# accent foreground highlights the cursored folder's name.
-_STATUS_DARK_FG = {"r": 220, "g": 220, "b": 230, "a": 255}
-_STATUS_DARK_BG = {"r": 30, "g": 32, "b": 48, "a": 255}
-_STATUS_DARK_ACCENT = {"r": 245, "g": 224, "b": 138, "a": 255}
-
-_STATUS_LIGHT_FG = {"r": 40, "g": 40, "b": 40, "a": 255}
-_STATUS_LIGHT_BG = {"r": 225, "g": 225, "b": 225, "a": 255}
-_STATUS_LIGHT_ACCENT = {"r": 0, "g": 95, "b": 184, "a": 255}
-
-
-# --- chrome: OS theme + global keybindings -----------------------------------
-#
-# `set_theme`/`register_accelerator` are, like `line_height`/`chrome_line_height`
-# in `FileManager.__init__`, only reachable from top-level code: both need the
-# same exclusive borrow on `QuiApp` that `_handle`/`_render` already hold for
-# the whole dispatch that invokes them, so calling either from inside one
-# raises the same "already borrowed" error the module doc's reentrancy note
-# describes for the overlay/OS calls -- and neither is on the `QuiApp.actions()`
-# handle that works around that for those. Called once, from `__init__`,
-# before `run_tui`/`run_native` ever takes over: both "take effect immediately
-# on this app's own live backend" and are separately replayed onto whichever
-# real backend a later `run_tui`/`run_native` call constructs, so one call here
-# covers every backend.
-
-# A VS Code-like palette, as a `set_theme` override merged onto whichever
-# backend's own default theme -- only the handful of `Theme` fields this app's
-# own chrome (tree, details grid, tabs) actually paints need a value here;
-# every other field keeps the installed theme's own default. The status bar
-# is NOT painted from this palette -- `StatusBarSegment` takes its own
-# explicit fg/bg, so it is picked separately in `_apply_system_theme` from
-# the `_STATUS_DARK_*`/`_STATUS_LIGHT_*` pair, right below.
-_VSCODE_DARK_THEME = {
-    "background": "#1e1e1e",
-    "foreground": "#d4d4d4",
-    "surface_bg": "#252526",
-    "surface_fg": "#cccccc",
-    "accent_bg": "#007acc",
-    "accent_fg": "#ffffff",
-    "selected_bg": "#264f78",
-    "selection_bg": "#264f78",
-    "hover_bg": "#2a2d2e",
-    "hover_fg": "#d4d4d4",
-    "header_bg": "#2d2d2d",
-    "header_fg": "#cccccc",
-    "border_fg": "#3c3c3c",
-    "separator": "#3c3c3c",
-    "muted_fg": "#9d9d9d",
-    "tab_bar_bg": "#252526",
-    "tab_active_bg": "#1e1e1e",
-    "tab_active_fg": "#ffffff",
-    "tab_inactive_fg": "#969696",
-    "input_bg": "#3c3c3c",
-    "scrollbar_thumb": "#424242",
-    "scrollbar_track": "#1e1e1e",
-}
-
-_VSCODE_LIGHT_THEME = {
-    "background": "#ffffff",
-    "foreground": "#1e1e1e",
-    "surface_bg": "#f3f3f3",
-    "surface_fg": "#424242",
-    "accent_bg": "#005fb8",
-    "accent_fg": "#ffffff",
-    "selected_bg": "#add6ff",
-    "selection_bg": "#add6ff",
-    "hover_bg": "#e8e8e8",
-    "hover_fg": "#1e1e1e",
-    "header_bg": "#f3f3f3",
-    "header_fg": "#424242",
-    "border_fg": "#c8c8c8",
-    "separator": "#c8c8c8",
-    "muted_fg": "#6e6e6e",
-    "tab_bar_bg": "#f3f3f3",
-    "tab_active_bg": "#ffffff",
-    "tab_active_fg": "#1e1e1e",
-    "tab_inactive_fg": "#6e6e6e",
-    "input_bg": "#ffffff",
-    "scrollbar_thumb": "#c2c2c2",
-    "scrollbar_track": "#f3f3f3",
-}
-
-
-def _theme_overrides(dark: bool) -> dict:
-    """The VS Code-like `set_theme` override dict for `dark` -- shared by
-    `_set_theme`'s direct `self.app.set_theme` call and `_dispatch`'s
-    deferred `self.actions.set_theme` one, so both apply the exact same
-    palette for the same flag."""
-    return _VSCODE_DARK_THEME if dark else _VSCODE_LIGHT_THEME
-
-
-def _status_colors(dark: bool) -> tuple[dict, dict, dict]:
-    """The `(fg, bg, accent)` status-bar color triple for `dark` -- shared
-    by `_set_theme` and `_dispatch`'s `SystemThemeChanged` branch, same
-    reasoning as `_theme_overrides`."""
-    if dark:
-        return _STATUS_DARK_FG, _STATUS_DARK_BG, _STATUS_DARK_ACCENT
-    return _STATUS_LIGHT_FG, _STATUS_LIGHT_BG, _STATUS_LIGHT_ACCENT
-
+# `register_accelerator` is, like `line_height`/`chrome_line_height` in
+# `FileManager.__init__`, only reachable from top-level code: it needs the
+# same exclusive borrow on `QuiApp` that `_handle`/`_render` already hold
+# for the whole dispatch that would invoke it, so calling it from inside
+# one raises the same "already borrowed" error the module doc's reentrancy
+# note describes for the overlay/OS calls -- and it is not on the
+# `QuiApp.actions()` handle that works around that for those. Called once,
+# from `__init__`, before `run_tui`/`run_native` ever takes over: it both
+# "takes effect immediately on this app's own live backend" and is
+# separately replayed onto whichever real backend a later `run_tui`/
+# `run_native` call constructs, so one call here covers every backend.
+# `set_theme`'s own version of this same story is `theme.py`'s doc.
 
 # Real OS-level accelerators (C15) for the bindings that are safe to claim
 # globally. `register_accelerator`'s `scope` only ever matches as `Global`
@@ -1443,111 +1337,18 @@ def _tooltip_payload(widget_id: str, node: Node) -> dict:
     return {"id": widget_id, "text": "\n".join(lines)}
 
 
-# --- native chrome: window title / dirty-dot / tray / cursor ----------------
+# --- native chrome: divider-drag cursor --------------------------------------
 #
-# C13: the window title tracks the current path, a dirty-dot (and, on macOS,
-# a represented-filename proxy icon) marks a pending rename, a tray icon +
-# menu appear where the backend has one, and the pointer cursor swaps to a
-# resize glyph during a divider drag, restored once the drag ends.
-#
-# Each of the four calls this needs has a different safety story on the
-# backend this app's own `self.app` always talks to (the headless
-# `TuiBackend` -- see the module doc's reentrancy note for why `run_native`
-# moving the app's descriptors/handlers onto a real GTK/AppKit/Win32 window
-# doesn't change which backend `self.app` itself queries, but *does* change
-# which backend a deferred action queued through `self.actions` is drained
-# against -- that queue is replayed by whichever loop, `run_tui` or
-# `run_native`, is actually pumping events when the handler fills it):
-#
-#   * `set_title` -- always safe. Every backend implements `WindowControl::
-#     set_title` (the TUI one via OSC 0/2), so `_sync_window_title` calls it
-#     unconditionally on every navigation.
-#   * `set_cursor` -- always safe. `Backend::set_cursor` returns whether the
-#     glyph was actually applied rather than raising (`False`, never an
-#     error, on a backend with no native pointer concept), so a divider drag
-#     calls it unconditionally too, and the drag-ends-here reset (any event
-#     other than another divider drag, while `self._dragging` is set --
-#     typically `MouseUp`) calls it back to `"default"` the same way.
-#   * `set_document_edited` / `set_represented_filename` -- only `MacBackend`
-#     overrides either; every other backend (TUI included, even running on
-#     a Mac) inherits `WindowControl`'s default `BackendError::Unsupported`,
-#     surfaced as `InternalError` -- and that error, raised while draining a
-#     handler's queued deferred action, would tear down the whole
-#     `run_tui`/`run_native` loop, not just no-op the one call. There is no
-#     `backend_caps()` name that distinguishes this (`"window_control"` is
-#     `True` on every backend, TUI included, since `set_title` does work
-#     there). So these two are gated on `self.native_window_chrome`, an
-#     opt-in flag this app never sets itself -- only `cli.py`/this module's
-#     own `__main__` block sets it, and only right before a `run_native()`
-#     call where `_NATIVE_BACKEND == "macos"` (the *built* feature, not the
-#     host OS: a `--features gtk` build run on macOS must not set this).
-#   * `set_tray_icon` / `set_tray_tooltip` / `set_tray_menu` -- `Backend::
-#     tray` returns `None` permanently on `TuiBackend` (a terminal has no
-#     notification-area concept at all -- see `tests/test_window_tray.py`'s
-#     own caps tests, kept exactly for that reason), but `self.app.
-#     backend_caps()` always reads *that* dormant headless backend, even
-#     once `run_native` has moved this app's descriptors onto a real window
-#     -- `self.app` itself never queries any other backend (same reentrancy
-#     note as above), so `backend_caps()["tray"]` can never usefully gate
-#     this. Gated on `self.native_tray` instead, an opt-in flag exactly like
-#     `native_window_chrome`'s, set `True` where `_NATIVE_BACKEND` names any
-#     of the three native backends (all of which declare `tray: True`).
-#     Queued through `self.actions` from `_prime_native_chrome`, called once
-#     from the first `_handle` dispatch of a run loop that set the flag --
-#     not from `__init__`, which only ever owns the dormant headless
-#     backend and so could never make the tray appear regardless of what
-#     it called.
-
-
-def _window_title(path: Path) -> str:
-    """`~/Documents — quadrafiles`-style window title for `path`: `~`
-    relative to the user's home directory when `path` is under it (the
-    bare home directory itself renders as `~`, not `~/`), the full path
-    otherwise."""
-    home = Path.home()
-    if path == home:
-        label = "~"
-    else:
-        try:
-            label = f"~/{path.relative_to(home)}"
-        except ValueError:
-            label = str(path)
-    return f"{label} — quadrafiles"
-
-
-def _tray_icon_png() -> bytes:
-    """A minimal valid 1x1 opaque-white PNG -- just enough bytes for
-    `set_tray_icon`'s `ImageSource` decoder to accept, built in code rather
-    than checked in as a binary asset. The real glyph a packaged app would
-    want is an OS-level concern (an `.ico`/`.icns`/themed SVG this project
-    does not ship) outside this demo's scope."""
-    sig = b"\x89PNG\r\n\x1a\n"
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
-
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)  # 1x1, 8-bit RGBA
-    idat = zlib.compress(b"\x00\xff\xff\xff\xff", 9)  # filter byte + one opaque white pixel
-    return sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
-
-
-TRAY_MENU_OPEN_HOME_ID = "fm:tray:open_home"
-TRAY_MENU_QUIT_ID = "fm:tray:quit"
-
-
-def _tray_menu_items() -> list[dict]:
-    """The tray icon's click menu: `Open home` (via `open_path`, the OS's
-    own file manager/app for it, same as this app's own context-menu
-    `Open`) and `Quit`."""
-    return [
-        {"id": TRAY_MENU_OPEN_HOME_ID, "label": _styled_text("Open home")},
-        {"id": TRAY_MENU_QUIT_ID, "label": _styled_text("Quit")},
-    ]
+# C13: the pointer cursor swaps to a resize glyph during a divider drag,
+# restored once the drag ends -- `_dispatch`'s own cursor calls, below. The
+# window title, dirty-dot/proxy icon and tray are `native_chrome.py`'s own
+# (that module's doc has the shared reentrancy/gating story this one call
+# shares with those): `set_cursor` -- always safe. `Backend::set_cursor`
+# returns whether the glyph was actually applied rather than raising
+# (`False`, never an error, on a backend with no native pointer concept),
+# so a divider drag calls it unconditionally, and the drag-ends-here reset
+# (any event other than another divider drag, while `self._dragging` is
+# set -- typically `MouseUp`) calls it back to `"default"` the same way.
 
 
 # --- the live QuiApp ---------------------------------------------------------
@@ -1600,11 +1401,16 @@ def _event_key(event: dict) -> str | None:
     return None
 
 
-class FileManager:
+class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     """Holds the lazily-scanned model and the live UI state the `render` and
     handler callbacks share. Build one, then call `run_*` for a real backend or
     drive it headlessly with `step`, the push-and-dispatch pair the run loops
-    perform per event."""
+    perform per event.
+
+    `_OpsMixin` (`ops.py`), `_ThemeMixin` (`theme.py`) and `_NativeChromeMixin`
+    (`native_chrome.py`) are the only base classes -- each is a plain mixin of
+    methods that reach `self`, split out of this class into its own module
+    (view builders and the keymap/dispatch stay here)."""
 
     def __init__(
         self,
@@ -1848,128 +1654,6 @@ class FileManager:
         # called once from the first `_handle` dispatch instead, is what
         # actually sets these up on a `native_tray`/`native_window_chrome`
         # run.
-
-    def _apply_system_theme(self) -> None:
-        """OS theme match (C14): read the OS's light/dark preference once at
-        startup and merge in the matching VS Code-like palette, and pick the
-        matching status-bar colors (`StatusBarSegment` isn't theme-driven,
-        see `_STATUS_DARK_FG`'s own doc). Falls back to the backend's own
-        default theme and the dark status colors, both untouched, when
-        `system_theme()` raises `InternalError` -- `Unsupported`, on the
-        headless TUI backend with no `$COLORFGBG` set (see that method's own
-        doc).
-
-        Only ever reads the headless driver `self.app` wraps before any run
-        loop starts -- `run_tui()`/`run_native()` haven't moved this app's
-        state onto a real terminal/window backend yet at construction time,
-        so this call's own result is still only the TUI-only `$COLORFGBG`
-        heuristic, not the OS's own light/dark preference. That is not the
-        last word, though: once a run loop hands this app's state to a real
-        terminal/window backend, every `SystemThemeChanged` that backend
-        ever reports -- its own first read of the OS's actual preference,
-        or a later live switch -- reaches `_dispatch`'s matching branch,
-        which applies it live via the deferred `set_theme` action (see that
-        branch's own doc). This call only covers the gap before the first
-        such event arrives, if the running backend ever sends one."""
-        try:
-            info = self.app.system_theme()
-        except InternalError:
-            return
-        self._set_theme(info["dark"])
-
-    def _set_theme(self, dark: bool) -> None:
-        """Merge in the VS Code light/dark palette and pick the matching
-        status-bar colors for `dark`, by calling `self.app.set_theme`
-        directly. Only safe to call from top-level code holding no
-        handler-dispatch borrow on `self.app` -- i.e. from `__init__`
-        itself, before any run loop starts. `_dispatch`'s `SystemThemeChanged`
-        branch cannot reach this (the same reentrant-borrow restriction the
-        module doc describes for every other `QuiApp` call made mid-dispatch);
-        it queues the equivalent change through the deferred `self.actions.set_theme`
-        instead."""
-        self.app.set_theme(_theme_overrides(dark))
-        self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
-
-    def set_nerd_fonts(self, enabled: bool) -> None:
-        """Paint codicon glyphs (sidebar places, row markers) instead
-        of their plain fallbacks. Top-level only, like `_set_theme` -- call
-        before `run_tui()`; quadraui replays it onto the real terminal
-        backend. Native backends bundle the codicon font and need no call."""
-        self.app.set_nerd_fonts(enabled)
-        self._nerd_fonts_enabled = self.app.nerd_fonts_enabled()
-
-    @property
-    def window_title(self) -> str:
-        """The title this app last set (or, before any event, the one
-        `__init__` set at construction) -- `cli.py`'s/this module's own
-        `__main__`'s public read of `_title_cache`, so a `run_native()`
-        caller doesn't have to reach into a private attribute to derive its
-        own `title=` argument from the start path."""
-        return self._title_cache
-
-    def start_live_title(self) -> None:
-        """Turn on window/terminal titling and send the current title. Call
-        from top-level code right before `run_tui()` -- like
-        `register_accelerator` in `__init__`, it calls `self.app` directly,
-        which a handler cannot. `TuiBackend::set_title` writes straight to
-        stdout, so a closed or console-less stdout can make it fail; a
-        cosmetic call must not stop the app from starting."""
-        self.live_title = True
-        try:
-            self.app.set_title(self._title_cache)
-        except QuadrauiError:
-            pass
-
-    def _sync_window_title(self) -> None:
-        """Window title (C13), called from `_handle` after every event:
-        if the cursored folder changed since the last call, updates the
-        cached title and, once `live_title` is on, queues a `set_title`
-        (safe on every backend) and, where `native_window_chrome` says it's safe (see
-        that attribute's own doc), a `set_represented_filename` for the
-        same folder. A plain equality check against the cached title
-        rather than tracking `self.cursor` itself, so this fires exactly
-        when the *displayed* title would actually change (not, e.g., on
-        every keystroke that leaves the cursor on the same node)."""
-        search = _search_of(self.cursor)
-        title = f"Search: {search.query} — quadrafiles" if search is not None else _window_title(self.cursor.path)
-        if title == self._title_cache:
-            return
-        self._title_cache = title
-        if not self.live_title:
-            return
-        self.actions.set_title(title)
-        if self.native_window_chrome:
-            self.actions.set_represented_filename(str(self.cursor.path))
-
-    def _prime_native_chrome(self) -> None:
-        """One-time native-chrome setup, called from the top of `_handle` on
-        the first dispatch of whichever run loop set `native_window_chrome`/
-        `native_tray` (`__init__` can't do this itself -- see this module's
-        "native chrome" doc, above `_window_title`, for why `self.app`/
-        `self.actions` there could never reach a real window or tray).
-
-        A represented-filename proxy icon for the *start* folder, where
-        `native_window_chrome` says that's safe -- `_sync_window_title`
-        only ever queues one when the cursor actually moves, which the
-        start folder by definition hasn't done yet.
-
-        A tray icon, tooltip and menu, where `native_tray` says the live
-        backend has one. Wrapped the same defensive way as
-        `register_accelerator` in `__init__`: a backend that declares a
-        tray but rejects one of the three calls anyway should not break
-        the run loop its own first dispatch is part of."""
-        if self._native_chrome_primed:
-            return
-        self._native_chrome_primed = True
-        if self.native_window_chrome:
-            self.actions.set_represented_filename(str(self.cursor.path))
-        if self.native_tray:
-            try:
-                self.actions.set_tray_icon({"Bytes": _tray_icon_png()})
-                self.actions.set_tray_tooltip("quadrafiles")
-                self.actions.set_tray_menu(_tray_menu_items())
-            except QuadrauiError:
-                pass
 
     # --- model + navigation helpers ------------------------------------------
 
@@ -2777,23 +2461,8 @@ class FileManager:
     #
     # Every overlay/OS call below goes through `self.actions`, the deferred
     # handle, so these are safe to reach from `_handle`; see the module doc.
-    # Paths are checked for existence first: the queue applies an action after
-    # the handler returns, and a `move_to_trash` of a vanished path fails
-    # inside the event pump, where this app has no way to catch it.
-
-    def _open_with_os(self, node: Node) -> None:
-        """Hand `node` to the OS's default application for it."""
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
-            return
-        self.actions.open_path(str(node.path))
-
-    def _reveal_in_os(self, node: Node) -> None:
-        """Show `node` in the desktop's own file manager."""
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
-            return
-        self.actions.reveal_in_file_manager(str(node.path))
+    # `_open_with_os`/`_reveal_in_os`/`_protected` are `ops.py`'s own (that
+    # module's doc has the same "paths checked for existence first" note).
 
     def _delete_candidate(self) -> Node | None:
         """What every single-selection keyboard action (Delete, the `Menu`
@@ -2806,13 +2475,6 @@ class FileManager:
         if self.selected_file in (self.cursor.children or ()):
             return self._resolve_result(self.selected_file)
         return None
-
-    def _protected(self, node: Node) -> bool:
-        """Never rename or trash a filesystem root or a sidebar place
-        (Desktop, Documents, the home folder...)."""
-        return node.parent is None or any(
-            place.path == node.path for section in self.sections for place in section.places
-        )
 
     # --- filter box, inline rename -------------------------------------------
     #
@@ -2948,149 +2610,8 @@ class FileManager:
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
 
-    def _rename(self, node: Node | None, new_name: str) -> None:
-        """Commit a pending rename: a real `Path.rename`, then update the
-        model in place (name, path, and every loaded descendant's path) so
-        the tree/details listing reflects it without a reload. A no-op
-        name, an invalid name, a name collision, or an OS failure reports a
-        message and leaves the node untouched."""
-        new_name = new_name.strip()
-        if node is None or not new_name or new_name == node.name:
-            return
-        invalid = _invalid_rename_name(new_name)
-        if invalid is not None:
-            self.message = invalid
-            return
-        new_path = node.path.with_name(new_name)
-        if new_path.exists():
-            # A case-only rename (`README.txt` -> `readme.txt`) legitimately
-            # resolves to the same file on a case-insensitive filesystem;
-            # only a genuinely different, already-occupied path is a
-            # collision.
-            try:
-                same_file = new_path.samefile(node.path)
-            except OSError:
-                same_file = False
-            if not same_file:
-                self.message = f'"{new_name}" already exists'
-                return
-        old_path = node.path
-        try:
-            node.path.rename(new_path)
-        except (OSError, ValueError) as exc:
-            self.message = f"rename failed: {exc}"
-            return
-        self._search_results_moved(old_path, new_path)
-        node.path = new_path
-        node.name = new_name
-        _reparent_paths(node)
-        parent = node.parent
-        if parent is not None and parent.children is not None:
-            parent.children.sort(key=_sort_key)
-        self.message = f"renamed to {new_name}"
-
-    def _new_folder(self) -> None:
-        """New Folder: create "untitled folder" (or the first numbered
-        variant that doesn't collide) inside the folder currently browsed
-        -- always `self.cursor`, never whatever row happens to be selected,
-        the same way Finder's New Folder always lands beside what you're
-        looking at, not beside what you clicked. Selects it and opens an
-        inline rename immediately, same as a real Finder/Explorer/Nautilus
-        new folder drops you straight into an editable name."""
-        parent = self.cursor
-        if _search_of(parent) is not None:
-            self.message = "can't create a folder in search results"
-            return
-        if parent.load_error:
-            self.message = f"can't create a folder here: {parent.load_error_reason or 'unreadable'}"
-            return
-        name = _unique_sibling_name(parent, "untitled folder")
-        new_path = parent.path / name
-        try:
-            new_path.mkdir()
-        except OSError as exc:
-            self.message = f"couldn't create folder: {exc}"
-            return
-        new_node = Node(name=name, path=new_path, is_dir=True, mtime=_safe_mtime(new_path), parent=parent)
-        self._add_child(parent, new_node)
-        self._set_selected_file(new_node)
-        self._start_rename(new_node)
-
-    def _duplicate(self, node: Node | None) -> None:
-        """Duplicate: a real on-disk copy beside the original, named
-        Finder-style ("name copy", then "name copy 2", ...), selected once
-        it lands. A no-op (with a message) for nothing selected or a
-        protected node -- same guard `_rename`/`_trash` use."""
-        if node is None:
-            self.message = "select something to duplicate"
-            return
-        if self._protected(node):
-            self.message = f"can't duplicate {node.name or node.path}"
-            return
-        parent = node.parent
-        if parent is None:
-            # Unreachable in practice -- `_protected` above already covers
-            # "no parent" -- but narrows the type for the `parent.path`
-            # below rather than asserting it.
-            self.message = f"can't duplicate {node.name or node.path}"
-            return
-        stem = node.name if node.is_dir else node.path.stem
-        suffix = "" if node.is_dir else node.path.suffix
-        new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
-        try:
-            new_node = _copy_entry_to(node, parent.path / new_name, parent)
-        except OSError as exc:
-            self.message = f"duplicate failed: {exc}"
-            return
-        self._add_child(parent, new_node)
-        self._set_selected_file(new_node)
-        self.message = f"duplicated as {new_node.name}"
-
-    def _copy(self, node: Node | None) -> None:
-        """Copy: remembers `node` in the in-app clipboard (see `__init__`'s
-        own doc on why this isn't the real OS clipboard yet). Doesn't clear
-        on a subsequent Paste, so one Copy can seed several folders."""
-        if node is None:
-            self.message = "select something to copy"
-            return
-        self._clipboard = node
-        self.message = f"copied {node.name}"
-
-    def _paste(self) -> None:
-        """Paste: a real on-disk copy of whatever Copy last captured, into
-        the folder currently browsed. Keeps the original name unless that
-        would collide (pasting back into its own folder always does),
-        falling back to Duplicate's own "name copy" numbering in that case
-        -- the same choice Finder makes."""
-        node = self._clipboard
-        if node is None:
-            self.message = "nothing to paste"
-            return
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
-            self._clipboard = None
-            return
-        parent = self.cursor
-        if _search_of(parent) is not None:
-            self.message = "can't paste into search results"
-            return
-        if parent.load_error:
-            self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
-            return
-        if (parent.path / node.name).exists():
-            stem = node.name if node.is_dir else node.path.stem
-            suffix = "" if node.is_dir else node.path.suffix
-            new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
-        else:
-            new_name = node.name
-        try:
-            new_node = _copy_entry_to(node, parent.path / new_name, parent)
-        except OSError as exc:
-            self.message = f"paste failed: {exc}"
-            return
-        self._add_child(parent, new_node)
-        self._set_selected_file(new_node)
-        self.message = f"pasted {new_node.name}"
+    # `_rename`/`_new_folder`/`_duplicate`/`_copy`/`_paste`/`_add_child` are
+    # `ops.py`'s own.
 
     def _tag_color_for(self, node: Node) -> str | None:
         """`node`'s own Finder tag color (one of `TAG_COLOR_NAMES`), or
@@ -3367,104 +2888,7 @@ class FileManager:
         elif item_id == "trash":
             self._request_delete(node)
 
-    def _on_toast_action(self, action_id: str) -> None:
-        """An action button on a toast was clicked: `undo` puts the last
-        trashed path back where it came from."""
-        if action_id != "undo":
-            return
-        node = self._undo_target
-        self._undo_target = None
-        if node is None:
-            self.message = "nothing left to undo"
-            return
-        self.actions.restore_from_trash(str(node.path))
-        # Optimistic, exactly as `_trash` is: the restore itself runs when the
-        # pump drains the queue, after this handler returns.
-        self._remember(node)
-        self.message = f"restored {node.name}"
-        # Fire-and-forget (see `send_notification`'s own doc): queued right
-        # behind the restore, with nothing here to check it landed.
-        self.actions.send_notification(title="Restored from Trash", body=node.name)
-
-    def _trash(self, node: Node) -> None:
-        """Move `node` to the trash, drop it from the model and any open tab,
-        and put up an undo toast."""
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
-            self._forget(node)
-            return
-        self.actions.move_to_trash(str(node.path))
-        # Optimistic: the trash itself runs when the pump drains the queue, so
-        # the model is updated now and the toast queued behind the removal.
-        self._forget(node)
-        self.message = ""
-        self._undo_target = node if UNDO_SUPPORTED else None
-        self._toast_seq += 1
-        toast: dict = {
-            "id": f"fm:toast:{self._toast_seq}",
-            "title": "Moved to Trash — Undo" if UNDO_SUPPORTED else "Moved to Trash",
-            "body": node.name,
-        }
-        if UNDO_SUPPORTED:
-            # `ToastButton` has no `"style"` field (an earlier, pre-B3a
-            # guess at its shape that serde's default "ignore unknown
-            # fields" behavior let through silently) -- `primary` is the
-            # real field for "the one accent-styled action on this toast".
-            toast["actions"] = [{"id": "undo", "label": "Undo", "primary": True}]
-        self.actions.show_overlay("toast", toast)
-        # Fire-and-forget (see `send_notification`'s own doc): queued right
-        # behind the toast, so a trash completing while this window isn't
-        # focused still surfaces through the OS's own notification center.
-        self.actions.send_notification(title="Moved to Trash", body=node.name)
-
-    def _forget(self, node: Node) -> None:
-        """Drop `node` from the model after it's been trashed: remove it from
-        its parent's children, move any tab showing it (or something inside
-        it) up to its parent, scrub it from every tab's history, and pull
-        the selection off it."""
-        parent = node.parent
-        if parent is not None and parent.children is not None:
-            parent.children = [c for c in parent.children if c is not node]
-
-        def gone(folder: Node) -> bool:
-            while folder is not None:
-                if folder is node:
-                    return True
-                folder = folder.parent
-            return False
-
-        for i, folder in enumerate(self.open):
-            if gone(folder):
-                self.open[i] = parent or folder
-            self.back[i] = [f for f in self.back[i] if not gone(f)]
-            self.forward[i] = [f for f in self.forward[i] if not gone(f)]
-        if self.selected_file is node:
-            self._set_selected_file(None)
-        self._search_results_moved(node.path, None)
-
-    def _remember(self, node: Node) -> None:
-        """Put `node` back into the model after a restore, in display order.
-        The inverse of `_forget`, minus the tab/cursor state that restoring a
-        path says nothing about: an undone delete re-lists the entry, it does
-        not reopen the tab it closed."""
-        parent = node.parent
-        if parent is None or parent.children is None:
-            return
-        if node not in parent.children:
-            parent.children = sorted([*parent.children, node], key=_sort_key)
-
-    def _add_child(self, parent: Node, child: Node) -> None:
-        """Insert a freshly created/copied `child` into `parent.children` in
-        display order -- `_new_folder`/`_duplicate`/`_paste`'s shared tail.
-        Unlike `_remember` (a restore, which has nothing to do if `parent`
-        was never loaded), initializes an unset `children` to `[]` rather
-        than no-op-ing: `parent` here is always a folder the app just built
-        a brand new node for, so dropping it silently would be a bug, not a
-        correct no-op."""
-        if parent.children is None:
-            parent.children = []
-        if child not in parent.children:
-            parent.children = sorted([*parent.children, child], key=_sort_key)
+    # `_on_toast_action`/`_trash`/`_forget`/`_remember` are `ops.py`'s own.
 
     def step(self, event: dict) -> None:
         """Push `event` and dispatch it. `QuiApp.step` also drains the
