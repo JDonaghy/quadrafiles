@@ -71,7 +71,7 @@ def test_single_click_on_a_folder_row_selects_without_drilling_in(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     _open_root_tab(fm)
 
-    x, y = _find_row(fm, "alpha/")
+    x, y = _find_row(fm, "alpha")
     _click(fm, x, y)
 
     assert len(fm.open) == 1 and fm.open[0].name != "alpha", "a single click must not drill in"
@@ -82,7 +82,7 @@ def test_double_click_on_a_folder_row_drills_in(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     _open_root_tab(fm)
 
-    x, y = _find_row(fm, "alpha/")
+    x, y = _find_row(fm, "alpha")
     _double_click(fm, x, y)
 
     assert fm.open[fm.active_tab].name == "alpha"
@@ -100,7 +100,7 @@ def test_bare_o_no_longer_opens_the_cursor_row(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     _open_root_tab(fm)
 
-    # Down, three times: alpha/, beta/, readme.txt -- alphabetical order,
+    # Down, three times: alpha, beta, readme.txt -- alphabetical order,
     # no real click involved, so the table never gets engine focus here.
     for _ in range(3):
         fm.step(_key_event({"Named": "Down"}))

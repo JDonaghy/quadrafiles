@@ -19,11 +19,11 @@ from __future__ import annotations
 import math
 import mimetypes
 import sys
-from datetime import datetime
 from typing import Callable
 
 from quadraui.app import Split, StatusBar
 
+from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _sort_key
 from ..search import _search_of, _where_text
 from ..tags import _tag_dot_span
@@ -86,64 +86,6 @@ def _codicon_glyph(node: Node) -> str:
     return _CODICON_FILE_GLYPH
 
 
-_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
-
-
-def _human_size(n: int | None) -> str:
-    """Human-readable byte count; "" for directories (size_bytes is None)."""
-    if n is None:
-        return ""
-    size = float(n)
-    i = 0
-    while size >= 1024 and i < len(_SIZE_UNITS) - 1:
-        size /= 1024
-        i += 1
-    return f"{int(size)} {_SIZE_UNITS[i]}" if i == 0 else f"{size:.1f} {_SIZE_UNITS[i]}"
-
-
-def _human_kind(node: Node) -> str:
-    """Finder-style "Kind" for the grid's fourth column: `Folder` for a
-    directory, else a short label derived from the name's MIME type --
-    `Plain Text` (text/plain), `PNG Image` (image/png), `PDF Document`
-    (application/pdf). The subtype carries the format and the main type the
-    noun (text→Text, image→Image, application→Document, ...); a short
-    subtype (png, pdf, zip, json) is upper-cased the way file managers
-    print acronyms. Anything `mimetypes` can't place -- no extension, an
-    unknown one -- is honestly just a `File`."""
-    if node.is_dir:
-        return "Folder"
-    mime = mimetypes.guess_type(node.name)[0]
-    if mime is None:
-        return "File"
-    main, _, subtype = mime.partition("/")
-    noun = {
-        "text": "Text",
-        "image": "Image",
-        "audio": "Audio",
-        "video": "Video",
-        "application": "Document",
-        "font": "Font",
-    }.get(main, main.title())
-    label = subtype.removeprefix("x-").replace("-", " ").title()
-    if len(label) <= 4:  # an acronym-sized subtype prints upper-case
-        label = label.upper()
-    return f"{label} {noun}".strip() if label else noun
-
-
-def _human_mtime(ts: float | None) -> str:
-    """Human-readable last-modified timestamp; "" if unreadable or
-    out of `datetime`'s representable range -- a pathological `st_mtime`
-    (`OverflowError`/`OSError`/`ValueError`) must not break the whole
-    details table it renders inside, same as `_safe_size`/`_safe_mtime`
-    are defensive about a bad `stat()`."""
-    if ts is None:
-        return ""
-    try:
-        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-    except (OverflowError, OSError, ValueError):
-        return ""
-
-
 def _filter_children(children: list[Node], query: str) -> list[Node]:
     """`children` narrowed to those whose name contains `query`
     (case-insensitive); an empty/blank query matches everything."""
@@ -151,6 +93,16 @@ def _filter_children(children: list[Node], query: str) -> list[Node]:
     if not q:
         return list(children)
     return [c for c in children if q in c.name.lower()]
+
+
+# The four standard columns' own `Flex` weights, in column order (Name,
+# Size, Modified, Kind) -- shared between `details_table`'s own `columns`
+# list and `_modified_column_width_cells`'s proportional-share math below,
+# so the two can never silently drift apart. `_WHERE_FLEX_WEIGHT` is the
+# fifth, search-only Where column's own weight (#56).
+_COLUMN_FLEX_WEIGHTS = (2.0, 1.0, 1.5, 1.2)
+_WHERE_FLEX_WEIGHT = 2.0
+_MODIFIED_COLUMN_INDEX = 2
 
 
 def _size_sort_key(node: Node) -> tuple[bool, int]:
@@ -166,7 +118,7 @@ def _mtime_sort_key(node: Node) -> tuple[bool, float]:
 def _kind_sort_key(node: Node) -> tuple[bool, str, str]:
     """Kind ascending (directories first, like every other column), with
     the name as the tiebreak so rows of one kind keep their Name order."""
-    return (not node.is_dir, _human_kind(node).lower(), node.name.lower())
+    return (not node.is_dir, human_kind(node.name, node.is_dir).lower(), node.name.lower())
 
 
 def _where_sort_key(node: Node) -> tuple[str, str]:
@@ -203,6 +155,7 @@ def details_table(
     tag_color_for: Callable[[Node], str | None] | None = None,
     where_for: Callable[[Node], str] | None = None,
     empty_note: str | None = None,
+    modified_width_chars: float | None = None,
 ) -> dict:
     """The data_table descriptor for one opened folder's contents, as the
     content subtree of tab `index`. `children` is the rows' display order
@@ -221,9 +174,9 @@ def details_table(
     `Icon::resolve` to lean on here, and the ASCII fallback marker has to
     be chosen by hand instead. The marker is type-specific (`_codicon_glyph`
     -- media/PDF/JSON/code/...), and with no Nerd Font there's nothing an
-    ASCII marker would say that doesn't duplicate the trailing "/" a
-    folder already carries, so it only appears once there's an actual
-    glyph to show. `column_overrides` is the same list `_on_column_resized`
+    ASCII marker would say that the row's own Kind cell doesn't already
+    say, so it only appears once there's an actual glyph to show.
+    `column_overrides` is the same list `_on_column_resized`
     builds from a real divider-drag (`DataTableEvent::ColumnResized`'s own
     doc: "App should update `column_overrides[col]`") -- one entry per
     column, `None` leaving that column's own `width` spec (the `Flex`
@@ -239,16 +192,21 @@ def details_table(
     real caller on a platform with no tags to show. `where_for` (#56) adds
     a fifth, Where column -- a search tab's results come from many folders
     -- and `empty_note` replaces the "(empty folder)" placeholder (a search
-    with no hits isn't an empty folder)."""
+    with no hits isn't an empty folder). `modified_width_chars` is how many
+    character cells (the backend's native unit) the Modified column
+    actually has to paint into right now -- `grid_leaf`'s own
+    `_modified_column_width_cells`, or `None` for a direct caller (`--dump`,
+    most tests) that doesn't care how the date narrows; see
+    `fmt.human_mtime`'s own doc for what it does with that number."""
     table_id = f"fm:grid:{index}"
     columns = [
-        {"title": "Name", "width": {"Flex": 2.0}, "align": "Left"},
-        {"title": "Size", "width": {"Flex": 1.0}, "align": "Right"},
-        {"title": "Modified", "width": {"Flex": 1.5}, "align": "Left"},
-        {"title": "Kind", "width": {"Flex": 1.2}, "align": "Left"},
+        {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
+        {"title": "Size", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[1]}, "align": "Right"},
+        {"title": "Modified", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[2]}, "align": "Left"},
+        {"title": "Kind", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[3]}, "align": "Left"},
     ]
     if where_for is not None:
-        columns.append({"title": "Where", "width": {"Flex": 2.0}, "align": "Left"})
+        columns.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
     if 0 <= sort_col < len(columns):
         arrow = "▼" if sort_reverse else "▲"
         columns[sort_col] = {**columns[sort_col], "title": f"{columns[sort_col]['title']} {arrow}"}
@@ -272,22 +230,22 @@ def details_table(
     else:
         rows = []
         for child in shown:
-            # A trailing "/" already hints a folder row is navigable
-            # (activate to drill in); off a Nerd Font there's nothing an
-            # ASCII marker would say that doesn't duplicate that, so the
-            # leading codicon marker only appears once there's an actual
-            # glyph to show -- no "/ name/" (marker's "/" vs. the trailing
-            # one) or "  name" (two stacked blanks) in the ASCII fallback.
+            # No trailing "/" -- real Finder/Explorer/Nautilus details
+            # grids don't paint one either; a folder row is already
+            # distinguished by the Kind cell and (with a Nerd Font) its
+            # own folder glyph.
             if nerd_fonts_enabled:
                 # A type-specific marker (media/PDF/JSON/code/...), not just
                 # folder-or-file -- see `_codicon_glyph`.
-                marker = _codicon_glyph(child)
-                name = f"{marker} {child.name}/" if child.is_dir else f"{marker} {child.name}"
+                name = f"{_codicon_glyph(child)} {child.name}"
             else:
-                name = f"{child.name}/" if child.is_dir else child.name
-            size = "" if child.is_dir else _human_size(child.size_bytes)
-            modified = _human_mtime(child.mtime)
-            kind = _human_kind(child)
+                name = child.name
+            if child.is_dir:
+                size = human_folder_size(len(child.children) if child.children is not None else None)
+            else:
+                size = human_size(child.size_bytes)
+            modified = human_mtime(child.mtime, width_chars=modified_width_chars)
+            kind = human_kind(child.name, child.is_dir)
             dot = _tag_dot_span(tag_color_for(child)) if tag_color_for is not None else None
             name_spans = [dot] if dot is not None else []
             name_spans.append({"text": name, "fg": None, "bg": None})
@@ -414,7 +372,7 @@ def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None 
     what it read, not the file's full on-disk size -- `preview_lines` is
     the only caller that ever passes it; the image branch never does, since
     it never reads the file into Python at all."""
-    size = _human_size(node.size_bytes if node.size_bytes is not None else byte_count)
+    size = human_size(node.size_bytes if node.size_bytes is not None else byte_count)
     return f"{size} · {mime or 'binary'}"
 
 
@@ -598,7 +556,7 @@ def _preview_header_parts(node: Node | None) -> tuple[str, str, str]:
         return "No file selected", "", ""
     if node.is_dir:
         return node.name, "", ""
-    return node.name, _human_size(node.size_bytes), _human_mtime(node.mtime)
+    return node.name, human_size(node.size_bytes), human_mtime(node.mtime)
 
 
 # --- fm-dependent pane assembly -----------------------------------------------
@@ -606,6 +564,72 @@ def _preview_header_parts(node: Node | None) -> tuple[str, str, str]:
 # `fm` is a live `FileManager` instance. These read its live state (the
 # active tab, selection, filter/sort, measured metrics) the same way the
 # `FileManager` methods they were moved from always did.
+
+# `bordered: True` on the data_table reserves this many cells on every
+# edge of its own viewport for the decorative frame, same as
+# `sidebar._TREE_BORDER_INSET` does for the tree.
+_TABLE_BORDER_INSET = 1.0
+
+
+def _grid_pane_width_cells(fm) -> float:
+    """Approximate width (character cells on the TUI; the backend's
+    native unit elsewhere) of the active tab's own details pane -- the
+    box `grid_leaf`'s `data_table` is laid out in, before that table's
+    own `bordered` inset. Mirrors how `app._render` nests `fm:split`
+    (sidebar | details-and-preview) and `fm:detail_split` (details |
+    preview): each internal split boundary costs one fixed divider cell
+    (the drag-handle widget) plus one `gap` cell, and the body's own two
+    outer edges cost one `padding` cell each. `_PANE_PADDING_PX` and
+    `_PANE_GAP_PX` are equal (`8.0`), so padding, gap and the divider all
+    quantise to the same cost here regardless of which actually applies
+    at a given edge, which is what makes this formula not need to branch
+    on *which* edge is which.
+
+    Only ever used to pick a Modified-column date tier the engine's own
+    cell-overflow clipping won't truncate (`_modified_column_width_cells`
+    below) -- unlike `preview_column_width_cells`'s own budget for an
+    ellipsis point, this must never *overestimate*, since that would risk
+    picking a tier too wide to actually fit; underestimating only picks a
+    narrower tier a little earlier than strictly necessary, which is
+    harmless."""
+    inset = _quantise_cols(_PANE_PADDING_PX, fm._char_width)
+    divider = 1.0  # one drag-handle cell per internal split boundary
+    body_width = max(1.0, fm._viewport_width - 2 * inset)
+    if fm.sidebar_visible:
+        remainder = (1.0 - fm.ratio) * max(1.0, body_width - divider - inset)
+    else:
+        remainder = body_width
+    if fm.preview_visible:
+        return max(1.0, fm.preview_ratio * max(1.0, remainder - divider - inset))
+    return remainder
+
+
+def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
+    """How many character cells the Modified column actually has to
+    paint into right now -- `column_overrides[_MODIFIED_COLUMN_INDEX]`
+    if the user has dragged that column to a pinned width, else this
+    column's own share of `_grid_pane_width_cells`'s Flex pool (any
+    *other* pinned column's own width comes out of that pool first, same
+    as a real divider drag narrows every column next to it). `extra_column`
+    is `True` for a search tab's own fifth (Where) column (#56), which
+    shares the same pool. Feeds `fmt.human_mtime`'s own `width_chars` --
+    see `_grid_pane_width_cells`'s doc for why this only needs to be a
+    conservative approximation, not pixel-exact."""
+    overrides = list(fm.column_overrides)
+    weights = list(_COLUMN_FLEX_WEIGHTS)
+    if extra_column:
+        overrides.append(getattr(fm, "_where_width", None))
+        weights.append(_WHERE_FLEX_WEIGHT)
+    modified_override = overrides[_MODIFIED_COLUMN_INDEX]
+    if modified_override is not None:
+        return max(1.0, float(modified_override))
+    fixed_total = sum(ov for ov in overrides if ov is not None)
+    flex_total = sum(w for w, ov in zip(weights, overrides) if ov is None)
+    interior = max(0.0, _grid_pane_width_cells(fm) - 2 * _TABLE_BORDER_INSET)
+    content = max(0.0, interior - (len(weights) - 1) - fixed_total)  # one divider cell between each column
+    if flex_total <= 0:
+        return max(1.0, content)
+    return max(1.0, content * (_COLUMN_FLEX_WEIGHTS[_MODIFIED_COLUMN_INDEX] / flex_total))
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:
@@ -659,6 +683,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
                 )
             ),
             empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
+            modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
         ),
     }
 

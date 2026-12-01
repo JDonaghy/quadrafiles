@@ -51,7 +51,7 @@ def test_an_external_file_added_to_the_active_folder_is_picked_up(fm, sample_tre
 
 def test_an_external_delete_is_picked_up_and_clears_a_stale_selection(fm, sample_tree):
     fm.enable_fs_watch(interval=None)
-    fm.step(_key_event(DOWN_KEY))  # select the first row ("alpha/")
+    fm.step(_key_event(DOWN_KEY))  # select the first row ("alpha")
     assert fm.selected_file is not None
 
     shutil.rmtree(sample_tree / "alpha")
@@ -99,7 +99,7 @@ def test_the_watcher_thread_notices_an_external_change_and_the_pump_refreshes(fm
 
 def test_switching_tabs_moves_the_watch_to_the_new_active_folder(fm, sample_tree):
     fm.enable_fs_watch(interval=None)
-    fm.step(_key_event(DOWN_KEY))   # select "alpha/"
+    fm.step(_key_event(DOWN_KEY))   # select "alpha"
     fm.step(_key_event(ENTER_KEY))  # drill into it: cursor.path is now .../alpha
     assert fm.cursor.path == sample_tree / "alpha"
 

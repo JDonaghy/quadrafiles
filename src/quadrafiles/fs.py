@@ -11,6 +11,7 @@ installed at all.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,9 +75,29 @@ def _safe_mtime(path: Path) -> float | None:
         return None
 
 
-def _sort_key(node: Node) -> tuple[bool, str]:
-    """Directories first, then case-insensitive name."""
-    return (not node.is_dir, node.name.lower())
+# Splits on digit runs; the capturing group makes `re.split` keep them in
+# the result, alternating non-digit/digit/non-digit/... starting and
+# ending on a (possibly empty) non-digit chunk.
+_DIGIT_RUN = re.compile(r"(\d+)")
+
+
+def _natural_key(name: str) -> tuple:
+    """Case-insensitive natural-sort key for one name: digit runs compare
+    as numbers, so "file_2" sorts before "file_10" instead of after it
+    (plain lexicographic comparison puts "file_10" first, since "1" < "2"
+    character-by-character). Safe to compare across any two names despite
+    mixing `str` and `int` elements: `_DIGIT_RUN`'s alternating split means
+    same-index chunks are always both strings or both the converted
+    `int` -- tuple comparison only ever reaches an index both sides have,
+    and never compares a `str` against an `int` there, which Python has no
+    ordering for."""
+    return tuple(int(chunk) if chunk.isdigit() else chunk for chunk in _DIGIT_RUN.split(name.lower()))
+
+
+def _sort_key(node: Node) -> tuple[bool, tuple]:
+    """Directories first, then a natural (digit-aware), case-insensitive
+    name sort -- see `_natural_key`."""
+    return (not node.is_dir, _natural_key(node.name))
 
 
 def _invalid_rename_name(new_name: str) -> str | None:

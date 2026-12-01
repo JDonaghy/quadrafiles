@@ -94,7 +94,7 @@ def test_find_opens_a_search_tab_listing_matches_from_every_subfolder(search_tre
     screen = fm.app.screen()
     assert "Search: report" in screen  # the new tab's label
     assert len(fm.open) == 2 and fm.active_tab == 1
-    for name in ("report.txt", "Report-final.md", "reports/"):
+    for name in ("report.txt", "Report-final.md", "reports"):
         assert name in screen, f"{name} missing:\n{screen}"
     assert "readme.txt" not in screen
     assert "3 found" in screen
