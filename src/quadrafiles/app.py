@@ -131,9 +131,10 @@ right-click that lands on the grid's own empty space (below/between rows)
 instead reaches `_dispatch` as a bare `MouseUp` (no row to resolve, so no
 `ContextMenuRequested`) and opens the same "nothing selected" menu
 `Menu`/`Shift+F10` do. This app has no equivalent for the sidebar tree yet
--- `_dispatch`'s own `"Tree"` branch only reads `RowClicked`/
-`RowToggleExpand`, not the matching `TreeEvent::ContextMenuRequested` the
-installed quadraui build also reports now; see VISION.md's backlog.
+-- `views.sidebar.sidebar_leaf`'s typed `Tree` node wires `on_click`/
+`on_toggle_expand`/`on_select`/`on_activate`, not the matching
+`on_context_menu` the installed quadraui build also supports now; see
+VISION.md's backlog.
 
 Hot reload: run with `--reload` and the app re-imports its own module whenever
 the source file changes, keeping the running session's state (open tabs,
@@ -306,7 +307,7 @@ from .native_chrome import (
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, details, overlays
+from .views import chrome, details, overlays, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -355,6 +356,7 @@ from .views.details import (
     unreadable_leaf,
 )
 from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
+from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_leaf, sidebar_rows
 
 try:
     # Which native backend (if any) a `run_native()` call on this build would
@@ -369,116 +371,6 @@ try:
     from quadraui._quadraui import _NATIVE_BACKEND
 except ImportError:  # pragma: no cover - defensive, see doc above
     _NATIVE_BACKEND = None
-
-# --- places -> sidebar tree descriptor ---------------------------------------
-#
-# The sidebar is a two-level `tree`: one row per *section* ("Favorites",
-# "Locations", ...) at indent 0, collapsible by its chevron the way Finder's
-# section headers are, and one leaf row per *place* under it. A row's `path`
-# is `[section]` or `[section, place]` -- indices into the `PlaceSection`
-# list, which is fixed for the session, so a click resolves straight back to
-# what was clicked. Only places are ever the selection; `selected_path` is
-# `None` while the active tab shows a folder that isn't one of them. A tree
-# because quadraui has no source-list primitive yet (JDonaghy/quadraui#2451):
-# section rows here are selectable like any other row.
-
-TREE_STYLE = {
-    "indent": 2,  # columns of indent per depth level
-    "show_chevrons": True,  # draw the twisty on directories
-    "chevron_expanded": "▾",  # down triangle
-    "chevron_collapsed": "▸",  # right triangle
-    "row_height": 22,  # px; TUI ignores it, native backends honour it
-    # Reserve a 1-cell margin so the TUI focus ring lands on that border
-    # instead of overwriting row 0 -- `TreeView::layout` insets both the
-    # painted rows and the hit regions by this margin when set.
-    "bordered": True,
-}
-
-# The same 1-cell/pixel margin `TreeStyle.bordered` above reserves on every
-# edge of the tree's own viewport -- `TreeView::layout` applies it on the
-# Rust side to the painted rows and hit regions it hands back, but two
-# callers have to reconstruct that same offset themselves because they don't
-# read it back from the engine: `_hover_anchor_and_payload` below, for a
-# hovered tree row's own tooltip anchor, and `_tree_painted_capacity`, for
-# how many fewer rows the bordered tree paints top-and-bottom versus the
-# unbordered row band `_tree_capacity` measures.
-_TREE_BORDER_INSET = 1.0 if TREE_STYLE["bordered"] else 0.0
-
-# `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
-# backend paints instead when nerd fonts are off (so the TUI stays legible
-# without one -- its own default). The `{"codicon": name, "fallback": ...}`
-# wire shape resolves `name` against quadraui's curated codicon subset on
-# the Rust side (`Icon::codicon`'s own doc lists every name it accepts);
-# every GUI backend already appends the bundled codicon font to its text
-# fallback chain, so no asset/font setup is needed here. `color: None` lets
-# the row's theme foreground through.
-FOLDER_ICON = {"codicon": "folder", "fallback": "/", "color": None}
-FOLDER_OPEN_ICON = {"codicon": "folder-opened", "fallback": "/", "color": None}
-FILE_ICON = {"codicon": "file", "fallback": " ", "color": None}
-
-
-def sidebar_rows(
-    sections: list[PlaceSection], collapsed: set[str]
-) -> tuple[list[dict], list[PlaceSection | Place]]:
-    """Index-aligned `(rows, entries)` for the sidebar tree: each section's
-    header row, then -- unless its title is in `collapsed` -- one row per
-    place. Rebuilt each frame (a collapse changes which rows exist)."""
-    rows: list[dict] = []
-    entries: list[PlaceSection | Place] = []
-    for s, section in enumerate(sections):
-        expanded = section.title not in collapsed
-        rows.append(
-            {
-                "path": [s],
-                "indent": 0,
-                "icon": None,
-                "text": _styled_text(section.title),
-                "badge": None,
-                "is_expanded": expanded,
-            }
-        )
-        entries.append(section)
-        if not expanded:
-            continue
-        for p, place in enumerate(section.places):
-            rows.append(
-                {
-                    "path": [s, p],
-                    "indent": 1,
-                    "icon": {"codicon": place.codicon, "fallback": place.fallback, "color": None},
-                    "text": _styled_text(place.label),
-                    "badge": None,
-                    "is_expanded": None,
-                }
-            )
-            entries.append(place)
-    return rows, entries
-
-
-def sidebar_leaf(
-    rows: list[dict], *, selected_path: list[int] | None, scroll_offset: int, has_focus: bool = False
-) -> dict:
-    """A layout-tree *leaf* wrapping the sidebar's tree descriptor. A leaf is
-    `{"id", "<kind>": <descriptor>}`; the id is unique across the whole tree.
-    `has_focus` keeps arrow keys routed here on the real backends --
-    `self.table_focus` is this app's single source of truth for which of the
-    sidebar/details table has it, so a caller passes `not self.table_focus`.
-    `scroll_offset` is the index of the first painted row -- the tree is
-    purely declarative (it renders `rows[scroll_offset..]`), so the app owns
-    it; the backend derives the scrollbar thumb from it."""
-    return {
-        "id": "fm:tree",
-        "tree": {
-            "id": "fm:tree",
-            "rows": rows,
-            "selection_mode": "Single",
-            "selected_path": selected_path,
-            "scroll_offset": scroll_offset,
-            "has_focus": has_focus,
-            "style": TREE_STYLE,
-        },
-    }
-
 
 # --- chrome: global keybindings -----------------------------------------------
 #
@@ -2371,6 +2263,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         "quadrafiles.views.chrome",
         "quadrafiles.views.details",
         "quadrafiles.views.overlays",
+        "quadrafiles.views.sidebar",
     )
 
     # --- hot reload ----------------------------------------------------------
@@ -2684,11 +2577,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         preview (header and content both) is dropped the same
         `ratio`-preserving way. Reads only.
 
-        `views/chrome.py` (menu bar, address bar, tab bar, status bar) and
-        `views/details.py` (the details `data_table` + its preview) build
-        every region below `fm:menubar_split`/`fm:outer` themselves --
-        including the two splits nested inside `details.details_pane`/
-        `details.preview_pane`. Every split here is a typed `Split`,
+        `views/chrome.py` (menu bar, address bar, tab bar, status bar),
+        `views/details.py` (the details `data_table` + its preview) and
+        `views/sidebar.py` (the places tree) build every region below
+        `fm:menubar_split`/`fm:outer` themselves -- including the two
+        splits nested inside `details.details_pane`/`details.preview_pane`.
+        Every split here is a typed `Split`,
         including `fm:split` (`body`, below) and the `fm:detail_split`
         wrapper, which need a `padding`/`gap` `Split` itself takes no
         parameter for -- set by mutating the built `Node`'s own `layout`
@@ -2724,6 +2618,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.sidebar_visible:
             body = Split(
                 sidebar_leaf(
+                    self,
                     rows,
                     selected_path=selected_path,
                     scroll_offset=self.scroll,
@@ -2914,7 +2809,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # key and reports only where focus landed. Mirror that into
             # `table_focus` so arrows follow the focus ring.
             focused = event["FocusChanged"]
-            if focused == "fm:tree":
+            if focused == SIDEBAR_TREE_ID:
                 self.table_focus = False
             elif isinstance(focused, str) and focused.startswith("fm:grid:"):
                 self.table_focus = True
@@ -2998,21 +2893,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             elif "ContextMenuRequested" in activation:
                 self._on_row_context_menu_requested(activation["ContextMenuRequested"]["idx"])
         elif "Tree" in event:
+            # The sidebar tree's own click/toggle/select/activate are all
+            # claimed by `views.sidebar.sidebar_leaf`'s typed `on_click`/
+            # `on_toggle_expand`/`on_select`/`on_activate` before this
+            # method is ever called -- see `App._dispatch`'s own registry
+            # lookup. `RowActivated` -- Enter while the tree has engine
+            # focus, which `TreeNavCore` resolves into this rather than a
+            # plain `KeyPressed` -- has no `Tree` callback of its own on
+            # the installed quadraui build, so it's the one case that
+            # still falls through to here. There's nothing left to open
+            # that the already-shown place isn't already showing, same as
+            # the plain-key path's own `_on_sidebar_enter` -- just hand key
+            # focus to the list.
             activation = event["Tree"][1]
-            if "RowClicked" in activation:
-                self._on_row_click(activation["RowClicked"]["path"])
-            elif "RowToggleExpand" in activation:
-                self._on_row_toggle_expand(activation["RowToggleExpand"]["path"])
-            elif "SelectionChanged" in activation:
-                self._on_sidebar_selection_changed(activation["SelectionChanged"]["path"])
-            elif "RowActivated" in activation:
-                # Enter while the tree has engine focus: `TreeNavCore`
-                # resolves it into this rather than a plain `KeyPressed`
-                # (`_on_sidebar_selection_changed`'s own doc on that
-                # rewrite). There's nothing left to open that the already-
-                # shown place isn't already showing, same as the plain-key
-                # path's own `_on_sidebar_enter` -- just hand key focus to
-                # the list.
+            if "RowActivated" in activation:
                 self._on_sidebar_enter()
         elif "TabBar" in event:
             activation = event["TabBar"][1]

@@ -1,0 +1,177 @@
+"""The places sidebar: Favorites/Locations section headers and the places
+under them, as a single typed `Tree` node -- `selection_mode`, `on_select`,
+`on_activate`, `on_toggle_expand` cover the row click, keyboard-selection,
+double-click and chevron cases `app.py`'s old `_dispatch` used to decode by
+hand off a raw `"Tree"` event. quadraui has no source-list primitive yet
+(JDonaghy/quadraui#2451), so this stays a two-level tree: section rows are
+selectable like any other row.
+
+`fm` is a live `FileManager` instance, duck-typed rather than imported --
+same convention `chrome.py`/`details.py`/`ops.py`/`theme.py`/
+`native_chrome.py` already use for their own mixins, to avoid a cycle back
+into `app.py`."""
+
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from quadraui.app import Node, Tree
+
+from ..places import Place, PlaceSection
+from ..theme import _styled_text
+
+# The sidebar's own widget id. Imported by `app.py`'s `FocusChanged`
+# handling (Tab/Shift-Tab key-focus cycling, which isn't a `Tree` container
+# event and so isn't claimed by any callback below) rather than hardcoded
+# there, so that method no longer spells out the sidebar's id itself --
+# every other piece of its own click/toggle/select/activate handling moved
+# into the callbacks `sidebar_leaf` builds right here instead.
+SIDEBAR_TREE_ID = "fm:tree"
+
+# --- places -> sidebar tree descriptor ---------------------------------------
+#
+# The sidebar is a two-level `tree`: one row per *section* ("Favorites",
+# "Locations", ...) at indent 0, collapsible by its chevron the way Finder's
+# section headers are, and one leaf row per *place* under it. A row's `path`
+# is `[section]` or `[section, place]` -- indices into the `PlaceSection`
+# list, which is fixed for the session, so a click resolves straight back to
+# what was clicked. Only places are ever the selection; `selected_path` is
+# `None` while the active tab shows a folder that isn't one of them.
+
+TREE_STYLE = {
+    "indent": 2,  # columns of indent per depth level
+    "show_chevrons": True,  # draw the twisty on directories
+    "chevron_expanded": "▾",  # down triangle
+    "chevron_collapsed": "▸",  # right triangle
+    "row_height": 22,  # px; TUI ignores it, native backends honour it
+    # Reserve a 1-cell margin so the TUI focus ring lands on that border
+    # instead of overwriting row 0 -- `TreeView::layout` insets both the
+    # painted rows and the hit regions by this margin when set.
+    "bordered": True,
+}
+
+# The same 1-cell/pixel margin `TreeStyle.bordered` above reserves on every
+# edge of the tree's own viewport -- `TreeView::layout` applies it on the
+# Rust side to the painted rows and hit regions it hands back, but two
+# callers in `app.py` have to reconstruct that same offset themselves
+# because they don't read it back from the engine: `_hover_anchor_and_payload`,
+# for a hovered tree row's own tooltip anchor, and `_tree_painted_capacity`,
+# for how many fewer rows the bordered tree paints top-and-bottom versus the
+# unbordered row band `_tree_capacity` measures.
+_TREE_BORDER_INSET = 1.0 if TREE_STYLE["bordered"] else 0.0
+
+# `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
+# backend paints instead when nerd fonts are off (so the TUI stays legible
+# without one -- its own default). The `{"codicon": name, "fallback": ...}`
+# wire shape resolves `name` against quadraui's curated codicon subset on
+# the Rust side (`Icon::codicon`'s own doc lists every name it accepts);
+# every GUI backend already appends the bundled codicon font to its text
+# fallback chain, so no asset/font setup is needed here. `color: None` lets
+# the row's theme foreground through.
+FOLDER_ICON = {"codicon": "folder", "fallback": "/", "color": None}
+FOLDER_OPEN_ICON = {"codicon": "folder-opened", "fallback": "/", "color": None}
+FILE_ICON = {"codicon": "file", "fallback": " ", "color": None}
+
+
+def sidebar_rows(
+    sections: list[PlaceSection], collapsed: set[str]
+) -> tuple[list[dict], list[PlaceSection | Place]]:
+    """Index-aligned `(rows, entries)` for the sidebar tree: each section's
+    header row, then -- unless its title is in `collapsed` -- one row per
+    place. Rebuilt each frame (a collapse changes which rows exist)."""
+    rows: list[dict] = []
+    entries: list[PlaceSection | Place] = []
+    for s, section in enumerate(sections):
+        expanded = section.title not in collapsed
+        rows.append(
+            {
+                "path": [s],
+                "indent": 0,
+                "icon": None,
+                "text": _styled_text(section.title),
+                "badge": None,
+                "is_expanded": expanded,
+            }
+        )
+        entries.append(section)
+        if not expanded:
+            continue
+        for p, place in enumerate(section.places):
+            rows.append(
+                {
+                    "path": [s, p],
+                    "indent": 1,
+                    "icon": {"codicon": place.codicon, "fallback": place.fallback, "color": None},
+                    "text": _styled_text(place.label),
+                    "badge": None,
+                    "is_expanded": None,
+                }
+            )
+            entries.append(place)
+    return rows, entries
+
+
+def sidebar_leaf(
+    fm, rows: list[dict], *, selected_path: list[int] | None, scroll_offset: int, has_focus: bool = False
+) -> Node:
+    """The typed `Tree` node for the sidebar. `on_click` replaces the old
+    `_dispatch`'s `"RowClicked"` branch (a place shows in the active tab; a
+    section header folds/unfolds); `on_toggle_expand` replaces its
+    `"RowToggleExpand"` branch (the chevron); `on_select` replaces its
+    `"SelectionChanged"` branch (Up/Down while the tree has engine focus);
+    `on_activate` -- `RowDoubleClicked`, same "open this row" semantic
+    `Table`/`List`'s own `on_activate` already carry -- runs the same
+    resolution as a click, there being nothing else left to do with a
+    double-click here. `RowActivated` (Enter while the tree has engine
+    focus) has no `Tree` callback of its own on the installed quadraui
+    build -- `app.py`'s own `_dispatch` still has to catch that one raw
+    event, same as every other event no typed node claims.
+
+    `has_focus` keeps arrow keys routed here on the real backends --
+    `fm.table_focus` is this app's single source of truth for which of the
+    sidebar/details table has it, so a caller passes `not fm.table_focus`.
+    `scroll_offset` is the index of the first painted row -- the tree is
+    purely declarative (it renders `rows[scroll_offset..]`), so the app owns
+    it. The installed `Tree()` node constructor has no parameter for it
+    even though `TreeView.scroll_offset` on the wire is still documented as
+    app-owned (quadraui's own `v1` note on that field) -- there's no `Node`-
+    level escape hatch either, since a `Node`'s own `layout` dict merges as
+    *siblings* of the leaf's `{"id", "tree": {...}}` wrapper (same trick
+    `app.py`'s `_render` uses for a `Split`'s `gap`), not inside the nested
+    `tree` payload `scroll_offset` actually lives on. So this wraps the
+    built node's own `build` closure instead, to patch the one field the
+    constructor won't take."""
+
+    def on_click(path: list[int], _button: str) -> None:
+        fm._on_row_click(path)
+
+    def on_toggle_expand(path: list[int]) -> None:
+        fm._on_row_toggle_expand(path)
+
+    def on_select(path: list[int]) -> None:
+        fm._on_sidebar_selection_changed(path)
+
+    def on_activate(path: list[int]) -> None:
+        fm._on_row_click(path)
+
+    node = Tree(
+        rows,
+        id=SIDEBAR_TREE_ID,
+        selection_mode="Single",
+        selected_path=selected_path,
+        has_focus=has_focus,
+        style=TREE_STYLE,
+        on_click=on_click,
+        on_toggle_expand=on_toggle_expand,
+        on_select=on_select,
+        on_activate=on_activate,
+    )
+    build_without_scroll = node.build
+
+    def build(node_id: str, children: Dict[str, Any]) -> Dict[str, Any]:
+        wire = build_without_scroll(node_id, children)
+        wire["tree"]["scroll_offset"] = scroll_offset
+        return wire
+
+    node.build = build
+    return node
