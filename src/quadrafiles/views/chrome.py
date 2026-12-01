@@ -46,6 +46,8 @@ MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_WINDOW_ID = "menu:window"
 MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
+MENU_WINDOW_NEXT_TAB_ID = "window:next_tab"
+MENU_WINDOW_PREV_TAB_ID = "window:prev_tab"
 
 
 def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bool) -> dict:
@@ -127,6 +129,16 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
                             "id": MENU_WINDOW_CLOSE_TAB_ID,
                             "label": _styled_text("Close Tab"),
                             "key_equivalent": keymap.key_equivalent("fm:accel:close_tab"),
+                        },
+                        {
+                            "id": MENU_WINDOW_NEXT_TAB_ID,
+                            "label": _styled_text("Next Tab"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:next_tab"),
+                        },
+                        {
+                            "id": MENU_WINDOW_PREV_TAB_ID,
+                            "label": _styled_text("Previous Tab"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:prev_tab"),
                         },
                     ],
                 },

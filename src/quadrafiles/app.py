@@ -333,6 +333,8 @@ from .views.chrome import (
     MENU_VIEW_SIDEBAR_ID,
     MENU_WINDOW_CLOSE_TAB_ID,
     MENU_WINDOW_ID,
+    MENU_WINDOW_NEXT_TAB_ID,
+    MENU_WINDOW_PREV_TAB_ID,
     TAB_BAR_ID,
     _menu_bar,
 )
@@ -1440,6 +1442,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)
 
+    def _next_tab(self) -> None:
+        """Ctrl-Tab/Ctrl-PageDown/⌘⇧] (`fm:accel:next_tab`): cycle to the
+        next tab, wrapping past the last one. A no-op with one tab open."""
+        if len(self.open) > 1:
+            self.active_tab = (self.active_tab + 1) % len(self.open)
+
+    def _prev_tab(self) -> None:
+        """Ctrl-Shift-Tab/Ctrl-PageUp/⌘⇧[ (`fm:accel:prev_tab`): the same
+        cycle, backwards."""
+        if len(self.open) > 1:
+            self.active_tab = (self.active_tab - 1) % len(self.open)
+
+    def _select_tab(self, index: int) -> None:
+        """Alt-1..9, TUI only (`fm:accel:select_tab_N`): jump straight to
+        the 0-based tab `index` if it exists, a no-op otherwise -- e.g.
+        Alt-9 on a 3-tab window."""
+        if 0 <= index < len(self.open):
+            self.active_tab = index
+
     def _request_quit(self) -> None:
         """Ctrl-Q/⌘Q (`fm:accel:quit`), same flag the tray's own Quit item
         sets (`_on_menu_item`'s `TRAY_MENU_QUIT_ID` branch): ask the real
@@ -1513,6 +1534,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_preview()
         elif item_id == MENU_WINDOW_CLOSE_TAB_ID:
             self._close_tab(self.active_tab)
+        elif item_id == MENU_WINDOW_NEXT_TAB_ID:
+            self._next_tab()
+        elif item_id == MENU_WINDOW_PREV_TAB_ID:
+            self._prev_tab()
 
     def _sidebar_entry(self, path: list[int]) -> PlaceSection | Place | None:
         rows, entries = self._sidebar()
@@ -2991,7 +3016,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         here instead of `_on_key` because the chord (`ctrl+f`/the
         universal `Copy`) or the OS-level binding (`F2`/`Delete`) arrives
         as its own `Accelerator` event rather than a plain `KeyPressed`
-        once registered.
+        once registered. One exception: `keymap.TAB_NUMBER_ACCEL_INDEX`
+        is checked first, since the nine Alt-1..9 ids all share one
+        (no-op) `Command.run` -- see that `Command`'s own doc.
 
         Dropped outright while the delete-confirm dialog or the context
         menu is open: an `Accelerator` is matched earlier in the pipeline
@@ -3006,6 +3033,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self._delete_target is not None or self._menu_target is not None:
             return
         self.message = ""
+        tab_index = keymap.TAB_NUMBER_ACCEL_INDEX.get(accel_id)
+        if tab_index is not None:
+            self._select_tab(tab_index)
+            return
         command = keymap.COMMAND_BY_ACCEL_ID.get(accel_id)
         if command is not None:
             command.run(self)
