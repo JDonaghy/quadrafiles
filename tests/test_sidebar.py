@@ -100,6 +100,9 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
     # `_render()`'s own return value is one step before that). Past the
     # menu bar (`second`), past the status split (`.children["first"]`),
     # into the sidebar|details split (`.children["first"]`) to the tree
-    # leaf itself -- a raw dict, the layout tree's actual terminal leaf.
-    frame = fm._render().children["second"].children["first"].children["first"]
+    # leaf itself -- now a typed `Tree` `Node` too (`views.sidebar.sidebar_leaf`),
+    # so its own wire dict needs the same `.build(id, {})` call `_walk`
+    # would make for it (no children slots of its own to resolve first).
+    tree_node = fm._render().children["second"].children["first"].children["first"]
+    frame = tree_node.build(tree_node.id, {})
     assert frame["tree"]["selected_path"] is None

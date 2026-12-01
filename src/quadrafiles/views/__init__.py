@@ -14,11 +14,14 @@ descriptors, moved out of `app.py` unchanged:
   Get Info's/the trash confirm's tag-picker submenu -- the pieces of those
   that are pure descriptor construction, as distinct from the handler
   methods (still on `FileManager`) that decide *when* to show one.
+- `sidebar`: the places sidebar's two-level `Tree` node (section headers,
+  then one row per place).
 
-A builder returns a typed `quadraui.app` node (`Split`, `StatusBar`, ...)
-wherever one covers every field the descriptor needs, and a raw wire dict
--- `view()`'s own documented escape hatch for anywhere a node doesn't
-exist or doesn't cover a needed field -- otherwise: `data_table`,
-`menu_bar`, `tab_bar` and `image` have no typed node yet, and this app's
-two `text_display` leaves both need `auto_scroll`/`scroll_offset`, which
-the installed `quadraui.app.TextDisplay` builder doesn't expose."""
+A builder returns a typed `quadraui.app` node (`Split`, `StatusBar`,
+`Tree`, ...) wherever one covers every field the descriptor needs, and a
+raw wire dict -- `view()`'s own documented escape hatch for anywhere a
+node doesn't exist or doesn't cover a needed field -- otherwise:
+`data_table`, `menu_bar`, `tab_bar` and `image` have no typed node yet,
+and this app's two `text_display` leaves both need `auto_scroll`/
+`scroll_offset`, which the installed `quadraui.app.TextDisplay` builder
+doesn't expose."""
