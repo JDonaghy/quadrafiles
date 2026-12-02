@@ -283,20 +283,6 @@ def test_the_watcher_thread_notices_an_edit_and_the_pump_reloads(fm, tmp_path):
     assert helper.module.VALUE == 2
 
 
-@pytest.mark.xfail(
-    reason=(
-        "quadraui.app.hot_reload._PollThread dedups posts by the changed "
-        "files' stamp key and only resets that key once changed() reports "
-        "empty, which only a real reload's own watcher.snapshot() causes -- "
-        "so a wake lost or consumed-without-reloading (this test's "
-        "lose_the_first_wake) leaves the watch permanently mute, same as "
-        "the bug this app's own (now-removed) _watch_loop posting every "
-        "tick used to guard against. Upstream gap filed against quadraui; "
-        "re-enable once _PollThread reposts every tick while a change sits "
-        "unacknowledged."
-    ),
-    strict=True,
-)
 def test_a_wake_the_backend_loses_does_not_stall_the_watch(fm, tmp_path, monkeypatch):
     """Regression (originally against this app's own `_watch_loop`, now
     against `App`'s own `_PollThread`/`_handle_event`): a watcher thread
