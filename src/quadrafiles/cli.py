@@ -7,15 +7,35 @@ descriptor code drives every backend.
 
 from __future__ import annotations
 
+import platform
 import sys
 from importlib import metadata
 from pathlib import Path
 
-from quadraui import QuiApp
+from quadraui import UnsupportedError
 
 from .app import FileManager, _NATIVE_BACKEND, detect_nerd_fonts, _Quit, _dump_steps, _run_headless, _wrap_quit
 
 _NATIVE_FEATURE = {"darwin": "macos", "win32": "win"}.get(sys.platform, "gtk")
+
+
+def _linux_wheel_ships_gtk() -> bool:
+    """Whether this host matches the manylinux target quadraui's PyPI wheel
+    always ships the `gtk` feature for (quadraui#3081): x86_64, glibc 2.39+.
+    `run_native` existing (`hasattr`) says nothing on that target -- the
+    method is always present -- so a build genuinely missing the feature
+    there (e.g. an unfeatured source build) still needs a *different* fix
+    than everywhere else: install the GTK 4 runtime, not rebuild."""
+    if sys.platform != "linux" or platform.machine() not in ("x86_64", "AMD64"):
+        return False
+    libc, version = platform.libc_ver()
+    if libc != "glibc" or not version:
+        return False
+    try:
+        major, minor = (int(p) for p in version.split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (2, 39)
 
 
 def _quadraui_requirement() -> str:
@@ -31,10 +51,24 @@ def _quadraui_requirement() -> str:
 
 
 def _native_unavailable_message() -> str:
-    """`--native` on a terminal-only quadraui build: a source build of
-    quadraui-py compiles no native backend unless its Cargo feature is
-    passed to maturin, and pip's wheel cache will hand back the
-    featureless build unless it is bypassed."""
+    """`--native` with no native backend built into this install
+    (`_NATIVE_BACKEND is None`). On x86_64 Linux with glibc 2.39+ the
+    published wheel always ships the `gtk` feature (quadraui#3081), so
+    landing here on that target means the GTK 4 *runtime* itself is
+    missing, not the feature -- the fix is installing it, not a rebuild.
+    Everywhere else (other architectures, older glibc, or a source build
+    with no matching Cargo feature passed to maturin) a rebuild is the
+    only way to get the feature compiled in at all."""
+    if _linux_wheel_ships_gtk():
+        return (
+            "quadrafiles: --native needs GTK 4 installed on this machine; "
+            "the quadraui wheel for this platform ships the gtk backend, "
+            "but no working GTK 4.10+ runtime was found.\n"
+            "Install it and re-run:\n\n"
+            "    sudo apt install libgtk-4-1    # Debian/Ubuntu\n"
+            "    sudo dnf install gtk4          # Fedora\n\n"
+            "or run in the terminal with --tui.\n"
+        )
     return (
         "quadrafiles: --native needs quadraui built with a native backend, "
         "but the installed build is terminal-only.\n"
@@ -56,7 +90,13 @@ def main(argv: list[str] | None = None) -> int:
         _dump_steps(root)
         return 0
 
-    if "--native" in flags and "--tui" not in flags and not hasattr(QuiApp, "run_native"):
+    if "--native" in flags and "--tui" not in flags and _NATIVE_BACKEND is None:
+        # `hasattr(QuiApp, "run_native")` can't tell "no native backend"
+        # apart from "backend built in, but this host can't run it" since
+        # quadraui#3081: the method always exists on Linux now. The *built*
+        # feature flag still can -- a host that's merely missing the GTK 4
+        # runtime (not the feature) is caught below instead, around the
+        # actual call, as `quadraui.UnsupportedError`.
         sys.stderr.write(_native_unavailable_message())
         return 2
 
@@ -103,6 +143,14 @@ def main(argv: list[str] | None = None) -> int:
             fm.app.run_native(title=fm.window_title)
         except _Quit:
             pass
+        except UnsupportedError as exc:
+            # The feature is built in (`_NATIVE_BACKEND` was not `None`
+            # above) but this particular host can't actually run it -- no
+            # GTK 4.10+ runtime, a non-x86_64 machine, or a glibc older
+            # than 2.39. quadraui's own message already carries install
+            # instructions; print it plainly, no traceback.
+            sys.stderr.write(f"quadrafiles: {exc}\n")
+            return 2
     else:
         _run_headless(fm)  # Python owns the loop; prints the final screen
     return 0
