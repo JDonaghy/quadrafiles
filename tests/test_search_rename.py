@@ -186,9 +186,12 @@ def test_f2_rename_to_a_bare_dot_is_rejected_not_raised(sample_tree):
     assert "readme.txt" in _listing(fm)
 
 
-def test_f2_rename_to_a_hidden_name_is_rejected(sample_tree):
-    """A leading dot is rejected outright: `load_children` skips dotfiles,
-    so a renamed entry would vanish from the listing on the next refresh."""
+def test_f2_rename_to_a_hidden_name_warns_then_renames_on_confirm(sample_tree):
+    """#75: a leading dot no longer rejects outright -- `Model.show_hidden`
+    can show the result, so this warns ('will be hidden') and waits
+    instead, same shape `_request_delete`'s own Cancel/Delete confirm
+    already has. The rename box stays open (and the file untouched) until
+    the dialog resolves; "Use \".\"" is what actually commits it."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_file(fm, "readme.txt")
@@ -199,11 +202,37 @@ def test_f2_rename_to_a_hidden_name_is_rejected(sample_tree):
     _type(fm, ".hidden")
     fm.step(_key_event(ENTER_KEY))
 
-    assert fm.edit_mode is None
+    # Still mid-rename -- Enter put up the warning dialog rather than
+    # committing or rejecting outright.
+    assert fm.edit_mode == "rename"
     assert (sample_tree / "readme.txt").exists()
     assert not (sample_tree / ".hidden").exists()
-    assert "readme.txt" in _listing(fm)
-    assert "hidden" in fm.app.screen()
+    assert "will be hidden" in fm.app.screen()
+
+    fm._on_dialog_resolved("use_dot")
+
+    assert fm.edit_mode is None
+    assert not (sample_tree / "readme.txt").exists()
+    assert (sample_tree / ".hidden").exists()
+
+
+def test_f2_rename_to_a_hidden_name_cancel_leaves_the_box_open(sample_tree):
+    """"Cancel" on the hidden-rename warning is "keep editing", not
+    "discard the rename" -- unlike Escape (`_cancel_edit`)."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_file(fm, "readme.txt")
+
+    fm.step(_key_event(F2_KEY))
+    for _ in range(len("readme.txt")):
+        fm.step(_key_event(BACKSPACE_KEY))
+    _type(fm, ".hidden")
+    fm.step(_key_event(ENTER_KEY))
+    fm._on_dialog_resolved("cancel_hidden_rename")
+
+    assert fm.edit_mode == "rename"
+    assert fm.edit_text == ".hidden"
+    assert (sample_tree / "readme.txt").exists()
 
 
 def test_f2_renaming_a_folder_updates_children_paths_too(sample_tree):

@@ -72,6 +72,15 @@ class Node:
     # equal regardless of which one (if either) has been asked to
     # sort/filter its children yet.
     _row_cache: tuple[tuple, list["Node"]] | None = field(default=None, repr=False, compare=False)
+    # Whether this entry is one `_is_hidden` would filter out while
+    # `Model.show_hidden` is off (#75) -- set by `load_children` for every
+    # child, including the ones it still lists (when `show_hidden=True`
+    # was passed), so `views.details.details_table` can dim exactly the
+    # rows a toggle would otherwise drop, rather than re-deriving the same
+    # rule from `node.name`/`node.path` a second time. Always `False` for a
+    # node `load_children` never touched (a search result, a synthetic
+    # root) -- neither is ever hidden on this app's own terms.
+    hidden: bool = False
 
     def subdirs(self) -> list["Node"]:
         """Loaded child directories in display order (empty if not loaded)."""
@@ -90,6 +99,69 @@ def _safe_mtime(path: Path) -> float | None:
         return path.stat().st_mtime
     except OSError:
         return None
+
+
+# Windows' own `FILE_ATTRIBUTE_HIDDEN`/`FILE_ATTRIBUTE_SYSTEM` bits (the
+# values `stat.FILE_ATTRIBUTE_HIDDEN`/`FILE_ATTRIBUTE_SYSTEM` carry on every
+# platform, since Python's `stat` module defines the whole Windows attribute
+# set unconditionally rather than only when actually running on Windows) and
+# BSD/macOS's own `UF_HIDDEN` bit (`stat.UF_HIDDEN`), spelled out as plain
+# ints here instead of importing `stat` for them: `_folder_signature` below
+# already has its own local `stat` variable per entry, and a module-level
+# `import stat` would read as shadowed there for no benefit -- these three
+# bits never change across Python versions.
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_SYSTEM = 0x4
+_UF_HIDDEN = 0x8000
+
+
+def _is_hidden_by_attributes(st) -> bool:
+    """Whether a `stat_result` (or any stat-shaped object a test fakes --
+    see the issue's own "unit test of the Windows attribute rule with a
+    fake stat") carries an OS-level hidden flag this app also treats as
+    hidden. `st_file_attributes` only exists on a real Windows `stat()`
+    result; `st_flags` only on a real macOS/BSD one -- `getattr(..., 0)`
+    reads as "no bits set" on every other host (and on a fake missing
+    either attribute entirely), so this is safe to call unconditionally,
+    not just on the one platform each half actually means something on."""
+    attributes = getattr(st, "st_file_attributes", 0)
+    if attributes & (_FILE_ATTRIBUTE_HIDDEN | _FILE_ATTRIBUTE_SYSTEM):
+        return True
+    return bool(getattr(st, "st_flags", 0) & _UF_HIDDEN)
+
+
+def _nautilus_hidden_names(dir_path: Path) -> frozenset[str]:
+    """Names a Nautilus/GNOME Files-style `.hidden` file inside `dir_path`
+    asks to be hidden -- one name per line, that convention's own format.
+    Reading it is itself reading a dotfile, so it only ever changes what
+    `load_children` filters, never whether `.hidden` itself shows (that's
+    covered by the plain dotfile rule, same as any other dotfile). An
+    unreadable or absent `.hidden` -- the overwhelmingly common case --
+    means nothing extra is hidden, not that the whole listing failed."""
+    try:
+        text = (dir_path / ".hidden").read_text(errors="replace")
+    except OSError:
+        return frozenset()
+    return frozenset(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _is_hidden(name: str, path: Path, nautilus_hidden: frozenset[str]) -> bool:
+    """Whether `load_children` filters `path` (named `name`) out while
+    `Model.show_hidden` is off: a dotfile (every platform), a name
+    `nautilus_hidden` lists (`_nautilus_hidden_names`, Linux/GNOME Files),
+    or an OS attribute bit `_is_hidden_by_attributes` recognizes (Windows/
+    macOS). A `stat()` failure here -- the entry vanished mid-scan, or is
+    unreadable -- reads as "not hidden", the same "nothing extra to flag"
+    story `_nautilus_hidden_names` has for its own missing/unreadable
+    file: the surrounding loop's own `_safe_size`/`_safe_mtime` calls fail
+    the same way on the same entry, and leave it listed either way."""
+    if name.startswith(".") or name in nautilus_hidden:
+        return True
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return _is_hidden_by_attributes(st)
 
 
 # Splits on digit runs; the capturing group makes `re.split` keep them in
@@ -131,16 +203,38 @@ def _invalid_rename_name(new_name: str) -> str | None:
     reason it's rejected. A path separator (`/`, or `os.sep`/`os.altsep` on
     this platform) makes `Path.with_name` raise `ValueError` instead of the
     `OSError` a failed rename raises, so it has to be caught here rather
-    than relying on that except clause. A name that is only dots (`.`/`..`)
-    raises the same way. A leading dot is rejected too: `load_children`
-    skips dotfiles, so a renamed entry would silently vanish from the
-    listing on the very next refresh."""
+    than relying on `_rename`'s own except clause (which only wraps the
+    real `Path.rename` call, not the `with_name` that builds its argument).
+    `"."` raises the exact same way (`".."` doesn't -- `with_name` only
+    special-cases the bare current-directory dot -- but renaming onto it
+    would, in effect, overwrite the parent folder itself, so it's rejected
+    here too rather than let a real rename attempt sort that out). A
+    leading dot otherwise is *not* rejected here (#75): it used to be, back
+    when `load_children` always skipped dotfiles and a renamed entry would
+    silently vanish on the next refresh -- now that `Model.show_hidden` can
+    show it, `_renaming_to_hidden` below drives a warn-and-confirm instead
+    of an outright refusal (`FileManager._commit_edit`'s own guard)."""
     separators = {"/", os.sep, os.altsep} - {None}
     if any(sep in new_name for sep in separators):
         return "name can't contain a path separator"
-    if new_name.startswith("."):
-        return "hidden names aren't shown here"
+    if new_name in (".", ".."):
+        return "that name can't be used"
     return None
+
+
+def _renaming_to_hidden(new_name: str) -> bool:
+    """Whether committing a rename to `new_name` would hide the entry
+    (`_is_hidden`'s own dotfile rule) -- `FileManager._commit_edit`'s cue to
+    warn ('will be hidden') with Use '.' / Cancel instead of renaming
+    straight away. Only the dotfile rule applies here: the Windows-
+    attribute/macOS-flag/Nautilus-list rules are properties of the entry
+    already on disk, not of a name being typed into a rename box. `"."`/
+    `".."` start with a dot too but aren't a hiding gesture at all --
+    `Path.with_name` raises `ValueError` renaming onto either (`_rename`'s
+    own `OSError`/`ValueError` catch reports that as a plain "rename
+    failed", same as a path separator), so they're excluded here rather
+    than warning about something that was never going to rename anyway."""
+    return new_name.startswith(".") and new_name not in (".", "..")
 
 
 def _unique_sibling_name(parent: Node, base: str, suffix: str = "") -> str:
@@ -182,44 +276,56 @@ def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
     )
 
 
-def load_children(node: Node) -> None:
-    """Read `node`'s immediate children (one level only), dotfiles skipped and
-    directories sorted first. On an unreadable directory (`PermissionError`/
-    other `OSError` -- e.g. macOS blocking `~/Documents` for some terminals
-    under its privacy sandbox), leaves it empty and flags `load_error`, with
-    `load_error_reason` set to the OS's own message (`exc.strerror`) so a
-    caller can tell the user *why*, not just that it failed. Files are a
-    no-op."""
+def load_children(node: Node, *, show_hidden: bool = False) -> None:
+    """Read `node`'s immediate children (one level only), hidden entries
+    (`_is_hidden`) dropped unless `show_hidden`, directories sorted first.
+    A kept hidden entry (`show_hidden=True`) still gets `Node.hidden=True`,
+    so a caller painting it (`views.details.details_table`) can dim it
+    without re-deriving the same rule. On an unreadable directory
+    (`PermissionError`/other `OSError` -- e.g. macOS blocking `~/Documents`
+    for some terminals under its privacy sandbox), leaves it empty and
+    flags `load_error`, with `load_error_reason` set to the OS's own
+    message (`exc.strerror`) so a caller can tell the user *why*, not just
+    that it failed. Files are a no-op."""
     if not node.is_dir:
         return
     try:
-        entries = [c for c in node.path.iterdir() if not c.name.startswith(".")]
+        entries = list(node.path.iterdir())
     except OSError as exc:
         node.children = []
         node.load_error = True
         node.load_error_reason = exc.strerror or str(exc)
         return
-    kids = [
-        Node(
-            name=child.name,
-            path=child,
-            is_dir=child.is_dir(),
-            size_bytes=None if child.is_dir() else _safe_size(child),
-            mtime=_safe_mtime(child),
-            parent=node,
+    nautilus_hidden = _nautilus_hidden_names(node.path)
+    kids = []
+    for child in entries:
+        hidden = _is_hidden(child.name, child, nautilus_hidden)
+        if hidden and not show_hidden:
+            continue
+        kids.append(
+            Node(
+                name=child.name,
+                path=child,
+                is_dir=child.is_dir(),
+                size_bytes=None if child.is_dir() else _safe_size(child),
+                mtime=_safe_mtime(child),
+                parent=node,
+                hidden=hidden,
+            )
         )
-        for child in entries
-    ]
     kids.sort(key=_sort_key)
     node.children = kids
     node.load_error = False
     node.load_error_reason = None
 
 
-def ensure_loaded(node: Node) -> None:
-    """Load `node`'s children once; cheap no-op if already loaded or a file."""
+def ensure_loaded(node: Node, *, show_hidden: bool = False) -> None:
+    """Load `node`'s children once; cheap no-op if already loaded or a
+    file. `show_hidden` only matters the first time -- a node already
+    loaded keeps whatever filter it was loaded under until something
+    explicitly reloads it (`FileManager._toggle_show_hidden`/`_refresh`)."""
     if node.is_dir and node.children is None:
-        load_children(node)
+        load_children(node, show_hidden=show_hidden)
 
 
 def _folder_signature(path: Path) -> tuple[tuple[str, int, int], ...] | None:
@@ -228,11 +334,14 @@ def _folder_signature(path: Path) -> tuple[tuple[str, int, int], ...] | None:
     another terminal, `rm`/`mv`, ...) with no OS-level watcher (inotify/
     FSEvents/ReadDirectoryChangesW) and no new runtime dependency -- just a
     `stat()` per entry, on the one folder the active tab is showing. Skips
-    dotfile entries, matching `load_children`'s own filtering, so hidden-file
-    churn the app never displays (Finder rewriting `.DS_Store`, `.git`
-    changing during other work in the same folder) doesn't trigger a visible
-    refresh; a visible<->hidden rename still changes the visible set either
-    way. Each remaining entry's (name, mtime, size), sorted so creation order
+    dotfile entries unconditionally -- unlike `load_children`, this never
+    checks `Model.show_hidden` (#75's own watch-side gap: a session with
+    hidden files shown still won't notice an external dotfile-only edit
+    until something else reloads the folder) -- so routine hidden-file
+    churn the app never displays by default (Finder rewriting `.DS_Store`,
+    `.git` working) doesn't trigger a visible refresh; a visible<->hidden
+    rename still changes the visible set either way. Each remaining
+    entry's (name, mtime, size), sorted so creation order
     doesn't matter -- changes on an add, a remove, a rename, or a rewrite of
     an entry's own content/metadata. An entry that disappears mid-scan (a
     race with another process's own delete/rename) is just skipped rather
@@ -273,7 +382,9 @@ _FULL_STAT_WATCH_LIMIT = 1000
 
 def _folder_quick_signature(path: Path) -> tuple[int, int] | None:
     """`(path's own mtime in nanoseconds, how many non-dotfile entries it
-    holds)` -- a stamp cheap enough to take every watch tick even against a
+    holds)` -- dotfiles excluded unconditionally, same `Model.show_hidden`-
+    blind gap `_folder_signature`'s own doc calls out. A stamp cheap
+    enough to take every watch tick even against a
     folder with tens of thousands of entries: one `stat()` call for the
     directory itself, plus one `scandir()` pass that never calls `.stat()`
     on any individual entry (unlike `_folder_signature`'s own full pass
@@ -377,10 +488,10 @@ def _reparent_paths(node: Node) -> None:
         _reparent_paths(child)
 
 
-def build_root(root_path: Path) -> Node:
+def build_root(root_path: Path, *, show_hidden: bool = False) -> Node:
     """A filesystem root (`/`, `C:\\`), loaded one level deep. Every other
     node hangs off one of these -- see `FileManager._node_for`."""
     root = Node(name=root_path.name or str(root_path), path=root_path, is_dir=root_path.is_dir())
-    ensure_loaded(root)
+    ensure_loaded(root, show_hidden=show_hidden)
     root.expanded = True
     return root

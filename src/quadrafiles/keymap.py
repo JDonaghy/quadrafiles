@@ -49,10 +49,13 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
-Quick Look, Select All, Cut, Redo, a toggleable "show hidden", Go to
-Folder, opening the menu bar itself rather than a row's context menu) are
-simply absent here, not wired to an inert chord -- see the issue's own
-"Commands whose feature has not landed yet" rule. Next/Prev tab is *not*
+Quick Look, Select All, Cut, Redo, Go to Folder, opening the menu bar
+itself rather than a row's context menu) are simply absent here, not
+wired to an inert chord -- see the issue's own "Commands whose feature
+has not landed yet" rule. "Show hidden" (#75) is *not* on that list any
+more: `fm:accel:show_hidden` below gives it Alt-. in every context,
+rather than Finder's own Cmd-Shift-. -- a terminal's Ctrl-H is Backspace
+on most of them, so this app doesn't use it either. Next/Prev tab is *not*
 on that list: tab switching already exists (`app.py`'s own `TabActivated`
 handling, `_close_tab`'s `active_tab` bookkeeping), so `fm:accel:next_tab`/
 `fm:accel:prev_tab` below just give it a chord; `fm:accel:select_tab`
@@ -388,6 +391,18 @@ COMMANDS: tuple[Command, ...] = (
         enabled=lambda fm: fm._undo_target is not None,
         accelerators=(Accel("fm:accel:undo", "Undo", (MAC, WIN_LINUX, TUI)),),
         tui=("Undo",),
+    ),
+    Command(
+        "fm:accel:show_hidden",
+        "Show Hidden Files",
+        run=lambda fm: fm._toggle_show_hidden(),
+        # One chord in every context, unlike most of this table: no real
+        # keyboard sends a native Cmd-chord for this app's own invented
+        # toggle (there is no OS convention to match the way Cmd/Ctrl-C
+        # already is one for Copy), so there's nothing context-specific to
+        # give it.
+        accelerators=(Accel("fm:accel:show_hidden", "alt+.", (MAC, WIN_LINUX, TUI)),),
+        tui=("alt+.",),
     ),
     Command(
         "fm:accel:menu",

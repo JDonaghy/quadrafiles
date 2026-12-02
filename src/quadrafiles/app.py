@@ -216,6 +216,7 @@ from .fs import (
     _invalid_rename_name,
     _is_under,
     _natural_key,
+    _renaming_to_hidden,
     _reparent_paths,
     _safe_mtime,
     _safe_size,
@@ -328,6 +329,8 @@ from .views.chrome import (
     MENU_FILE_ID,
     MENU_FILE_NEW_FOLDER_ID,
     MENU_FILE_NEW_TAB_ID,
+    MENU_VIEW_EXTENSIONS_ID,
+    MENU_VIEW_HIDDEN_ID,
     MENU_VIEW_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
@@ -673,6 +676,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # closes it knows what to act on.
         self._delete_target: Node | None = None
         self._menu_target: Node | None = None
+        # Set right before `_request_hidden_rename_confirm`'s own dialog
+        # opens, consumed by the very next `_commit_edit` -- "Use '.'"'s
+        # one-shot bypass of the guard that put the dialog up in the first
+        # place (#75). Never true across two different renames: either
+        # branch `_commit_edit` takes resets it immediately.
+        self._hidden_rename_confirmed = False
         # The one trashed node an `Undo` click may put back, consumed on use:
         # a second restore of the same path has nothing left to find and fails
         # inside the event pump, where this app cannot catch it.
@@ -1033,6 +1042,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.clipboard = value
 
     @property
+    def show_hidden(self) -> bool:
+        return self.model.show_hidden
+
+    @show_hidden.setter
+    def show_hidden(self, value: bool) -> None:
+        self.model.show_hidden = value
+
+    @property
+    def show_extensions(self) -> bool:
+        return self.model.show_extensions
+
+    @show_extensions.setter
+    def show_extensions(self, value: bool) -> None:
+        self.model.show_extensions = value
+
+    @property
     def message(self) -> str:
         return self.model.message
 
@@ -1082,21 +1107,30 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         Walks down from the root loading each ancestor (one directory read
         per level, cached after that). A component the listing hides (a
         dotfile named on the command line) gets a node of its own that its
-        parent's listing still doesn't show."""
+        parent's listing still doesn't show.
+
+        `self.model` doesn't exist yet the one time `__init__` calls this
+        itself (`self.root = self._node_for(...)`, building the very node
+        `Model(open=[self.root], ...)` needs) -- `self.show_hidden` would
+        raise reaching for it then, so `show_hidden` below falls back to
+        `Model.show_hidden`'s own default (`False`) rather than the live
+        property, same value either way since nothing can have toggled it
+        before the instance exists to toggle."""
+        show_hidden = self.model.show_hidden if hasattr(self, "model") else False
         path = Path(os.path.abspath(path))
         anchor = path.anchor or os.sep
         node = self._roots.get(anchor)
         if node is None:
-            node = self._roots[anchor] = build_root(Path(anchor))
+            node = self._roots[anchor] = build_root(Path(anchor), show_hidden=show_hidden)
         for part in path.relative_to(anchor).parts:
-            ensure_loaded(node)
+            ensure_loaded(node, show_hidden=show_hidden)
             match = next((c for c in node.children or () if c.name == part), None)
             if match is None:
                 child_path = node.path / part
                 match = Node(name=part, path=child_path, is_dir=child_path.is_dir(),
                              mtime=_safe_mtime(child_path), parent=node)
             node = match
-        ensure_loaded(node)
+        ensure_loaded(node, show_hidden=show_hidden)
         return node
 
     @property
@@ -1154,7 +1188,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         folder you came from)."""
         if not node.is_dir:
             return
-        ensure_loaded(node)
+        ensure_loaded(node, show_hidden=self.show_hidden)
         self._report_load_error(node)
         current = self.cursor
         if record and node is not current:
@@ -1192,7 +1226,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _new_tab(self, node: Node) -> None:
         """Open `node` in a new tab after the active one, and switch to it."""
-        ensure_loaded(node)
+        ensure_loaded(node, show_hidden=self.show_hidden)
         self._report_load_error(node)
         at = self.active_tab + 1
         self.open.insert(at, node)
@@ -1470,7 +1504,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         stale_paths = {child.path for child in node.children or ()}
         node.children = None
-        ensure_loaded(node)
+        ensure_loaded(node, show_hidden=self.show_hidden)
         self._report_load_error(node)
         # A Finder tag set outside this app (or outside this session) has
         # nothing to do with the directory listing itself, so nothing else
@@ -1562,6 +1596,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if not self.sidebar_visible:
             self.table_focus = True
 
+    def _toggle_show_hidden(self) -> None:
+        """Alt-./View > Show Hidden Files (#75): flip `Model.show_hidden`
+        (global, as in Finder) and reload the active tab's own folder so
+        its listing reflects the new value right away -- the same
+        `_refresh()` a manual reload runs. Any other tab (or a sidebar
+        place/tree node already loaded) picks up the new value the next
+        time something actually reloads it, not immediately: there is no
+        whole-tree re-list here, the same narrow "only the folder being
+        looked at right now" scope `_refresh()`/`enable_fs_watch` already
+        have."""
+        self.show_hidden = not self.show_hidden
+        self._refresh()
+
+    def _toggle_show_extensions(self) -> None:
+        """View > Show Filename Extensions (#75): flip `Model.
+        show_extensions`. Pure rendering (`views.details.details_table`'s
+        own `_display_name`) -- no reload needed, unlike `show_hidden`."""
+        self.show_extensions = not self.show_extensions
+
     def _on_menu_activated(self, item_id: str) -> None:
         """A `MenuActivated` event: an actual menu-bar item was chosen (not
         a parent whose own click just opens/closes its submenu -- that
@@ -1587,6 +1640,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_sidebar()
         elif item_id == MENU_VIEW_PREVIEW_ID:
             self._toggle_preview()
+        elif item_id == MENU_VIEW_HIDDEN_ID:
+            self._toggle_show_hidden()
+        elif item_id == MENU_VIEW_EXTENSIONS_ID:
+            self._toggle_show_extensions()
         elif item_id == MENU_WINDOW_CLOSE_TAB_ID:
             self._close_tab(self.active_tab)
         elif item_id == MENU_WINDOW_NEXT_TAB_ID:
@@ -1888,7 +1945,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         spotlight = getattr(self, "_spotlight", None)  # absent on an instance from before a hot reload
         if scope == SEARCH_SCOPE_MAC and spotlight is None:
             scope = SEARCH_SCOPE_FOLDER
-        state = SearchState(query, scope, root, node)
+        state = SearchState(query, scope, root, node, show_hidden=self.show_hidden)
         node.search = state
         node.name = query
         node.path = root.path
@@ -2102,7 +2159,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """Enter: a rename becomes a real rename on disk; a filter's query
         was already live -- this just closes the box and leaves it applied.
         Clears the dirty-dot (C13) a pending rename set, same gate as
-        `_start_rename`."""
+        `_start_rename`. A rename to a dotfile (`fs._renaming_to_hidden`,
+        #75) doesn't commit straight away the first time through: it warns
+        (`_request_hidden_rename_confirm`) and returns with the box still
+        open, same as if Enter had never been pressed. `_hidden_rename_
+        confirmed` is that warning's own "Use '.'" bypassing straight back
+        into this method a second time, which is when the rename actually
+        commits."""
+        if self.edit_mode == "rename" and not self._hidden_rename_confirmed:
+            new_name = self.edit_text.strip()
+            target = self.rename_target
+            if (
+                target is not None
+                and new_name
+                and new_name != target.name
+                and _renaming_to_hidden(new_name)
+            ):
+                self._request_hidden_rename_confirm(target, new_name)
+                return
+        self._hidden_rename_confirmed = False
         was_renaming = self.edit_mode == "rename"
         if was_renaming:
             self._rename(self.rename_target, self.edit_text)
@@ -2192,7 +2267,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.message = f"can't get info: {exc}"
             return
         if node.is_dir:
-            ensure_loaded(node)
+            ensure_loaded(node, show_hidden=self.show_hidden)
             size_line = f"Contains: {len(node.children or [])} items"
         else:
             size_line = f"Size: {human_size(st.st_size)}"
@@ -2214,6 +2289,29 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.actions.show_overlay(
             "message_dialog",
             {"title": node.name, "body": "\n".join(lines), "buttons": buttons},
+        )
+
+    def _request_hidden_rename_confirm(self, target: Node, new_name: str) -> None:
+        """`_commit_edit`'s own guard: `new_name` would hide `target`
+        (`fs._renaming_to_hidden`). Doesn't refuse the way a path
+        separator or a bare-dots name does (`fs._invalid_rename_name`) --
+        a leading dot is a deliberate, common way to hide an entry on this
+        app's own terms (`Model.show_hidden`), not a typo -- so it warns
+        instead. "Use '.'" resolves through `_on_dialog_resolved` into
+        `_hidden_rename_confirmed = True` then a second `_commit_edit()`
+        call, which is this guard's own one-shot bypass; "Cancel" leaves
+        the rename box open exactly as it was -- unlike Escape
+        (`_cancel_edit`), which discards the whole edit."""
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": "Rename",
+                "body": f'"{new_name}" will be hidden.',
+                "buttons": [
+                    {"id": "cancel_hidden_rename", "label": "Cancel", "is_cancel": True},
+                    {"id": "use_dot", "label": 'Use "."', "is_default": True},
+                ],
+            },
         )
 
     def _request_delete(self, node: Node | None) -> None:
@@ -2266,7 +2364,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         open the tag-color picker on Get Info's own "tags" button (#54) --
         drop the pending target either way. Only one dialog is ever open at
         a time, so whichever pending target this wasn't for is already
-        `None`."""
+        `None`. "use_dot"/"cancel_hidden_rename" (#75,
+        `_request_hidden_rename_confirm`) need no pending target of their
+        own: the rename box's `rename_target`/`edit_text` are still sitting
+        there untouched, since `_commit_edit` returned early without
+        clearing them."""
         target = self._delete_target
         self._delete_target = None
         if button_id == "delete" and target is not None:
@@ -2275,6 +2377,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._get_info_target = None
         if info_target is not None and button_id == "tags":
             self._open_tag_picker(info_target)
+        if button_id == "use_dot":
+            self._hidden_rename_confirmed = True
+            self._commit_edit()
+        # "cancel_hidden_rename": nothing to do -- the rename box is
+        # already exactly as it was, same "keep editing" result Escape
+        # does not give.
 
     def _request_context_menu(self, node: Node | None) -> None:
         """Put up a context menu for `node` -- the folder being browsed
@@ -2404,6 +2512,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     _HOT_RELOAD_DEPENDENCY_MODULES = (
         "quadrafiles.fs",
         "quadrafiles.fmt",
+        "quadrafiles.model",
         "quadrafiles.places",
         "quadrafiles.tags",
         "quadrafiles.search",
@@ -2760,6 +2869,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             sidebar_visible=self.sidebar_visible,
             preview_visible=self.preview_visible,
             has_clipboard=self._clipboard is not None,
+            show_hidden=self.show_hidden,
+            show_extensions=self.show_extensions,
         )
         _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         return Column(menu_leaf, outer, gap=0.0)
