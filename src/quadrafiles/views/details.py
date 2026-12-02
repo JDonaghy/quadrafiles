@@ -144,6 +144,75 @@ def _sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
     return list(reversed(ordered)) if reverse else ordered
 
 
+def _row_list_key(folder: Node, sort_col: int, sort_reverse: bool, filter_text: str) -> tuple:
+    """Everything `_row_list`'s result depends on, for one `folder`: `folder`
+    and `folder.children` themselves (not their `id()`), so a reload --
+    which `load_children` always does by replacing the whole list with a
+    new one, never mutating it in place -- changes this key by itself, with
+    no separate cache-invalidation call needed anywhere a reload happens.
+    Holding the objects (not their addresses) matters because nothing else
+    keeps the *old* `children` list alive once `folder.children` is
+    reassigned: with only `id()`s recorded, that old list could be freed
+    and its address reused by an unrelated list before the next render,
+    which would make a stale key match again by accident. See
+    `_row_list_key_matches` for how this key must be compared -- never with
+    plain `==`. Also `FileManager.grid_window`'s own cache key (#74): a
+    window built against one `folder`/sort/filter combination is just as
+    stale as a row list built against it the moment any of these change,
+    since every index in it would otherwise point at a different row than
+    before."""
+    return (folder, folder.children, sort_col, sort_reverse, filter_text)
+
+
+def _row_list_key_matches(a: tuple, b: tuple) -> bool:
+    """Whether two `_row_list_key()` results describe the same cache entry.
+    The `folder`/`children` elements are compared with `is`, never `==`:
+    `Node` is a `@dataclass` with a generated field-by-field `__eq__` that
+    walks `children` (an O(n) tree, not the O(1) identity check a cache
+    lookup needs) and `parent` -- which points back up the tree, so `==`
+    on it would recurse into this same comparison on the way up and never
+    terminate. The remaining elements (sort column/direction, filter text)
+    are plain values and compare normally."""
+    return a[0] is b[0] and a[1] is b[1] and a[2:] == b[2:]
+
+
+def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: str) -> list[Node]:
+    """`folder`'s children, filtered and sorted for the details table --
+    memoized on `folder` itself (`Node._row_cache`, #74) so that repeating
+    the same (folder, sort, filter) combination -- as happens many times a
+    frame on a large folder: once from `FileManager._select_detail`/
+    `_activate_detail` handling the event that just fired, again from
+    `grid_leaf` painting the result -- re-sorts and re-filters at most
+    once, not every time something asks. A folder with 10,000 entries made
+    this the dominant per-keystroke cost before caching it (see
+    `scripts/perf.py`): sorting is `O(n log n)` and used to happen two or
+    three times for one arrow key. Correctness depends only on
+    `_row_list_key`'s own doc -- there is no separate "invalidate the
+    cache" call anywhere a reload/sort/filter change happens; a stale
+    entry's key just stops matching."""
+    key = _row_list_key(folder, sort_col, sort_reverse, filter_text)
+    cached = folder._row_cache
+    if cached is not None and _row_list_key_matches(cached[0], key):
+        return cached[1]
+    shown = _filter_children(folder.children or [], filter_text)
+    rows = _sort_children(shown, sort_col, sort_reverse)
+    folder._row_cache = (key, rows)
+    return rows
+
+
+# How many rows `grid_leaf` asks for before the engine's own `RowsRequested`
+# (#74) has had a chance to say how many it actually wants -- a first-guess
+# window, not a hard cap: a backend that's already laid out a much taller
+# table than this just asks for more immediately (within the same engine
+# step that triggered this render, before anything the caller can observe),
+# the same way scrolling past the end of an already-loaded window does.
+# Picked to comfortably cover a typical terminal/window's details pane
+# without reaching for `FileManager`'s own viewport metrics here -- a
+# wrong guess only costs one extra `RowsRequested` round trip, never a
+# correctness problem.
+_DEFAULT_GRID_WINDOW_ROWS = 100
+
+
 def details_table(
     folder: Node,
     index: int,
@@ -159,6 +228,8 @@ def details_table(
     where_for: Callable[[Node], str] | None = None,
     empty_note: str | None = None,
     modified_width_chars: float | None = None,
+    window_start: int | None = None,
+    window_total: int | None = None,
 ) -> dict:
     """The data_table descriptor for one opened folder's contents, as the
     content subtree of tab `index`. `children` is the rows' display order
@@ -200,7 +271,17 @@ def details_table(
     actually has to paint into right now -- `grid_leaf`'s own
     `_modified_column_width_cells`, or `None` for a direct caller (`--dump`,
     most tests) that doesn't care how the date narrows; see
-    `fmt.human_mtime`'s own doc for what it does with that number."""
+    `fmt.human_mtime`'s own doc for what it does with that number.
+    `window_start`/`window_total` (#74) are `grid_leaf`'s own virtualized-
+    window bookkeeping: when both are given, `children` is only the loaded
+    *slice* starting at `window_start` (not the whole filtered/sorted
+    list), and the returned descriptor carries an `items_window` the
+    engine uses to treat `selected_idx` and every row index in its own
+    events as absolute indices into `window_total` rows, requesting more
+    of them (`RowsRequested`) as the user scrolls or moves the cursor past
+    what's loaded -- see `FileManager._on_rows_requested`. `None` for a
+    direct caller (`--dump`, most tests) means no virtualization: `children`
+    is the whole list, same as before this existed."""
     table_id = f"fm:grid:{index}"
     columns = [
         {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
@@ -257,7 +338,7 @@ def details_table(
                 cells.append(_styled_text(where_for(child)))
             rows.append({"cells": cells})
 
-    return {
+    result = {
         "id": table_id,
         "columns": columns,
         "rows": rows,
@@ -274,6 +355,9 @@ def details_table(
         "striped": True,
         "column_overrides": [None] * len(columns) if column_overrides is None else column_overrides,
     }
+    if window_start is not None and window_total is not None:
+        result["items_window"] = {"start": window_start, "total": window_total}
+    return result
 
 
 def unreadable_leaf(folder: Node, widget_id: str) -> dict:
@@ -691,6 +775,43 @@ def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
     return width
 
 
+def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int, int]:
+    """`(start, count)` of the active tab's own virtualized window (#74):
+    `fm.model.grid_window`'s own slice if it's still for this exact `key`
+    (see `_row_list_key`'s own doc for what invalidates it), else a fresh
+    default window from the top. Re-centered on `focus_idx` (the selected
+    row's own absolute index, or `None`) only when `focus_idx` has
+    *changed* since the cached window was last built -- not merely because
+    it now falls outside that window. Without that distinction, a window
+    the engine itself just moved via `RowsRequested` (`FileManager.
+    _on_rows_requested` stores the selection it was built against the same
+    way) would get overridden right back onto the stale selection on the
+    very next render, since a real selection that's miles from the current
+    scroll position is the normal case once a user scrolls a large folder
+    away from it -- the main reason to virtualize at all. The keyboard
+    path still works: before any click has ever happened (`FileManager.
+    _on_grid_arrow`), moving `selected_file` straight from Python changes
+    `focus_idx` itself, which this *does* still chase. Clamped to stay in
+    range against `total` throughout -- a sort/filter change can shrink
+    `total` out from under a window that's otherwise still valid for the
+    same `key` (narrowing a filter while scrolled near the bottom, say)."""
+    cached = fm.model.grid_window
+    if cached is not None and _row_list_key_matches(cached[0], key):
+        start, count, last_focus = cached[1], cached[2], cached[3]
+    else:
+        start, count, last_focus = 0, min(total, _DEFAULT_GRID_WINDOW_ROWS), None
+    if (
+        focus_idx is not None
+        and focus_idx != last_focus
+        and not (start <= focus_idx < start + count)
+    ):
+        start = max(0, focus_idx - count // 2)
+    start = max(0, min(start, total - 1))
+    count = max(1, min(count, total - start))
+    fm.model.grid_window = (key, start, count, focus_idx)
+    return start, count
+
+
 def grid_leaf(fm, index: int, folder: Node) -> dict:
     """The data_table (or, for a folder that failed to load,
     `unreadable_leaf`) subtree for tab `index`'s own folder."""
@@ -715,16 +836,39 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
         children.index(fm.selected_file) if is_active and fm.selected_file in children else None
     )
     search = _search_of(folder)
+    total = len(children)
+    # Virtualization (#74) only applies to the active tab's own table --
+    # an inactive tab is never painted this frame (`details_pane` only
+    # ever builds the active tab's own `grid_leaf`), so there is no window
+    # to maintain for one. `total` can be 0 (an empty or fully-filtered
+    # folder); `_grid_window` assumes at least one row exists. And only
+    # when the window would actually leave rows out: `items_window` isn't
+    # a free no-op wire-shape change on a small folder -- the installed
+    # quadraui build's own type-to-jump handling behaves differently once
+    # a `DataTable` carries one at all, even a window that already covers
+    # every row (`tests/test_grid_arrows.py`'s own regression coverage) --
+    # so a folder that already fits in one window skips `items_window`
+    # entirely rather than sending an always-"whole collection" one.
+    window_start = window_total = None
+    windowed_children = children
+    if is_active and total:
+        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text)
+        start, count = _grid_window(fm, key, total, selected_idx)
+        if start > 0 or count < total:
+            windowed_children = children[start : start + count]
+            window_start, window_total = start, total
     return {
         "id": f"fm:grid:{index}",
         "data_table": details_table(
             folder,
             index,
-            children=children,
+            children=windowed_children,
             sort_col=fm.sort_col,
             sort_reverse=fm.sort_reverse,
             selected_idx=selected_idx,
             has_focus=is_active and fm.table_focus and not fm.edit_mode,
+            window_start=window_start,
+            window_total=window_total,
             nerd_fonts_enabled=fm._nerd_fonts_enabled,
             column_overrides=(
                 fm.column_overrides

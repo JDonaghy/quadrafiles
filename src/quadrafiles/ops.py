@@ -105,7 +105,11 @@ class _OpsMixin:
         _reparent_paths(node)
         parent = node.parent
         if parent is not None and parent.children is not None:
-            parent.children.sort(key=_sort_key)
+            # A fresh list, not an in-place `.sort()`: `views/details.py`'s
+            # row cache invalidates on `id(folder.children)` changing, the
+            # same way `_add_child`/`_remember`/`_forget` already replace the
+            # list rather than mutate it in place.
+            parent.children = sorted(parent.children, key=_sort_key)
         self.message = f"renamed to {new_name}"
 
     def _new_folder(self) -> None:

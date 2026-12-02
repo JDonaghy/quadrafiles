@@ -40,3 +40,9 @@ packages = ["src/quadrafiles"]
 # virtualenv -- not a successful install of this project on top of it.
 testpaths = ["tests"]
 pythonpath = ["src"]
+# `slow` (#74): a 10,000-entry synthetic tree built fresh per test --
+# `-m "not slow"` (this default) keeps a bare `pytest -q` the fast suite
+# CLAUDE.md promises; `pytest -m slow` (or `-m ""` for everything) is the
+# way to actually run `tests/test_perf.py`.
+markers = ["slow: builds/exercises a large synthetic tree; excluded by default"]
+addopts = "-m 'not slow'"
