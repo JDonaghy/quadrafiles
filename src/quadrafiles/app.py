@@ -1670,12 +1670,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         default window on its very next render regardless. Recording the
         request under the exact same cache key `grid_leaf` builds its
         window from (`views.details._row_list_key`) is what makes the next
-        render actually use it instead of silently recomputing a default."""
+        render actually use it instead of silently recomputing a default.
+        The stored `focus_idx` is the *current* selection, not `None`: this
+        request came from the engine's own scroll/cursor, not from the
+        selection moving, so `views.details._grid_window` must see the same
+        `focus_idx` next render that it would compute now, or it would read
+        this as "the selection just changed" and snap the window straight
+        back onto it."""
         if not self.open or widget_id != f"fm:grid:{self.active_tab}":
             return
         folder = self.cursor
         key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text)
-        self.model.grid_window = (key, start, count)
+        children = self._visible_children(folder)
+        focus_idx = children.index(self.selected_file) if self.selected_file in children else None
+        self.model.grid_window = (key, start, count, focus_idx)
 
     def _on_header_clicked(self, col: int) -> None:
         """A details-table header click: sort by that column, or reverse the

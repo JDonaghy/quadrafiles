@@ -343,11 +343,16 @@ class _FolderSnapshot:
             return False
         prev_quick, prev_full = self._signatures[path]
         quick = _folder_quick_signature(path)
-        if quick != prev_quick:
-            return True
         if prev_full is not None and _full_stat_affordable(quick):
+            # Small enough for the full per-entry pass to be the sole
+            # judge, same as before #74 existed: the quick signature's own
+            # directory mtime changes on dotfile churn too (`.DS_Store`
+            # rewrites, `.git` working) -- see its own doc -- and within
+            # this limit there's no need to let that trigger a visible
+            # refresh the full signature itself would veto, the same way a
+            # hidden-only change already doesn't above the limit.
             return _folder_signature(path) != prev_full
-        return False
+        return quick != prev_quick
 
 
 def _is_under(path: Path, ancestor: Path) -> bool:

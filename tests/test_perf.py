@@ -108,6 +108,24 @@ def test_fs_watch_stays_cheap_on_a_huge_unchanged_folder(huge_tree):
     assert elapsed_ms < 200, f"fs_watch_if_changed took {elapsed_ms:.1f}ms on {N_FILES} unchanged entries"
 
 
+def test_fs_watch_ignores_dotfile_churn_within_the_full_stat_limit(tmp_path):
+    """Below `fs._FULL_STAT_WATCH_LIMIT`, the per-entry full signature stays
+    the sole judge of "changed" (#74 review): the cheap (dir mtime, entry
+    count) quick signature changes on a dotfile add/remove too (`fs.
+    _folder_quick_signature`'s own doc), but a small folder can afford the
+    full per-entry pass every tick, exactly as it could before this issue's
+    virtualization work existed, so that churn must not read as a change
+    the way it already doesn't above the limit."""
+    (tmp_path / "readme.txt").write_text("hello")
+    fm = FileManager(tmp_path, width=120, height=30, sections=[])
+    fm.enable_fs_watch(interval=None)
+    assert fm.fs_watch_if_changed() is False  # baseline
+
+    (tmp_path / ".DS_Store").write_text("junk")
+
+    assert fm.fs_watch_if_changed() is False, "a dotfile add alone should not trigger a visible refresh"
+
+
 # A folder just over `_details._DEFAULT_GRID_WINDOW_ROWS` -- big enough that
 # `grid_leaf` actually engages `items_window` (see its own doc: a folder
 # that fits in one window skips it entirely), small enough to build
@@ -138,3 +156,28 @@ def test_rows_requested_updates_the_window_for_the_next_frame(windowed_tree):
     second = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
     assert second["items_window"] == {"start": 40, "total": _WINDOWED_FILES}
     assert len(second["rows"]) == 60
+
+
+def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
+    """A selection sitting inside the *first* default window must not pull
+    the engine's own later `RowsRequested` scroll back onto it on the next
+    render (#74 review): `views.details._grid_window` only re-centers when
+    the selection itself has changed since the window was last built, never
+    just because it now falls outside that window -- otherwise scrolling a
+    large folder away from a selected row would snap straight back every
+    frame, which is the whole point of virtualizing it."""
+    fm = FileManager(windowed_tree, width=120, height=30, sections=[])
+    _details.grid_leaf(fm, fm.active_tab, fm.cursor)  # seed the default window
+
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 5}}]})
+    _details.grid_leaf(fm, fm.active_tab, fm.cursor)  # record focus_idx=5 next to the window
+
+    # Scroll far past the selection -- the engine's own ask, independent of
+    # the still-selected row 5.
+    fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 120, "count": 30}})
+    fm.app.step()
+
+    after_scroll = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
+    assert after_scroll["items_window"]["start"] == 120, (
+        "the requested window should stick instead of snapping back onto the unchanged selection"
+    )

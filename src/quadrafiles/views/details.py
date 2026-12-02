@@ -760,29 +760,36 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
     """`(start, count)` of the active tab's own virtualized window (#74):
     `fm.model.grid_window`'s own slice if it's still for this exact `key`
     (see `_row_list_key`'s own doc for what invalidates it), else a fresh
-    default window from the top. Either way, re-centered on `focus_idx`
-    (the selected row's own absolute index, or `None`) first if that falls
-    outside the window -- `RowsRequested` only arrives once the *engine*
-    is moving its own cursor/scroll, which needs real engine focus from a
-    prior mouse click (`tests/test_grid_arrows.py`'s own module doc); the
-    far more common keyboard path, before any click has ever happened
-    (`FileManager._on_grid_arrow`), moves `selected_file` straight from
-    Python with no `DataTable` event in between at all, so nothing would
-    ever ask for more rows as the selection scrolls past whatever's
-    currently loaded without this. Clamped to stay in range against
-    `total` throughout -- a sort/filter change can shrink `total` out from
-    under a window that's otherwise still valid for the same `key`
-    (narrowing a filter while scrolled near the bottom, say)."""
+    default window from the top. Re-centered on `focus_idx` (the selected
+    row's own absolute index, or `None`) only when `focus_idx` has
+    *changed* since the cached window was last built -- not merely because
+    it now falls outside that window. Without that distinction, a window
+    the engine itself just moved via `RowsRequested` (`FileManager.
+    _on_rows_requested` stores the selection it was built against the same
+    way) would get overridden right back onto the stale selection on the
+    very next render, since a real selection that's miles from the current
+    scroll position is the normal case once a user scrolls a large folder
+    away from it -- the main reason to virtualize at all. The keyboard
+    path still works: before any click has ever happened (`FileManager.
+    _on_grid_arrow`), moving `selected_file` straight from Python changes
+    `focus_idx` itself, which this *does* still chase. Clamped to stay in
+    range against `total` throughout -- a sort/filter change can shrink
+    `total` out from under a window that's otherwise still valid for the
+    same `key` (narrowing a filter while scrolled near the bottom, say)."""
     cached = fm.model.grid_window
     if cached is not None and cached[0] == key:
-        start, count = cached[1], cached[2]
+        start, count, last_focus = cached[1], cached[2], cached[3]
     else:
-        start, count = 0, min(total, _DEFAULT_GRID_WINDOW_ROWS)
-    if focus_idx is not None and not (start <= focus_idx < start + count):
+        start, count, last_focus = 0, min(total, _DEFAULT_GRID_WINDOW_ROWS), None
+    if (
+        focus_idx is not None
+        and focus_idx != last_focus
+        and not (start <= focus_idx < start + count)
+    ):
         start = max(0, focus_idx - count // 2)
     start = max(0, min(start, total - 1))
     count = max(1, min(count, total - start))
-    fm.model.grid_window = (key, start, count)
+    fm.model.grid_window = (key, start, count, focus_idx)
     return start, count
 
 

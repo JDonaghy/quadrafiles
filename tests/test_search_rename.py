@@ -233,6 +233,29 @@ def test_f2_renaming_a_folder_updates_children_paths_too(sample_tree):
     assert child.path == sample_tree / "gamma" / "notes.txt"
 
 
+def test_f2_rename_moves_the_row_to_its_new_sorted_position(sample_tree):
+    """A rename that changes sort order must be reflected immediately, not
+    just the name in place: `_rename` replaces `parent.children` with a
+    freshly sorted list (rather than sorting the existing one in place) so
+    `views.details._row_list`'s memoized cache -- keyed on `id(folder.
+    children)` -- actually invalidates. `alpha` (a dir) renamed to `zzz`
+    still sorts before the `readme.txt` file (dirs always come first,
+    `fs._sort_key`), but alphabetically after `beta` now."""
+    fm = FileManager(sample_tree)
+    assert _listing(fm) == ["alpha", "beta", "readme.txt"]
+    alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # select alpha
+    assert fm.selected_file is alpha
+
+    fm.step(_key_event(F2_KEY))
+    for _ in range(len("alpha")):
+        fm.step(_key_event(BACKSPACE_KEY))
+    _type(fm, "zzz")
+    fm.step(_key_event(ENTER_KEY))
+
+    assert _listing(fm) == ["beta", "zzz", "readme.txt"]
+
+
 # --- non-key events during an open filter/rename box ----------------------
 
 
