@@ -86,6 +86,46 @@ def _codicon_glyph(node: Node) -> str:
     return _CODICON_FILE_GLYPH
 
 
+def _stem(name: str) -> str:
+    """`name` with its extension (everything from the last `.` on) dropped,
+    for `Model.show_extensions` off -- not `pathlib.PurePath.stem`, which
+    treats a leading dot as the whole name having no stem at all (`.bashrc`
+    -> `.bashrc`, true, but also `.tar.gz` -> `.tar`, keeping the `.gz` --
+    this app only ever hides the *last* extension, same as Explorer/Finder
+    do). A dot with nothing before it (a dotfile, or `"."`/`".."`, though
+    neither reaches here as a row) has no extension to hide -- the whole
+    name is the stem."""
+    dot = name.rfind(".")
+    return name if dot <= 0 else name[:dot]
+
+
+def _extension_collisions(children: list[Node]) -> frozenset[str]:
+    """Names (lowercased) that must keep their extension even with
+    `Model.show_extensions` off: a file whose stem (`_stem`) collides,
+    case-insensitively, with another file or a directory's name in the
+    same listing -- Finder's own rule for when hiding an extension would
+    make two different entries look identical. Directories are included
+    as collision targets (never as entries needing their own extension
+    un-hidden: `_stem` is never applied to one) since a folder named like
+    a file's stem is just as real a collision."""
+    stems: dict[str, list[Node]] = {}
+    for child in children:
+        key = (child.name if child.is_dir else _stem(child.name)).lower()
+        stems.setdefault(key, []).append(child)
+    return frozenset(
+        child.name.lower() for group in stems.values() if len(group) > 1 for child in group if not child.is_dir
+    )
+
+
+def _display_name(node: Node, *, show_extensions: bool, collisions: frozenset[str]) -> str:
+    """`node`'s own Name-cell text once extension-hiding is applied: the
+    real name for a directory (nothing to hide), for `show_extensions`, or
+    for a name `collisions` says must keep it; `_stem` otherwise."""
+    if node.is_dir or show_extensions or node.name.lower() in collisions:
+        return node.name
+    return _stem(node.name)
+
+
 def _filter_children(children: list[Node], query: str) -> list[Node]:
     """`children` narrowed to those whose name contains `query`
     (case-insensitive); an empty/blank query matches everything."""
@@ -230,6 +270,7 @@ def details_table(
     modified_width_chars: float | None = None,
     window_start: int | None = None,
     window_total: int | None = None,
+    show_extensions: bool = True,
 ) -> dict:
     """The data_table descriptor for one opened folder's contents, as the
     content subtree of tab `index`. `children` is the rows' display order
@@ -281,7 +322,18 @@ def details_table(
     of them (`RowsRequested`) as the user scrolls or moves the cursor past
     what's loaded -- see `FileManager._on_rows_requested`. `None` for a
     direct caller (`--dump`, most tests) means no virtualization: `children`
-    is the whole list, same as before this existed."""
+    is the whole list, same as before this existed. `show_extensions`
+    (#75) off hides a file's extension in its Name cell (`_display_name`)
+    except where `_extension_collisions` says a sibling would otherwise
+    display identically -- collisions are checked against `folder.children`
+    as a whole, not just `children`/the painted window, so a collision
+    with a row the filter/virtualization hid from this call still keeps
+    its extension rather than momentarily losing it. A row for a `Node`
+    with `hidden=True` (shown at all only because `Model.show_hidden` was
+    on when it was loaded, see `fs.load_children`) paints `"decoration":
+    "Muted"`, the same dim-text treatment the empty/no-matches placeholder
+    rows above already use, so a shown dotfile/hidden entry reads as
+    secondary rather than identical to an ordinary row."""
     table_id = f"fm:grid:{index}"
     columns = [
         {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
@@ -312,8 +364,10 @@ def details_table(
             {"cells": [_styled_text(n), *[blank] * (len(columns) - 1)], "decoration": "Muted"} for n in notes
         ]
     else:
+        collisions = _extension_collisions(all_children)
         rows = []
         for child in shown:
+            display_name = _display_name(child, show_extensions=show_extensions, collisions=collisions)
             # No trailing "/" -- real Finder/Explorer/Nautilus details
             # grids don't paint one either; a folder row is already
             # distinguished by the Kind cell and (with a Nerd Font) its
@@ -321,9 +375,9 @@ def details_table(
             if nerd_fonts_enabled:
                 # A type-specific marker (media/PDF/JSON/code/...), not just
                 # folder-or-file -- see `_codicon_glyph`.
-                name = f"{_codicon_glyph(child)} {child.name}"
+                name = f"{_codicon_glyph(child)} {display_name}"
             else:
-                name = child.name
+                name = display_name
             if child.is_dir:
                 size = human_folder_size(len(child.children) if child.children is not None else None)
             else:
@@ -336,7 +390,10 @@ def details_table(
             cells = [{"spans": name_spans}, _styled_text(size), _styled_text(modified), _styled_text(kind)]
             if where_for is not None:
                 cells.append(_styled_text(where_for(child)))
-            rows.append({"cells": cells})
+            row = {"cells": cells}
+            if child.hidden:
+                row["decoration"] = "Muted"
+            rows.append(row)
 
     result = {
         "id": table_id,
@@ -887,6 +944,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             ),
             empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
             modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
+            show_extensions=fm.show_extensions,
         ),
     }
 

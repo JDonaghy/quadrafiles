@@ -7,7 +7,12 @@ run loop's own thread, moves them into the tab (`FileManager.
 _drain_searches`). Two scopes, Finder's own: the folder the search started
 from (walk its subfolders -- every OS, and what the test suite drives) and
 "This Mac" (Spotlight's `mdfind`, macOS only). Both match names only,
-case-insensitively, and skip dotfiles the same way `load_children` does.
+case-insensitively, and skip dotfiles unless `Model.show_hidden` was on
+when the search started (`SearchState.show_hidden`, #75) -- a snapshot,
+not a live read: a search already running keeps whichever value it
+started with even if the toggle flips mid-search, the same "no reach back
+into live `FileManager` state" story the rest of this module's worker-
+thread design already follows.
 
 Results are *detached* `Node`s (`parent is None`): giving each one a real
 parent chain would mean `_node_for` reading every ancestor directory on the
@@ -49,11 +54,15 @@ class SearchState:
     `finished` once it has drained a `done` search, which tells the worker to
     stop re-posting its final wake."""
 
-    def __init__(self, query: str, scope: str, root: Node, node: Node) -> None:
+    def __init__(self, query: str, scope: str, root: Node, node: Node, *, show_hidden: bool = False) -> None:
         self.query = query
         self.scope = scope
         self.root = root  # the folder the search was started from
         self.node = node  # the search tab's own node
+        # `Model.show_hidden` at the moment this search started -- a
+        # snapshot the worker thread reads with no further synchronization
+        # needed, since nothing ever writes it again after `__init__`.
+        self.show_hidden = show_hidden
         self.lock = threading.Lock()
         self.pending: list[Node] = []
         self.done = False
@@ -85,16 +94,25 @@ def _result_node(path: Path) -> Node | None:
     )
 
 
-def _walk_matches(root: Path, query: str) -> Iterator[Path]:
-    """Every non-dot entry below `root` whose name contains `query`
-    (case-insensitive), breadth of each folder before its subfolders. Dot
-    folders aren't descended into, symlinked folders aren't followed, and an
+def _walk_matches(root: Path, query: str, *, show_hidden: bool = False) -> Iterator[Path]:
+    """Every entry below `root` whose name contains `query`
+    (case-insensitive), breadth of each folder before its subfolders.
+    Dotfiles/dot folders are skipped -- and dot folders not descended
+    into at all -- unless `show_hidden`; this only applies the plain
+    dotfile rule, not the fuller `fs._is_hidden` (Windows attributes,
+    macOS flags, a Nautilus `.hidden` list): a per-entry `stat()`/`.hidden`
+    read for every file a whole-subtree walk visits is a cost the active
+    folder's own single-level `load_children` doesn't pay, so this search
+    worker doesn't either. Symlinked folders aren't followed, and an
     unreadable folder is skipped rather than ending the search."""
     q = query.lower()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        if not show_hidden:
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            filenames = [f for f in filenames if not f.startswith(".")]
+        dirnames.sort()
         base = Path(dirpath)
-        for name in [*dirnames, *sorted(f for f in filenames if not f.startswith("."))]:
+        for name in [*dirnames, *sorted(filenames)]:
             if q in name.lower():
                 yield base / name
 
@@ -133,15 +151,15 @@ def _search_worker(state: SearchState, waker, spotlight: Callable[[str], Iterabl
     if state.scope == SEARCH_SCOPE_MAC and spotlight is not None:
         source = (Path(p) for p in spotlight(state.query) if p)
     else:
-        source = _walk_matches(state.root.path, state.query)
+        source = _walk_matches(state.root.path, state.query, show_hidden=state.show_hidden)
     count = 0
     last_post = 0.0
     try:
         for path in source:
             if state.cancel.is_set():
                 return
-            if any(part.startswith(".") for part in path.parts):
-                continue  # Spotlight returns dotfiles; the app never lists them
+            if not state.show_hidden and any(part.startswith(".") for part in path.parts):
+                continue  # Spotlight returns dotfiles; respect the toggle same as a folder walk does
             node = _result_node(path)
             if node is None:
                 continue

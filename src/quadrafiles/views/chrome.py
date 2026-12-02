@@ -47,13 +47,22 @@ MENU_EDIT_PASTE_ID = "edit:paste"
 MENU_VIEW_ID = "menu:view"
 MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
+MENU_VIEW_HIDDEN_ID = "view:hidden"
+MENU_VIEW_EXTENSIONS_ID = "view:extensions"
 MENU_WINDOW_ID = "menu:window"
 MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
 MENU_WINDOW_NEXT_TAB_ID = "window:next_tab"
 MENU_WINDOW_PREV_TAB_ID = "window:prev_tab"
 
 
-def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bool) -> dict:
+def _menu_bar(
+    *,
+    sidebar_visible: bool,
+    preview_visible: bool,
+    has_clipboard: bool,
+    show_hidden: bool = False,
+    show_extensions: bool = True,
+) -> dict:
     """The `menu_bar` leaf for `app.py`'s own topmost strip. Rebuilt every
     frame (like the now-removed toolbar used to be) since an item's own
     label/`disabled` state depends on live state.
@@ -66,7 +75,12 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
     from the chord that actually fires it. `None` where a command has no
     chord in this context (every `Accelerator` field is `NotRequired`/
     `Optional` on the wire -- a bare `None` here paints no hint at all,
-    same as the field being absent)."""
+    same as the field being absent). `show_hidden`/`show_extensions`
+    (#75) default to `Model`'s own defaults so a direct caller that
+    doesn't pass them still gets the label a fresh session would show;
+    "Show Filename Extensions" has no chord of its own to show (unlike
+    "Show Hidden Files", which reuses `fm:accel:show_hidden`'s own
+    Alt-.)."""
     return {
         "id": MENU_BAR_ID,
         "menu_bar": {
@@ -121,6 +135,17 @@ def _menu_bar(*, sidebar_visible: bool, preview_visible: bool, has_clipboard: bo
                         {
                             "id": MENU_VIEW_PREVIEW_ID,
                             "label": _styled_text("Hide Preview" if preview_visible else "Show Preview"),
+                        },
+                        {
+                            "id": MENU_VIEW_HIDDEN_ID,
+                            "label": _styled_text("Hide Hidden Files" if show_hidden else "Show Hidden Files"),
+                            "key_equivalent": keymap.key_equivalent("fm:accel:show_hidden"),
+                        },
+                        {
+                            "id": MENU_VIEW_EXTENSIONS_ID,
+                            "label": _styled_text(
+                                "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
+                            ),
                         },
                     ],
                 },

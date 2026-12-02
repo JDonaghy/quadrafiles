@@ -106,6 +106,18 @@ class Model:
     # Copy/Paste clipboard: an in-app buffer, not the OS clipboard.
     clipboard: "Node | None" = None
 
+    # Finder-style view options (global, not per-tab/folder). `show_hidden`
+    # gates every `load_children`/search call this app makes (`fs.py`'s own
+    # dotfile/Windows-attribute/macOS-flag/Nautilus `.hidden` rules) --
+    # toggled by the keymap's Alt-. chord and View > Show Hidden Files
+    # (`FileManager._toggle_show_hidden`). `show_extensions` only affects
+    # the details table's own Name cell (`views.details.details_table`);
+    # off, a name's extension is hidden unless a sibling would otherwise
+    # display identically. Neither persists across a restart yet -- both
+    # are per-session until settings persistence lands.
+    show_hidden: bool = False
+    show_extensions: bool = True
+
     # Transient status-bar hint.
     message: str = ""
 
