@@ -21,7 +21,7 @@ import mimetypes
 import sys
 from typing import Callable
 
-from quadraui.app import Split, StatusBar
+from quadraui.app import Column, Split, StatusBar
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _natural_key, _sort_key
@@ -504,11 +504,11 @@ _PREVIEW_HEADER_RESERVED_CELLS = 2 + 3  # MIN_GAP_CELLS + " × " -- see the head
 # `quadraui.app.nodes._sized` already uses for `size`/`min`/`max`. Every
 # value is "surface-native pixels": rounded up to a whole pixel on a real
 # pixel backend, and to whole terminal cells on the TUI, against the
-# engine's own 8x16 nominal-cell-size fallback. `_PANE_PADDING_PX`/
-# `_PANE_GAP_PX` are `8.0` -- exactly `_NOMINAL_CELL_PX_WIDTH` horizontally,
-# but half of `_NOMINAL_CELL_PX_HEIGHT` vertically -- so `math.ceil` rounds
-# both up to exactly one TUI row/column on every edge/gap either way, while
-# staying a modest, VS-Code-ish inset on a real pixel backend.
+# engine's own 8x16 nominal-cell-size fallback. Horizontal only --
+# `app.py`'s own `_BODY_PADDING` zeroes the vertical half of `fm:split`'s
+# own padding; there's no vertical `gap`/`padding` left anywhere in this
+# app any more (every chrome bar that used to need one is a `Column`
+# child now, sized by `_fixed_size_px` below instead, not a `Split` pane).
 _NOMINAL_CELL_PX_WIDTH = 8.0
 _NOMINAL_CELL_PX_HEIGHT = 16.0
 
@@ -531,12 +531,25 @@ def _quantise_cols(px: float, char_width: float) -> float:
     return math.ceil(px / _NOMINAL_CELL_PX_WIDTH)
 
 
-def _quantise_rows(px: float, line_height: float) -> float:
-    """`_quantise_cols`'s vertical counterpart, against `quantise_vertical`
-    and `_NOMINAL_CELL_PX_HEIGHT`."""
+def _fixed_size_px(value: float, line_height: float) -> int:
+    """A `Column`/`Row` child's `size={"Fixed": px}` is typed `u16` and
+    read by the engine as a nominal *wire pixel* count, quantised the
+    same "surface-native pixels" way `padding`/`gap` are (`_quantise_cols`'s
+    own doc) -- it is **not** already in the viewport's own vertical unit
+    the rest of this app measures rows in (`line_height`/
+    `chrome_line_height`/`self.height`), confirmed empirically: asking
+    for one row with a bare `{"Fixed": 1}` on the TUI painted only a
+    sliver, not a whole row (1 wire pixel is nowhere near the engine's
+    own 16px nominal row height). `value` is already in that row unit --
+    a bare `1.0` is one TUI row, `fm._chrome_line_height` is one chrome
+    row, `3 * fm._line_height` is three plain rows -- and this converts
+    it the other way: unchanged on a real pixel backend (`line_height >
+    1.0`, where a "row-equivalent" already *is* a wire pixel count),
+    scaled up by the engine's own 16px nominal row height on the TUI,
+    where it's a bare row count instead."""
     if line_height > 1.0:
-        return math.ceil(px)
-    return math.ceil(px / _NOMINAL_CELL_PX_HEIGHT)
+        return round(value)
+    return round(value * _NOMINAL_CELL_PX_HEIGHT)
 
 
 def _ellipsize(name: str, max_chars: int) -> str:
@@ -735,58 +748,55 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
 
 
 def details_pane(fm) -> dict:
-    """The body split's second pane: a one-row `tab_bar` (one tab per
-    browsing location) over the active tab's address bar, over its
-    folder's data_table -- each bar held to one chrome row by `first_min`.
-    A raw `tab_bar` leaf rather than the `tabs` layout node, whose TUI
-    strip reserves two blank rows under the tab labels
-    (JDonaghy/quadraui#2446); only the active tab's content exists, which
-    is all either one paints. Both splits here carry only `first_min`/
-    `second_min` -- no `padding`/`gap` -- so both use the typed `Split`
-    node."""
-    header_rows = fm._chrome_line_height / fm._line_height
-    available = max(3.0, float(fm._tree_capacity()))
+    """The body split's second pane: the active tab's address bar over its
+    folder's data_table, with the tab strip above both of those once
+    there's more than one open tab -- Finder/Explorer both drop a
+    one-tab strip entirely rather than painting a single always-active
+    label nobody can click anything useful on. A plain `Column`, not a
+    `Split`: none of these bars is user-resizable (only `fm:split`/
+    `fm:detail_split`, the sidebar and preview dividers, are), and every
+    `Split` -- even one with no `gap` set -- still reserves a whole row
+    for its own drag-handle divider on the TUI (confirmed by counting the
+    real painted screen, same as `_tree_capacity`'s own doc), which a
+    `Column` never does. `chrome.tab_bar`/`chrome.address_bar` each get a
+    `size={"Fixed": ...}` of exactly one chrome row (`_fixed_size_px`) so
+    the table gets every row neither one needs."""
+    header_px = _fixed_size_px(fm._chrome_line_height, fm._line_height)
     i = fm.active_tab
     folder = fm.cursor
-    addr_split = Split(
-        chrome.address_bar(fm, i, folder),
-        grid_leaf(fm, i, folder),
-        id="fm:addr_split",
-        orientation="vertical",  # address bar over the listing
-        ratio=header_rows / available,
-        first_min=header_rows,
-        second_min=1.0,
-    )
-    return Split(
-        chrome.tab_bar(fm),
-        addr_split,
-        id="fm:tab_split",
-        orientation="vertical",  # tab strip over the active tab
-        ratio=header_rows / available,
-        first_min=header_rows,
-        second_min=1.0,
-    )
+    address_bar = chrome.address_bar(fm, i, folder)
+    address_bar.layout["size"] = {"Fixed": header_px}
+    grid = grid_leaf(fm, i, folder)
+    if len(fm.open) <= 1:
+        return Column(address_bar, grid, gap=0.0)
+    tab_bar = chrome.tab_bar(fm)
+    tab_bar["size"] = {"Fixed": header_px}
+    return Column(tab_bar, address_bar, grid, gap=0.0)
 
 
 def preview_column_width_cells(fm) -> float:
     """Cell width of the preview column (header + content): the
-    viewport's share left after the tree pane (`ratio`) and the
-    details pane (`preview_ratio` of what's left) are taken out --
-    the complementary fraction to `_hover_anchor_and_payload`'s own
-    details-pane width. Also deducts `fm:split`'s right-edge `padding`
-    (this pane is the rightmost thing on screen, so only the right edge
-    touches it) and `fm:detail_split`'s own `gap` (between it and the
-    details pane next to it), both quantised the same way
-    `_hover_anchor_and_payload`'s own insets are -- left out, this would
-    over-count by those two cells and budget a header name a few
-    characters longer than the column can actually paint. Still
-    doesn't account for the two splits' own divider columns, same as
-    before this pane got any padding/gap."""
+    viewport's share left after the tree pane (`ratio`, only taken out
+    while `fm.sidebar_visible` -- dropped, same as `_grid_pane_width_cells`'s
+    own `if fm.sidebar_visible` branch, whenever the sidebar is hidden,
+    whether by an explicit toggle or the auto-hide rule `sidebar_visible`'s
+    own doc describes) and the details pane (`preview_ratio` of what's
+    left) are taken out -- the complementary fraction to
+    `_hover_anchor_and_payload`'s own details-pane width. Also deducts
+    `fm:split`'s right-edge `padding` (this pane is the rightmost thing on
+    screen, so only the right edge touches it) and `fm:detail_split`'s
+    own `gap` (between it and the details pane next to it), both
+    quantised the same way `_hover_anchor_and_payload`'s own insets are --
+    left out, this would over-count by those two cells and budget a
+    header name a few characters longer than the column can actually
+    paint. Still doesn't account for the two splits' own divider columns,
+    same as before this pane got any padding/gap."""
     right_padding = _quantise_cols(_PANE_PADDING_PX, fm._char_width)
     detail_gap = _quantise_cols(_PANE_GAP_PX, fm._char_width)
+    tree_fraction = (1.0 - fm.ratio) if fm.sidebar_visible else 1.0
     return max(
         1.0,
-        (1.0 - fm.ratio) * (1.0 - fm.preview_ratio) * fm._viewport_width
+        tree_fraction * (1.0 - fm.preview_ratio) * fm._viewport_width
         - right_padding
         - detail_gap,
     )
@@ -842,19 +852,25 @@ def preview_pane(fm) -> dict:
     header always gets exactly one *chrome* row (`chrome_line_height`
     -- VS Code's own 22px status/row pitch on a real pixel backend,
     one TUI cell either way, not a hard `1.0`-row assumption) and the
-    content gets the rest of the shared row band (`_tree_capacity`) --
-    the same `first_min`/`second_min` floor-at-a-line-count trick
-    `app.py`'s own outer split already uses for its own status bar, just
-    with the fixed pane on top instead of the bottom. Only `first_min`/
+    content gets the rest of the shared row band (`_tree_capacity`).
+    Unlike the chrome bars `details_pane`'s own doc moved onto a
+    `Column` (never user-resizable, so a fixed `size` is all they ever
+    needed), this one stays a typed `Split` with a `first_min`/
+    `second_min` floor-at-a-line-count instead: the preview's own ×
+    close control lives in this header, but nothing here is a drag
+    handle either, so the choice is really just "whichever one `_render`
+    reached for first" -- not a correctness difference, since
+    `_tree_capacity`'s own doc already counts this split's divider row
+    into `_preview_content_capacity`'s `- 2`. Only `first_min`/
     `second_min` here -- no `padding`/`gap` -- so this uses the typed
     `Split` node.
 
     `total_rows` is the band `_tree_capacity` measures; `available` is
-    one row less than that, since this split (like the outer one) gets
-    its own divider row free, on top of whatever its two panes get --
-    `ratio` has to target that reduced space, not `total_rows` itself,
-    or the header would end up taller than intended. `second_min`
-    matches `_preview_content_capacity`'s own `- 2` on the TUI, where
+    one row less than that, since this split gets its own divider row
+    free, on top of whatever its two panes get -- `ratio` has to target
+    that reduced space, not `total_rows` itself, or the header would end
+    up taller than intended. `second_min` matches
+    `_preview_content_capacity`'s own `- 2` on the TUI, where
     `header_rows` is exactly `1.0`; on a real pixel backend the two can
     differ by a fraction of a row, since `header_rows` there is
     `chrome_line_height / line_height` rather than a flat `1`."""

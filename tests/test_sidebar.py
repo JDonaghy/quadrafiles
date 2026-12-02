@@ -93,16 +93,21 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
 
     assert fm.cursor.name == "beta"
     assert fm._sidebar_selected_index(entries) is None
-    # `_render()` returns a typed `Split` `Node`, not a wire dict -- a
+    # `_render()` returns a typed `Column` `Node`, not a wire dict -- a
     # `Node`'s own named children live on `.children`, not as subscript
-    # keys (`_walk` resolves those into the wire shape's `"first"`/
-    # `"second"` keys only once it builds the dict `App` actually sends;
-    # `_render()`'s own return value is one step before that). Past the
-    # menu bar (`second`), past the status split (`.children["first"]`),
-    # into the sidebar|details split (`.children["first"]`) to the tree
-    # leaf itself -- now a typed `Tree` `Node` too (`views.sidebar.sidebar_leaf`),
+    # keys (`_walk` resolves those into the wire shape only once it
+    # builds the dict `App` actually sends; `_render()`'s own return
+    # value is one step before that). The menu bar and the status bar
+    # are each a fixed-size item of the outer `Column`'s own `"items"`
+    # list now, not a `Split` pane (`app.py`'s own `_render` doc), so
+    # `.children["items"][1]` is the body/status-bar column, and its
+    # own `.children["items"][0]` is `body` -- still a `Split`, so
+    # `"first"`/`"second"` resume from there -- down to the tree leaf
+    # itself, a typed `Tree` `Node` too (`views.sidebar.sidebar_leaf`),
     # so its own wire dict needs the same `.build(id, {})` call `_walk`
     # would make for it (no children slots of its own to resolve first).
-    tree_node = fm._render().children["second"].children["first"].children["first"]
+    outer = fm._render().children["items"][1]
+    body = outer.children["items"][0]
+    tree_node = body.children["first"]
     frame = tree_node.build(tree_node.id, {})
     assert frame["tree"]["selected_path"] is None

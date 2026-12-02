@@ -17,9 +17,12 @@ themselves are. The menu bar and the tab strip stay raw `menu_bar`/
 
 from __future__ import annotations
 
+import shutil
+
 from quadraui.app import StatusBar
 
 from .. import keymap
+from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..theme import _styled_text
 
@@ -305,11 +308,27 @@ def address_bar(fm, index: int, folder) -> dict:
 # --- chrome: status bar + its filter/rename stand-in --------------------------
 
 
+def _free_space_text(path) -> str | None:
+    """`"<size> available"` for whatever volume `path` lives on, via
+    `shutil.disk_usage` -- `None` if that raises (an unmounted network
+    share, a search tab's synthetic root, a permission error...), in
+    which case the status line just omits the free-space half rather
+    than showing something stale or wrong."""
+    try:
+        free = shutil.disk_usage(path).free
+    except OSError:
+        return None
+    return f"{human_size(free)} available"
+
+
 def status_leaf(fm) -> dict:
-    """The outer split's bottom pane: a live status bar showing the current
-    folder, its item count, the open-tab summary, and any transient hint.
-    No segment here ever carries an `action_id`, so no `on_segment_click`
-    is needed."""
+    """The outer column's bottom bar: a live status bar showing the
+    current folder, its item count plus the free space on its volume,
+    and any transient hint -- Finder's own status-bar shape (`"8 items,
+    312.4 GB available"`), not the sidebar-ratio percentage and
+    `"tab N/M"` a bare `StatusBar` segment used to carry here as debug
+    noise no end user asked for. No segment here ever carries an
+    `action_id`, so no `on_segment_click` is needed."""
     node = fm.cursor
     search = _search_of(node)
     if search is not None:
@@ -318,12 +337,13 @@ def status_leaf(fm) -> dict:
         count_text = "unopened"
     else:
         count_text = f"{len(node.children)} items"
+    free_space = _free_space_text(node.path)
+    if free_space is not None:
+        count_text = f"{count_text}, {free_space}"
     left = [
         _segment(fm, f" {fm._folder_label(node)} ", accent=True, bold=True),
         _segment(fm, f" {count_text} "),
     ]
-    if fm.message:
-        left.append(_segment(fm, f" {fm.message} "))
     if fm.reload_error is not None:
         exc = fm.reload_error
         left.append(_segment(fm, f" reload failed: {type(exc).__name__} ", accent=True, bold=True))
@@ -331,8 +351,10 @@ def status_leaf(fm) -> dict:
         left.append(_segment(fm, f" reloads: {fm.reload_count} "))
     if fm.filter_text:
         left.append(_segment(fm, f' filter: "{fm.filter_text}" '))
-    right = [_segment(fm, f" tab {fm.active_tab + 1}/{len(fm.open)} ")]
-    right.append(_segment(fm, f" {int(round(fm.ratio * 100))}% "))
+    # The transient hint moves to the right end, clear of the
+    # count/free-space text that's always there -- there's nothing else
+    # on the right any more to drop it for, so it's the whole list.
+    right = [_segment(fm, f" {fm.message} ")] if fm.message else []
     return StatusBar(left, right, id="fm:status")
 
 

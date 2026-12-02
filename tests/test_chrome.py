@@ -33,10 +33,11 @@ def test_dark_system_theme_paints_the_vscode_dark_palette(sample_tree, monkeypat
     fm = FileManager(sample_tree, width=60, height=20)
     assert fm.app.qui.theme()["background"] == {"r": 30, "g": 30, "b": 30, "a": 255}
     # Prove it actually painted, not just that `theme()` reads the override
-    # back (`cell_colors`'s own doc): cell (12, 1) sits on the menu bar's
-    # own divider row, theme-driven background with nothing else painted
-    # over it at this width/height.
-    _fg, bg = fm.app.qui.cell_colors(12, 1)
+    # back (`cell_colors`'s own doc): cell (12, 10) sits inside the
+    # details grid, below `sample_tree`'s own three rows, so it's plain
+    # theme-driven background with nothing else painted over it at this
+    # width/height.
+    _fg, bg = fm.app.qui.cell_colors(12, 10)
     assert bg == (30, 30, 30), f"background not repainted dark: {bg}"
 
 
@@ -44,7 +45,7 @@ def test_light_system_theme_paints_the_vscode_light_palette(sample_tree, monkeyp
     monkeypatch.setenv("COLORFGBG", "0;15")  # dark-on-light -> system is light
     fm = FileManager(sample_tree, width=60, height=20)
     assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
-    _fg, bg = fm.app.qui.cell_colors(12, 1)
+    _fg, bg = fm.app.qui.cell_colors(12, 10)
     assert bg == (255, 255, 255), f"background not repainted light: {bg}"
 
 
