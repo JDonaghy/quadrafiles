@@ -21,6 +21,8 @@ from .fs import (
     Node,
     _copy_entry_to,
     _invalid_rename_name,
+    _is_hidden,
+    _nautilus_hidden_names,
     _reparent_paths,
     _safe_mtime,
     _sort_key,
@@ -104,12 +106,23 @@ class _OpsMixin:
         node.name = new_name
         _reparent_paths(node)
         parent = node.parent
+        # A rename can cross the hidden/visible line (`readme.txt` -> `.readme`,
+        # or the reverse) -- recompute it the same way `load_children` derives
+        # it for a freshly scanned entry, rather than leaving the old value
+        # in place to paint (or fail to dim) a row the toggle says shouldn't
+        # look that way.
+        node.hidden = _is_hidden(new_name, new_path, _nautilus_hidden_names(new_path.parent))
         if parent is not None and parent.children is not None:
-            # A fresh list, not an in-place `.sort()`: `views/details.py`'s
-            # row cache invalidates on `id(folder.children)` changing, the
-            # same way `_add_child`/`_remember`/`_forget` already replace the
-            # list rather than mutate it in place.
-            parent.children = sorted(parent.children, key=_sort_key)
+            if node.hidden and not self.show_hidden:
+                # Newly hidden while Show Hidden Files is off: drop it, same
+                # as `load_children` never listing it in the first place.
+                parent.children = [c for c in parent.children if c is not node]
+            else:
+                # A fresh list, not an in-place `.sort()`: `views/details.py`'s
+                # row cache invalidates on `id(folder.children)` changing, the
+                # same way `_add_child`/`_remember`/`_forget` already replace
+                # the list rather than mutate it in place.
+                parent.children = sorted(parent.children, key=_sort_key)
         self.message = f"renamed to {new_name}"
 
     def _new_folder(self) -> None:

@@ -127,8 +127,9 @@ def test_alt_dot_shows_hidden_entries_dimmed_then_hides_them_again(dotfile_tree)
 # --- black-box: renaming to a dotfile warns instead of refusing -----------
 
 
-def test_renaming_to_a_dotfile_warns_then_renames_on_confirm(dotfile_tree):
+def test_renaming_to_a_dotfile_warns_then_renames_on_confirm(dotfile_tree, h):
     fm = FileManager(dotfile_tree, width=120, height=30)
+    ui = h(fm)
     _open_root_tab(fm)
     _activate_file(fm, "readme.txt")
 
@@ -143,11 +144,45 @@ def test_renaming_to_a_dotfile_warns_then_renames_on_confirm(dotfile_tree):
     assert (dotfile_tree / "readme.txt").exists()
     assert "will be hidden" in fm.app.screen()
 
-    fm._on_dialog_resolved("use_dot")
+    # A real click, not a direct `_on_dialog_resolved` call: only the
+    # engine's own click handling actually removes the dialog overlay, the
+    # same way a real button press would for any other backend.
+    ui.click_text('Use "."')
 
     assert fm.edit_mode is None
     assert not (dotfile_tree / "readme.txt").exists()
     assert (dotfile_tree / ".readme").exists()
+    # Show Hidden Files is still off -- the renamed entry must drop out of
+    # the listing along with it, not linger at full brightness until a
+    # manual refresh. Scoped to the details table, not the whole screen:
+    # the status bar's own "renamed to .readme" message legitimately
+    # names it too.
+    assert fm.show_hidden is False
+    assert ui.find(role="data_table").find_all(text=".readme") == []
+
+
+def test_renaming_a_hidden_entry_to_a_visible_name_un_dims_it(dotfile_tree):
+    fm = FileManager(dotfile_tree, width=120, height=30)
+    _open_root_tab(fm)
+    _toggle_show_hidden(fm)
+    assert fm.show_hidden is True
+
+    # Directories sort first, so ".config" is row 0 with Show Hidden on.
+    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})
+    fm.step(_key_event(F2_KEY))
+    for _ in range(len(".config")):
+        fm.step(_key_event(BACKSPACE_KEY))
+    _type(fm, "config")
+    fm.step(_key_event({"Named": "Enter"}))
+
+    assert fm.edit_mode is None
+    assert (dotfile_tree / "config").is_dir()
+    assert "config" in fm.app.screen()
+    config_x, config_y = _find_row(fm, "config")
+    plain_x, plain_y = _find_row(fm, "readme.txt")
+    config_fg, _bg = fm.app.qui.cell_colors(int(config_x), int(config_y))
+    plain_fg, _bg = fm.app.qui.cell_colors(int(plain_x), int(plain_y))
+    assert config_fg == plain_fg, "renamed-out-of-hidden row still paints dimmed"
 
 
 # --- black-box: the show-extensions toggle ---------------------------------

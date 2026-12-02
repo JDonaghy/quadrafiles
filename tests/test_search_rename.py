@@ -186,13 +186,14 @@ def test_f2_rename_to_a_bare_dot_is_rejected_not_raised(sample_tree):
     assert "readme.txt" in _listing(fm)
 
 
-def test_f2_rename_to_a_hidden_name_warns_then_renames_on_confirm(sample_tree):
+def test_f2_rename_to_a_hidden_name_warns_then_renames_on_confirm(sample_tree, h):
     """#75: a leading dot no longer rejects outright -- `Model.show_hidden`
     can show the result, so this warns ('will be hidden') and waits
     instead, same shape `_request_delete`'s own Cancel/Delete confirm
     already has. The rename box stays open (and the file untouched) until
     the dialog resolves; "Use \".\"" is what actually commits it."""
     fm = FileManager(sample_tree)
+    ui = h(fm)
     _open_root_tab(fm)
     _activate_file(fm, "readme.txt")
 
@@ -209,11 +210,19 @@ def test_f2_rename_to_a_hidden_name_warns_then_renames_on_confirm(sample_tree):
     assert not (sample_tree / ".hidden").exists()
     assert "will be hidden" in fm.app.screen()
 
-    fm._on_dialog_resolved("use_dot")
+    # A real click, not a direct `_on_dialog_resolved` call: only the
+    # engine's own click handling actually removes the dialog overlay.
+    ui.click_text('Use "."')
 
     assert fm.edit_mode is None
     assert not (sample_tree / "readme.txt").exists()
     assert (sample_tree / ".hidden").exists()
+    # Show Hidden Files is off by default -- the renamed entry must drop
+    # out of the listing along with it. Scoped to the details table, not
+    # the whole screen: the status bar's own "renamed to .hidden" message
+    # legitimately names it too.
+    assert fm.show_hidden is False
+    assert ui.find(role="data_table").find_all(text=".hidden") == []
 
 
 def test_f2_rename_to_a_hidden_name_cancel_leaves_the_box_open(sample_tree):

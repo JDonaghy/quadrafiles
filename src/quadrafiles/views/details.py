@@ -88,13 +88,13 @@ def _codicon_glyph(node: Node) -> str:
 
 def _stem(name: str) -> str:
     """`name` with its extension (everything from the last `.` on) dropped,
-    for `Model.show_extensions` off -- not `pathlib.PurePath.stem`, which
-    treats a leading dot as the whole name having no stem at all (`.bashrc`
-    -> `.bashrc`, true, but also `.tar.gz` -> `.tar`, keeping the `.gz` --
-    this app only ever hides the *last* extension, same as Explorer/Finder
-    do). A dot with nothing before it (a dotfile, or `"."`/`".."`, though
-    neither reaches here as a row) has no extension to hide -- the whole
-    name is the stem."""
+    for `Model.show_extensions` off: `a.tar.gz` -> `a.tar`, hiding only the
+    last extension, same as Explorer/Finder do. Not quite
+    `pathlib.PurePath.stem` -- that agrees for an ordinary name but treats
+    a bare `"."`/`".."` differently (`PurePath("..").stem == ".."`, this
+    returns `"."`), neither of which reaches here as a row anyway. A dot
+    with nothing before it (a dotfile) has no extension to hide -- the
+    whole name is the stem."""
     dot = name.rfind(".")
     return name if dot <= 0 else name[:dot]
 
