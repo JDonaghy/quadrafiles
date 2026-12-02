@@ -230,10 +230,10 @@ def _renaming_to_hidden(new_name: str) -> bool:
     attribute/macOS-flag/Nautilus-list rules are properties of the entry
     already on disk, not of a name being typed into a rename box. `"."`/
     `".."` start with a dot too but aren't a hiding gesture at all --
-    `Path.with_name` raises `ValueError` renaming onto either (`_rename`'s
-    own `OSError`/`ValueError` catch reports that as a plain "rename
-    failed", same as a path separator), so they're excluded here rather
-    than warning about something that was never going to rename anyway."""
+    `_invalid_rename_name` already rejects both outright, with "that name
+    can't be used", before a caller would reach this check -- so they're
+    excluded here too rather than warning about something that was never
+    going to rename anyway."""
     return new_name.startswith(".") and new_name not in (".", "..")
 
 
