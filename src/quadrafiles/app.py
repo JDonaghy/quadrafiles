@@ -360,6 +360,8 @@ from .views.details import (
     _modified_column_width_cells,
     _preview_header_parts,
     _quantise_cols,
+    _row_list,
+    _row_list_key,
     _sort_children,
     details_table,
     preview_leaf,
@@ -1647,10 +1649,33 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         was last clicked (Name/Size/Modified, ascending or reversed). With
         no filter and the default Name/ascending sort this is exactly
         `folder.children` -- a freshly loaded folder is already sorted that
-        way -- so a row's `idx` keeps mapping straight back to it."""
-        children = folder.children or []
-        shown = _filter_children(children, self.filter_text)
-        return _sort_children(shown, self.sort_col, self.sort_reverse)
+        way -- so a row's `idx` keeps mapping straight back to it.
+
+        Memoized per `folder` (`views.details._row_list`, #74): calling
+        this twice in a row for the same folder/sort/filter -- as a single
+        key press often does, once to handle the event and again to paint
+        the result -- sorts and filters at most once, not every time."""
+        return _row_list(folder, sort_col=self.sort_col, sort_reverse=self.sort_reverse, filter_text=self.filter_text)
+
+    def _on_rows_requested(self, widget_id: str, start: int, count: int) -> None:
+        """A virtualized `DataTable`'s own `RowsRequested` (#74): the engine
+        scrolled, or moved its keyboard cursor, outside the rows this app
+        last loaded into it, and wants `count` more starting at `start` --
+        both absolute indices into the full (filtered+sorted) row list, per
+        `DataTable.items_window`'s own doc. Only the active tab's own grid
+        is ever virtualized (`views.details.grid_leaf`'s own doc), so a
+        request for any other id is stale -- a tab switch landed between
+        the engine noticing it needed more rows and this event reaching
+        here -- and ignored; the newly active tab gets its own fresh
+        default window on its very next render regardless. Recording the
+        request under the exact same cache key `grid_leaf` builds its
+        window from (`views.details._row_list_key`) is what makes the next
+        render actually use it instead of silently recomputing a default."""
+        if not self.open or widget_id != f"fm:grid:{self.active_tab}":
+            return
+        folder = self.cursor
+        key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text)
+        self.model.grid_window = (key, start, count)
 
     def _on_header_clicked(self, col: int) -> None:
         """A details-table header click: sort by that column, or reverse the
@@ -2962,6 +2987,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                     self._set_selected_file(None)
             elif "TabClosed" in activation:
                 self._close_tab(activation["TabClosed"]["index"])
+        elif "RowsRequested" in event:
+            # A virtualized `DataTable` (#74) asking for more of its own
+            # rows -- top-level, not nested under a `"DataTable"` key the
+            # way `RowSelected`/`RowActivated`/... are, per
+            # `_UiEventRowsRequested`'s own wire shape.
+            rr = event["RowsRequested"]
+            self._on_rows_requested(rr["id"], rr["start"], rr["count"])
         # No "StatusBar" branch here: the address bar, the preview header
         # and the plain status bar are all a typed `StatusBar` node now
         # (`chrome.address_bar`/`details.preview_header_leaf`/

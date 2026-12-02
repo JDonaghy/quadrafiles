@@ -55,6 +55,20 @@ class Node:
     # results, not a directory listing. Read it with `_search_of`, which
     # also covers a `Node` built before a hot reload added this field.
     search: "SearchState | None" = field(default=None, repr=False)
+    # The details table's own memoized (filter + sort) row list for this
+    # node (#74), written and read by `views.details._row_list` --
+    # `(key, rows)`, where `key` is everything that result depends on
+    # (`id(children)`, the sort column/direction, the filter text). Reading
+    # `id(children)` as part of the key, rather than something content-
+    # based, is deliberate: `load_children` always replaces `children`
+    # with a brand new list on every (re)load rather than mutating one in
+    # place, so a stale cache entry's `id(children)` simply never matches
+    # again the moment this node is reloaded -- no separate invalidation
+    # call needed anywhere a reload happens. `compare=False`: this is a
+    # cache, not data -- two nodes that are otherwise identical must still
+    # compare equal regardless of which one (if either) has been asked to
+    # sort/filter its children yet.
+    _row_cache: tuple[tuple, list["Node"]] | None = field(default=None, repr=False, compare=False)
 
     def subdirs(self) -> list["Node"]:
         """Loaded child directories in display order (empty if not loaded)."""
@@ -239,6 +253,53 @@ def _folder_signature(path: Path) -> tuple[tuple[str, int, int], ...] | None:
     return tuple(sorted(listing))
 
 
+# Above this many entries, `_FolderSnapshot` stops taking `_folder_signature`'s
+# own full per-entry `stat()` pass at all, and relies solely on
+# `_folder_quick_signature` -- the same per-entry cost that makes a huge
+# folder slow to *open* in the first place (#74) would otherwise be paid
+# again every watch tick, on a timer, for as long as that folder stays the
+# active tab. The accepted tradeoff above this limit: a same-name content
+# or metadata rewrite of an existing entry (`_touch`-style, no add/remove/
+# rename) goes unnoticed by the watch until something else reloads the
+# folder anyway (a manual refresh, navigating away and back) -- an add,
+# remove, or rename is still caught at any size, since those always change
+# the quick signature too (see its own doc). A folder at or under the
+# limit keeps exactly today's full-fidelity watch.
+_FULL_STAT_WATCH_LIMIT = 1000
+
+
+def _folder_quick_signature(path: Path) -> tuple[int, int] | None:
+    """`(path's own mtime in nanoseconds, how many non-dotfile entries it
+    holds)` -- a stamp cheap enough to take every watch tick even against a
+    folder with tens of thousands of entries: one `stat()` call for the
+    directory itself, plus one `scandir()` pass that never calls `.stat()`
+    on any individual entry (unlike `_folder_signature`'s own full pass
+    below, which is exactly the per-entry cost this exists to avoid paying
+    on a timer). Catches an add, a remove, or a rename of any entry --
+    every one of those changes the directory's own mtime and its entry
+    count (removing and immediately re-adding an entry of the same name,
+    the one case that leaves the count unchanged, still bumps the
+    directory's own mtime) -- but not a rewrite of an existing entry's own
+    content or metadata, which touches only *that entry's* mtime, never
+    the directory's. `None` on an unreadable `path`, same "nothing new to
+    report" contract `_folder_signature` itself documents."""
+    try:
+        dir_mtime_ns = path.stat().st_mtime_ns
+        count = sum(1 for entry in os.scandir(path) if not entry.name.startswith("."))
+    except OSError:
+        return None
+    return (dir_mtime_ns, count)
+
+
+def _full_stat_affordable(quick: tuple[int, int] | None) -> bool:
+    """Whether `_folder_signature`'s own full per-entry `stat()` pass is
+    still cheap enough to take -- `quick`'s own entry count (its second
+    element), within `_FULL_STAT_WATCH_LIMIT`. `quick is None` (the
+    directory itself couldn't even be read) means there is nothing to
+    affordably stat either."""
+    return quick is not None and quick[1] <= _FULL_STAT_WATCH_LIMIT
+
+
 class _FolderSnapshot:
     """The baseline `FileManager.enable_fs_watch` diffs the active folder
     against -- the filesystem-watch analogue of `ModuleWatcher` (quadraui's
@@ -250,14 +311,25 @@ class _FolderSnapshot:
     and back) keeps comparing against its own last-known listing, so a real
     external edit made while a different tab was active is still caught the
     moment this one becomes active again -- the only thing a navigation-time
-    check needs to buy."""
+    check needs to buy.
+
+    Each baseline is `(quick, full)`: `quick` (`_folder_quick_signature`) is
+    always taken and always compared, cheap at any folder size; `full`
+    (`_folder_signature`'s own per-entry pass) is only taken -- and only
+    compared -- while `_full_stat_affordable` says the folder is still
+    small enough for that to be cheap (see `_FULL_STAT_WATCH_LIMIT`'s own
+    doc for the tradeoff above that size)."""
 
     def __init__(self) -> None:
-        self._signatures: dict[Path, tuple[tuple[str, int, int], ...] | None] = {}
+        self._signatures: dict[
+            Path, tuple[tuple[int, int] | None, tuple[tuple[str, int, int], ...] | None]
+        ] = {}
 
     def snapshot(self, path: Path) -> None:
         """Record (or re-arm) `path`'s current listing as its baseline."""
-        self._signatures[path] = _folder_signature(path)
+        quick = _folder_quick_signature(path)
+        full = _folder_signature(path) if _full_stat_affordable(quick) else None
+        self._signatures[path] = (quick, full)
 
     def changed(self, path: Path) -> bool:
         """`True` when `path`'s listing differs from its last-recorded
@@ -269,7 +341,13 @@ class _FolderSnapshot:
         if path not in self._signatures:
             self.snapshot(path)
             return False
-        return _folder_signature(path) != self._signatures[path]
+        prev_quick, prev_full = self._signatures[path]
+        quick = _folder_quick_signature(path)
+        if quick != prev_quick:
+            return True
+        if prev_full is not None and _full_stat_affordable(quick):
+            return _folder_signature(path) != prev_full
+        return False
 
 
 def _is_under(path: Path, ancestor: Path) -> bool:
