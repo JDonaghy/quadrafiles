@@ -60,6 +60,29 @@ TREE_STYLE = {
 # unbordered row band `_tree_capacity` measures.
 _TREE_BORDER_INSET = 1.0 if TREE_STYLE["bordered"] else 0.0
 
+# Below this width the sidebar auto-hides (still toggleable -- see
+# `FileManager.sidebar_visible`'s own doc) the way Finder collapses its
+# own source list in a narrow window. Two numbers, not one converted into
+# the other, because "narrow" means something different in each unit:
+# terminal columns on the TUI, where every window is already a whole
+# number of fixed-size cells, versus physical-ish points on a real pixel
+# backend, where Finder's own collapse width doesn't grow or shrink with
+# the user's chosen font size the way a cell-count conversion would.
+# `fm._char_width > 1.0` is the same "is this a real backend" signal
+# `details._quantise_cols` already keys on, not a platform-name check.
+SIDEBAR_MIN_COLS = 100.0
+SIDEBAR_MIN_WIDTH_PX = 680.0
+
+
+def sidebar_fits(fm) -> bool:
+    """Whether the viewport is wide enough to afford the sidebar at all,
+    irrespective of the user's own `fm.sidebar_visible` toggle -- the
+    auto-hide half of that property's own rule."""
+    if fm._char_width > 1.0:
+        return fm._viewport_width >= SIDEBAR_MIN_WIDTH_PX
+    return fm._viewport_width >= SIDEBAR_MIN_COLS
+
+
 # `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
 # backend paints instead when nerd fonts are off (so the TUI stays legible
 # without one -- its own default). The `{"codicon": name, "fallback": ...}`

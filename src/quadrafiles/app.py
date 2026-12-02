@@ -4,37 +4,29 @@ Windows -- only the final run call differs per platform.
 
 Layout (the `render` callback returns a *layout tree*):
 
-    split (vertical: menu bar over everything else)
-    ├─ first  : a menu bar (today: View > Hide/Show Sidebar,
-    │           Hide/Show Preview)
-    └─ second : split (vertical: body stacked over a status bar)
-                ├─ first  : split (resizable divider, draggable)
-                │            │           -- dropped, giving its width to
-                │            │           the pane below, when the View
-                │            │           menu's Hide Sidebar is chosen
-                │            ├─ first  : the PLACES sidebar -- Finder's
-                │            │           Favorites/Locations on macOS,
-                │            │           Explorer's Quick access/This PC
-                │            │           on Windows, Nautilus's places on
-                │            │           Linux -- collapsible sections
-                │            └─ second : split (resizable divider, draggable)
-                │                         ├─ first  : tabs, one per browsing
-                │                         │           location; each tab is an
-                │                         │           address bar (clickable
-                │                         │           breadcrumbs) over a
-                │                         │           data_table of that
-                │                         │           folder's contents
-                │                         └─ second : a split (header over
-                │                                     content) -- a one-line
-                │                                     header naming/sizing
-                │                                     the last file selected
-                │                                     in a details table,
-                │                                     over a read-only
-                │                                     preview of it;
-                │                                     Hide Preview/`p`
-                │                                     hides the whole thing
-                └─ second : a live status bar (current folder, item count,
-                            open tabs)
+    column (menu bar, then everything else, then the status bar -- each
+            bar a fixed-size `Column` child, not a resizable `Split`
+            pane, so neither one costs an extra divider row on the TUI)
+    ├─ a menu bar (today: View > Hide/Show Sidebar, Hide/Show Preview)
+    ├─ split (resizable divider, draggable)
+    │   │           -- dropped, giving its width to the pane below, when
+    │   │           the View menu's Hide Sidebar is chosen, or the
+    │   │           viewport is too narrow to afford it at all
+    │   ├─ first  : the PLACES sidebar -- Finder's Favorites/Locations on
+    │   │           macOS, Explorer's Quick access/This PC on Windows,
+    │   │           Nautilus's places on Linux -- collapsible sections
+    │   └─ second : split (resizable divider, draggable)
+    │                ├─ first  : a column -- a tab strip, one per browsing
+    │                │           location, present only once there's more
+    │                │           than one open tab; the active tab's own
+    │                │           address bar (clickable breadcrumbs); a
+    │                │           data_table of that folder's contents
+    │                └─ second : a split (header over content) -- a
+    │                             one-line header naming/sizing the last
+    │                             file selected in a details table, over a
+    │                             read-only preview of it; Hide Preview/`p`
+    │                             hides the whole thing
+    └─ a live status bar (current folder, item count, free disk space)
 
 The sidebar is navigation only, like Finder's: picking a place shows it in
 the active tab. The tabs browse like Explorer's: each one keeps its own
@@ -194,7 +186,7 @@ from stat import filemode
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
-from quadraui.app import App, Split
+from quadraui.app import App, Column, Split
 
 # Unused directly in this module's own code since hot reload moved onto
 # `self.app` (`quadraui.app.App` claims the wake itself -- `_handle`'s own
@@ -363,11 +355,11 @@ from .views.details import (
     _codicon_glyph,
     _ellipsize,
     _filter_children,
+    _fixed_size_px,
     _grid_pane_width_cells,
     _modified_column_width_cells,
     _preview_header_parts,
     _quantise_cols,
-    _quantise_rows,
     _sort_children,
     details_table,
     preview_leaf,
@@ -375,7 +367,16 @@ from .views.details import (
     unreadable_leaf,
 )
 from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
-from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_leaf, sidebar_rows
+from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_fits, sidebar_leaf, sidebar_rows
+
+# `fm:split`'s own inset, horizontal only: `_PANE_PADDING_PX` on the left/
+# right edges (the tree's own border wants a column of daylight before it,
+# `test_body_padding_shifts_the_trees_own_border_right_on_tui`'s own doc),
+# `0.0` top/bottom: a flat `_PANE_PADDING_PX` on every edge costs a blank
+# row above and below the whole body on the TUI, and there is no divider
+# or border edge there that needs daylight from the menu bar/status bar
+# sitting right above/below it.
+_BODY_PADDING = {"x": _PANE_PADDING_PX, "y": 0.0}
 
 # --- chrome: global keybindings -----------------------------------------------
 #
@@ -578,6 +579,28 @@ def _event_key(event: dict) -> str | None:
     return None
 
 
+def _set_fixed_size(leaf, px: int) -> None:
+    """Stamps a `Column` child's `size={"Fixed": px}` sibling key onto
+    `leaf`, whichever of the two shapes `_render`'s chrome bars come in:
+    a typed `Node` (`chrome.status_leaf`, a `StatusBar`), whose own
+    `layout` dict `quadraui.app.runtime._walk` merges onto its built wire
+    dict as sibling keys, or a raw wire dict (`_menu_bar`/
+    `chrome.edit_leaf`), which takes `size` as a literal key the same
+    `_walk` pass leaves untouched. `px` must already be in the nominal
+    wire-pixel unit `_fixed_size_px` converts a row-equivalent into --
+    see that function's own doc for why a bare row count doesn't work
+    here the way it does for a `Split`'s `ratio`/`first_min`. Duck-typed
+    on `layout` rather than `isinstance(leaf, quadraui.app.Node)`: this
+    module's own `Node` name is already `fs.Node` (the filesystem
+    model), so importing the wire one too under the same name isn't an
+    option here."""
+    layout = getattr(leaf, "layout", None)
+    if layout is not None:
+        layout["size"] = {"Fixed": px}
+    else:
+        leaf["size"] = {"Fixed": px}
+
+
 class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     """Holds the lazily-scanned model and the live UI state the `render` and
     handler callbacks share. Build one, then call `run_*` for a real backend or
@@ -695,6 +718,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `SplitDividerDragged` that sets the resize pointer cursor and
         # whatever event ends the drag -- see `_dispatch`'s own doc.
         self._dragging = False
+        # The `sidebar_visible` property's own override, once the user has
+        # actually toggled it (View menu / the accelerator): `None` means
+        # "no override yet, go by viewport width alone" -- see that
+        # property's own doc. Viewport-derived ("infrastructure") state,
+        # same carve-out `model.py`'s own doc gives `_line_height`/
+        # `_viewport_height` below, not a `Model` field.
+        self._sidebar_override: bool | None = None
         # `_tree_capacity` needs these, but `_render` -- which calls it --
         # cannot query them live: `App`'s constructor below renders frame 0
         # synchronously, before `self.app` itself exists to query, and
@@ -918,11 +948,27 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @property
     def sidebar_visible(self) -> bool:
-        return self.model.sidebar_visible
+        """Whether the sidebar paints this frame. Once the user has toggled
+        it (`_toggle_sidebar`, View > Hide/Show Sidebar) that choice wins
+        outright; until then it follows the viewport alone
+        (`views.sidebar.sidebar_fits`), auto-hiding below ~100 columns the
+        way Finder collapses its own source list in a narrow window --
+        `_toggle_sidebar` still works at that width (it reads *this*
+        property, not `_sidebar_override` directly, so it toggles away
+        from whatever is actually on screen), it just doesn't survive a
+        resize back to where the auto-hide rule would have shown it
+        anyway. Not a `Model` field: this is viewport-derived, same
+        "infrastructure" carve-out `model.py`'s own doc gives
+        `_line_height`/`_viewport_height`, and a two-state `Model` bool
+        can't represent "no override yet" as a third value without
+        `model.py` growing one."""
+        if self._sidebar_override is not None:
+            return self._sidebar_override
+        return sidebar_fits(self)
 
     @sidebar_visible.setter
     def sidebar_visible(self, value: bool) -> None:
-        self.model.sidebar_visible = value
+        self._sidebar_override = value
 
     @property
     def filter_text(self) -> str:
@@ -1156,28 +1202,27 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _tree_capacity(self) -> int:
         """Painted rows that fit in the body's row band: the app's measured
-        viewport height less the four chrome rows above/below it -- the
-        menu bar row, `fm:menubar_split`'s own divider, `fm:outer`'s own
-        divider, and the bottom status line -- each `chrome_line_height`
-        tall, plus `fm:split`'s own top/bottom `padding` (quantised the
-        same way the engine quantises it on this backend -- see
-        `_quantise_rows`'s own doc), all converted into row units via
-        `line_height`. Two nested vertical splits (menu bar over
-        everything, then body over the status bar) cost two divider rows,
-        not one -- confirmed by counting the real painted screen rather
-        than assuming dividers are free. Reads the cached metrics
-        `__init__` measured from `self.app` itself (`viewport`/
-        `line_height`/`chrome_line_height`/`char_width`) rather than
-        guessing from the constructor's `height` argument. Named for the
-        tree, its first caller, but the details and preview panes sit in
-        that same vertical band (the nested detail/preview split is
-        side-by-side, not stacked) so this doubles as their row capacity
-        too -- `_preview_content_capacity` derives the preview's own
-        (smaller, for its header and that split's own divider) line cap
-        from it."""
-        chrome_rows = 4 * self._chrome_line_height / self._line_height
-        padding_rows = 2 * _quantise_rows(_PANE_PADDING_PX, self._line_height) / self._line_height
-        return max(1, int(self._viewport_height / self._line_height - chrome_rows - padding_rows))
+        viewport height less the two chrome rows above/below it -- the menu
+        bar row and the bottom status line, each `chrome_line_height` tall
+        -- converted into row units via `line_height`. No `padding_rows`
+        term any more: `_BODY_PADDING`'s own doc is the `y=0.0` half of
+        why -- `fm:split`'s inset is horizontal-only now, so it never
+        costs a row top or bottom. The menu bar and status bar are each a
+        `Column` child of their own fixed `size`, not a `Split` pane, so
+        unlike a `Split` (which always reserves a whole extra row for its
+        own drag-handle divider on the TUI, on top of whatever its two
+        panes get) neither one costs anything beyond its own one row.
+        Reads the cached metrics `__init__` measured from `self.app`
+        itself (`viewport`/`line_height`/`chrome_line_height`/
+        `char_width`) rather than guessing from the constructor's
+        `height` argument. Named for the tree, its first caller, but the
+        details and preview panes sit in that same vertical band (the
+        nested detail/preview split is side-by-side, not stacked) so this
+        doubles as their row capacity too -- `_preview_content_capacity`
+        derives the preview's own (smaller, for its header and that
+        split's own divider) line cap from it."""
+        chrome_rows = 2 * self._chrome_line_height / self._line_height
+        return max(1, int(self._viewport_height / self._line_height - chrome_rows))
 
     def _tree_painted_capacity(self) -> int:
         """Rows the tree itself actually paints, as distinct from the shared
@@ -1332,7 +1377,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         hover = self._hover
         if hover is None:
             return None, None
-        top_inset = _quantise_rows(_PANE_PADDING_PX, self._line_height)
+        # `_BODY_PADDING` is horizontal-only (`y=0.0`), so there's no
+        # top-inset row to add here any more -- only `left_inset`.
         left_inset = _quantise_cols(_PANE_PADDING_PX, self._char_width)
         kind = hover["kind"]
         if kind == "tree":
@@ -1343,8 +1389,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             node = self._node_for(entries[row].path)
             x = left_inset + _TREE_BORDER_INSET
             y = (
-                2 * self._chrome_line_height  # the menu bar row, then its own split's divider
-                + top_inset
+                self._chrome_line_height  # the menu bar row -- a `Column` child, no divider of its own
                 + _TREE_BORDER_INSET
                 + (row - self.scroll) * self._line_height
             )
@@ -1359,10 +1404,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if row is None or not (0 <= row < len(children)):
                 return None, None
             node = children[row]
-            x = left_inset + self.ratio * self._viewport_width
-            default_y = 2 * self._chrome_line_height + top_inset + self._line_height
+            tree_width = self.ratio * self._viewport_width if self.sidebar_visible else 0.0
+            x = left_inset + tree_width
+            default_y = self._chrome_line_height + self._line_height
             _x, y = self._hover_pointer or (0.0, default_y)
-            second_split_width = (1.0 - self.ratio) * self._viewport_width
+            second_split_width = self._viewport_width - tree_width
             details_width = (
                 second_split_width * self.preview_ratio if self.preview_visible else second_split_width
             )
@@ -2573,29 +2619,34 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         both (`FileManager` owns the state `view()` reads, the way the
         module doc describes). A menu bar (View > Hide/Show Sidebar,
         Hide/Show Preview) sits above everything else, pinned to its own
-        1-line `first_min` the same way the now-removed toolbar was. Below
-        it, an outer vertical split stacks the body over a one-line status
-        bar; the body is the resizable sidebar/(details|preview) split --
-        unless `sidebar_visible` is off, in which case the sidebar is
-        dropped and the details/preview pane fills the whole body on its
-        own, giving its width back without disturbing `ratio` (restored,
-        unchanged, the next time the sidebar is shown again). The details
-        and preview panes are themselves a nested resizable split, so the
-        frame is menu bar | sidebar | details | preview | status bar
-        overall -- unless `preview_visible` is off, in which case the
-        preview (header and content both) is dropped the same
-        `ratio`-preserving way. Reads only.
+        one-row fixed `size` the same way the now-removed toolbar was --
+        a `Column` child, not a `Split` pane, since it is never user-
+        resizable (see `details.details_pane`'s own doc for why every
+        chrome bar here made that same move). Below it, the body is the
+        resizable sidebar/(details|preview) split -- unless
+        `sidebar_visible` is off (explicitly, or because the viewport is
+        too narrow to afford it -- see `sidebar_visible`'s own doc), in
+        which case the sidebar is dropped and the details/preview pane
+        fills the whole body on its own, giving its width back without
+        disturbing `ratio` (restored, unchanged, the next time the
+        sidebar is shown again). The details and preview panes are
+        themselves a nested resizable split, so the frame is menu bar |
+        sidebar | details | preview | status bar overall -- unless
+        `preview_visible` is off, in which case the preview (header and
+        content both) is dropped the same `ratio`-preserving way. A
+        one-row fixed-size status bar closes the column, the same way
+        the menu bar opens it. Reads only.
 
         `views/chrome.py` (menu bar, address bar, tab bar, status bar),
         `views/details.py` (the details `data_table` + its preview) and
-        `views/sidebar.py` (the places tree) build every region below
-        `fm:menubar_split`/`fm:outer` themselves -- including the two
-        splits nested inside `details.details_pane`/`details.preview_pane`.
-        Every split here is a typed `Split`,
-        including `fm:split` (`body`, below) and the `fm:detail_split`
-        wrapper, which need a `padding`/`gap` `Split` itself takes no
-        parameter for -- set by mutating the built `Node`'s own `layout`
-        dict afterwards (merged onto its wire dict as sibling keys by
+        `views/sidebar.py` (the places tree) build every region of this
+        frame themselves -- including the splits nested inside
+        `details.details_pane`/`details.preview_pane`. Every *resizable*
+        pane here is a typed `Split`, including `fm:split` (`body`,
+        below) and the `fm:detail_split` wrapper, which need a
+        `padding`/`gap` `Split` itself takes no parameter for -- set by
+        mutating the built `Node`'s own `layout` dict afterwards (merged
+        onto its wire dict as sibling keys by
         `quadraui.app.runtime._walk`), never by falling back to a raw
         dict: a `Node` nested as a bare value inside a hand-built raw
         dict is never walked/resolved (`_walk`'s raw-dict branch is a
@@ -2638,7 +2689,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 orientation="horizontal",  # panes side by side, vertical divider
                 ratio=self.ratio,
             )
-            body.layout["padding"] = _PANE_PADDING_PX
+            body.layout["padding"] = _BODY_PADDING
             body.layout["gap"] = _PANE_GAP_PX
         else:
             # No sidebar to pad *from* -- but `details_and_preview` is
@@ -2649,50 +2700,36 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # (rather than wrapping it in a new `fm:split` node) is what the
             # old raw-dict `{**details_and_preview, "padding": ...}` did too
             # -- no `fm:split` id/wrapper exists at all in this branch.
-            details_and_preview.layout["padding"] = _PANE_PADDING_PX
+            details_and_preview.layout["padding"] = _BODY_PADDING
             body = details_and_preview
-        # Pin the status bar to the bottom line: `ratio` derives from the known
-        # height so the bottom pane is ~one chrome-sized line (`chrome_line_height`
-        # -- VS Code's own 22px status-bar pitch on a real pixel backend, one TUI
-        # cell either way, not a hard `1.0`-row assumption), and `second_min`
-        # floors it there if the real terminal is a different size. Drags on this
-        # outer divider are ignored by the handler (it keys on the body split's
-        # id). The filter/rename text_input needs 3 rows (every backend borders
-        # it, even TUI), so the bottom pane grows to 3 while `edit_mode` is set --
-        # but never past what the chrome's own 3.0 `first_min` leaves available,
-        # so the two mins can never sum past the viewport on a tiny terminal
-        # (e.g. `h == 4` would otherwise ask for 3.0 + 3.0 of 4.0 rows). `h` here
-        # is the height left for everything *below* the menu bar -- the outer-
-        # outer split below already took that row off the top.
-        menu_rows = self._chrome_line_height / self._line_height
-        h = max(self.height - menu_rows, 2.0)
-        first_min = 3.0
-        available_for_bottom = max(1.0, h - first_min)
-        status_rows = self._chrome_line_height / self._line_height
+        # Pin the status bar to the bottom line and the menu bar to the top
+        # one, each a fixed `size={"Fixed": ...}` of its own real height
+        # (`chrome_line_height` -- VS Code's own 22px status-bar pitch on a
+        # real pixel backend, one TUI cell either way; `_fixed_size_px`
+        # converts it into the nominal wire-pixel unit that field is
+        # actually typed for -- see its own doc) rather than a `Split`
+        # pane: neither bar is a user-resizable divider the way `fm:split`/
+        # `fm:detail_split` are, and a `Split` -- even with no `gap` set --
+        # still reserves a whole extra row for its own drag-handle divider
+        # on the TUI, on top of whatever its two panes get (confirmed by
+        # counting the real painted screen, same as `_tree_capacity`'s own
+        # doc); a plain `Column` never does. `body` (no `size` of its own)
+        # takes whatever's left between them. The filter/rename text_input
+        # needs 3 *rows* (every backend borders it, even TUI, so this is 3
+        # `line_height`s, not 3 `chrome_line_height`s) while `edit_mode` is
+        # set.
         boxed = self.edit_mode in ("filter", "rename")  # Find types into the address bar's own field
-        bottom_rows = min(3.0, available_for_bottom) if boxed else min(status_rows, available_for_bottom)
-        outer = Split(
-            body,
-            chrome.edit_leaf(self) if boxed else chrome.status_leaf(self),
-            id="fm:outer",
-            orientation="vertical",  # body stacked over the status bar
-            ratio=(h - bottom_rows) / h,
-            first_min=first_min,
-            second_min=bottom_rows,
+        bottom_leaf = chrome.edit_leaf(self) if boxed else chrome.status_leaf(self)
+        bottom_rows = 3 * self._line_height if boxed else self._chrome_line_height
+        _set_fixed_size(bottom_leaf, _fixed_size_px(bottom_rows, self._line_height))
+        outer = Column(body, bottom_leaf, gap=0.0)
+        menu_leaf = _menu_bar(
+            sidebar_visible=self.sidebar_visible,
+            preview_visible=self.preview_visible,
+            has_clipboard=self._clipboard is not None,
         )
-        h_total = max(self.height, 2.0)
-        return Split(
-            _menu_bar(
-                sidebar_visible=self.sidebar_visible,
-                preview_visible=self.preview_visible,
-                has_clipboard=self._clipboard is not None,
-            ),
-            outer,
-            id="fm:menubar_split",
-            orientation="vertical",  # menu bar over everything else
-            ratio=menu_rows / h_total,  # `first` (the menu bar) is the *small* pane here
-            first_min=menu_rows,
-        )
+        _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+        return Column(menu_leaf, outer, gap=0.0)
 
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
@@ -2935,9 +2972,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # branches with a callback built right where the segments are.
         elif "SplitDividerDragged" in event:
             drag = event["SplitDividerDragged"]
-            # Only the two body splits are user-resizable; the outer
-            # chrome/status split is fixed, so ignore drags that aren't one
-            # of theirs.
+            # Only the two body splits are user-resizable; the menu bar and
+            # status bar are fixed-size `Column` children, not splits at
+            # all, so ignore drags that aren't one of these two.
             tree = drag.get("tree")
             if tree == "fm:split":
                 self.ratio = drag["new_ratio"]

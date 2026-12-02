@@ -61,11 +61,16 @@ class Model:
     scroll: int = 0  # index of the first painted sidebar row
     collapsed_sections: set[str] = field(default_factory=set)  # sidebar section titles folded shut
 
-    # Layout ratios/visibility.
+    # Layout ratios/visibility. Sidebar visibility itself isn't a field
+    # here: `FileManager.sidebar_visible` is viewport-derived (auto-hide
+    # below ~100 columns) until the user actually toggles it, a third
+    # "no override yet" state this dataclass's plain `bool` fields can't
+    # represent -- see that property's own doc. `ratio` (the width *that*
+    # pane gets while shown) still belongs here; it's unaffected either
+    # way.
     ratio: float = 0.2  # sidebar width fraction
     preview_ratio: float = 0.65  # details-vs-preview width fraction, within the body's second pane
     preview_visible: bool = False  # `p`/header-×/View menu toggle; preview_ratio is kept either way
-    sidebar_visible: bool = True  # View menu's Hide/Show Sidebar; `ratio` is kept either way
 
     # Filter/sort/rename state for the active details table.
     filter_text: str = ""  # live search query; "" narrows nothing
