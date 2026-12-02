@@ -267,7 +267,15 @@ def test_cli_native_branch_leaves_tooltips_enabled_though_a_hover_shows_nothing(
     of `cli.main`'s own code) to drive the exact same `push_event`/`step`
     hover dance the other tests in this file drive against the headless
     backend -- the closest stand-in for that native waker path, proving
-    the flag survives the real code path `cli.main` takes for `--native`."""
+    the flag survives the real code path `cli.main` takes for `--native`.
+
+    `cli.main`'s own early guard reads `_NATIVE_BACKEND is None`, a module
+    global unrelated to the `QuiApp.run_native` monkeypatch above -- on a
+    host with no GTK 4 runtime (any plain CI box) it is genuinely `None`
+    regardless of that patch, which would make the guard fire before
+    `run_native` is ever reached. Patch it to a built backend name too,
+    same as `test_cli.py`'s own native tests."""
+    monkeypatch.setattr(_cli_module, "_NATIVE_BACKEND", "gtk")
     dismiss_ms = 200
     monkeypatch.setattr(_app_module, "_TOOLTIP_AUTO_DISMISS_MS", dismiss_ms)
     captured: dict = {}
