@@ -145,16 +145,35 @@ def _sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
 
 
 def _row_list_key(folder: Node, sort_col: int, sort_reverse: bool, filter_text: str) -> tuple:
-    """Everything `_row_list`'s result depends on, for one `folder`:
-    `id(folder.children)` rather than its contents, so a reload -- which
-    `load_children` always does by replacing the whole list with a new one,
-    never mutating it in place -- changes this key by itself, with no
-    separate cache-invalidation call needed anywhere a reload happens.
-    Also `FileManager.grid_window`'s own cache key (#74): a window built
-    against one `folder`/sort/filter combination is just as stale as a row
-    list built against it the moment any of these change, since every
-    index in it would otherwise point at a different row than before."""
-    return (id(folder), id(folder.children), sort_col, sort_reverse, filter_text)
+    """Everything `_row_list`'s result depends on, for one `folder`: `folder`
+    and `folder.children` themselves (not their `id()`), so a reload --
+    which `load_children` always does by replacing the whole list with a
+    new one, never mutating it in place -- changes this key by itself, with
+    no separate cache-invalidation call needed anywhere a reload happens.
+    Holding the objects (not their addresses) matters because nothing else
+    keeps the *old* `children` list alive once `folder.children` is
+    reassigned: with only `id()`s recorded, that old list could be freed
+    and its address reused by an unrelated list before the next render,
+    which would make a stale key match again by accident. See
+    `_row_list_key_matches` for how this key must be compared -- never with
+    plain `==`. Also `FileManager.grid_window`'s own cache key (#74): a
+    window built against one `folder`/sort/filter combination is just as
+    stale as a row list built against it the moment any of these change,
+    since every index in it would otherwise point at a different row than
+    before."""
+    return (folder, folder.children, sort_col, sort_reverse, filter_text)
+
+
+def _row_list_key_matches(a: tuple, b: tuple) -> bool:
+    """Whether two `_row_list_key()` results describe the same cache entry.
+    The `folder`/`children` elements are compared with `is`, never `==`:
+    `Node` is a `@dataclass` with a generated field-by-field `__eq__` that
+    walks `children` (an O(n) tree, not the O(1) identity check a cache
+    lookup needs) and `parent` -- which points back up the tree, so `==`
+    on it would recurse into this same comparison on the way up and never
+    terminate. The remaining elements (sort column/direction, filter text)
+    are plain values and compare normally."""
+    return a[0] is b[0] and a[1] is b[1] and a[2:] == b[2:]
 
 
 def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: str) -> list[Node]:
@@ -173,7 +192,7 @@ def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: s
     entry's key just stops matching."""
     key = _row_list_key(folder, sort_col, sort_reverse, filter_text)
     cached = folder._row_cache
-    if cached is not None and cached[0] == key:
+    if cached is not None and _row_list_key_matches(cached[0], key):
         return cached[1]
     shown = _filter_children(folder.children or [], filter_text)
     rows = _sort_children(shown, sort_col, sort_reverse)
@@ -777,7 +796,7 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
     `total` out from under a window that's otherwise still valid for the
     same `key` (narrowing a filter while scrolled near the bottom, say)."""
     cached = fm.model.grid_window
-    if cached is not None and cached[0] == key:
+    if cached is not None and _row_list_key_matches(cached[0], key):
         start, count, last_focus = cached[1], cached[2], cached[3]
     else:
         start, count, last_focus = 0, min(total, _DEFAULT_GRID_WINDOW_ROWS), None

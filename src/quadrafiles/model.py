@@ -86,7 +86,8 @@ class Model:
     # filtered+sorted) row list last sent to the engine as
     # `DataTable.items_window`, or `None` before the first one's ever been
     # built. `key` is the same cache key `views.details._row_list` memoizes
-    # against (folder identity, its children list's identity, sort, filter)
+    # against (folder identity, its children list's identity, sort, filter
+    # -- compared with `views.details._row_list_key_matches`, never `==`)
     # -- a mismatch means something that changes what index a row sits at
     # (a reload, a sort/filter change, a tab switch, navigating to a
     # different folder) happened since, so `views.details.grid_leaf` treats

@@ -58,15 +58,18 @@ class Node:
     # The details table's own memoized (filter + sort) row list for this
     # node (#74), written and read by `views.details._row_list` --
     # `(key, rows)`, where `key` is everything that result depends on
-    # (`id(children)`, the sort column/direction, the filter text). Reading
-    # `id(children)` as part of the key, rather than something content-
-    # based, is deliberate: `load_children` always replaces `children`
-    # with a brand new list on every (re)load rather than mutating one in
-    # place, so a stale cache entry's `id(children)` simply never matches
-    # again the moment this node is reloaded -- no separate invalidation
-    # call needed anywhere a reload happens. `compare=False`: this is a
-    # cache, not data -- two nodes that are otherwise identical must still
-    # compare equal regardless of which one (if either) has been asked to
+    # (`children` itself, the sort column/direction, the filter text).
+    # Holding `children` itself, rather than just `id(children)`, is
+    # deliberate: `load_children` always replaces `children` with a brand
+    # new list on every (re)load rather than mutating one in place, so a
+    # stale cache entry's `children` reference simply never matches again
+    # (by identity, via `views.details._row_list_key_matches` -- never
+    # `==`, see its own doc) the moment this node is reloaded -- no
+    # separate invalidation call needed anywhere a reload happens, and no
+    # risk of a freed list's address being reused by an unrelated one, the
+    # way a bare `id()` would be. `compare=False`: this is a cache, not
+    # data -- two nodes that are otherwise identical must still compare
+    # equal regardless of which one (if either) has been asked to
     # sort/filter its children yet.
     _row_cache: tuple[tuple, list["Node"]] | None = field(default=None, repr=False, compare=False)
 
@@ -282,7 +285,12 @@ def _folder_quick_signature(path: Path) -> tuple[int, int] | None:
     directory's own mtime) -- but not a rewrite of an existing entry's own
     content or metadata, which touches only *that entry's* mtime, never
     the directory's. `None` on an unreadable `path`, same "nothing new to
-    report" contract `_folder_signature` itself documents."""
+    report" contract `_folder_signature` itself documents. Edge case on a
+    filesystem with coarse (one-second) mtime resolution -- FAT, older
+    HFS+: removing one entry and adding another within the same second
+    can leave both the count and the directory's own mtime unchanged, so
+    that swap goes undetected until something else changes the directory
+    again."""
     try:
         dir_mtime_ns = path.stat().st_mtime_ns
         count = sum(1 for entry in os.scandir(path) if not entry.name.startswith("."))
