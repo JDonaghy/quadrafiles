@@ -129,6 +129,14 @@ class Model:
     show_hidden: bool = False
     show_extensions: bool = True
 
+    # Which layout the active folder paints as (#50): "list" (today's
+    # sortable details `data_table`, Finder's "as List") or "columns"
+    # (Miller columns -- `views.columns.columns_pane`). There is no
+    # "icons" value yet (#49, not shipped). Global, not per-tab, the same
+    # "the View menu changes every open tab" convention `show_hidden`/
+    # `show_extensions` already follow.
+    view_mode: str = "list"
+
     # Transient status-bar hint.
     message: str = ""
 

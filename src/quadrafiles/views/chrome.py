@@ -49,6 +49,7 @@ MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
+MENU_VIEW_COLUMNS_ID = "view:columns"
 MENU_WINDOW_ID = "menu:window"
 MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
 MENU_WINDOW_NEXT_TAB_ID = "window:next_tab"
@@ -62,6 +63,7 @@ def _menu_bar(
     has_clipboard: bool,
     show_hidden: bool = False,
     show_extensions: bool = True,
+    view_mode: str = "list",
 ) -> dict:
     """The `menu_bar` leaf for `app.py`'s own topmost strip. Rebuilt every
     frame (like the now-removed toolbar used to be) since an item's own
@@ -80,7 +82,11 @@ def _menu_bar(
     doesn't pass them still gets the label a fresh session would show;
     "Show Filename Extensions" has no chord of its own to show (unlike
     "Show Hidden Files", which reuses `fm:accel:show_hidden`'s own
-    Alt-.)."""
+    Alt-.). Same story for `view_mode` (#50): "View as Columns"/"View as
+    List" has no chord of its own either -- a plain two-way toggle, like
+    every other `view_mode`-less item here, not Finder's own per-mode
+    chords, since there's no third ("icons", #49) mode yet to pick
+    between."""
     return {
         "id": MENU_BAR_ID,
         "menu_bar": {
@@ -145,6 +151,12 @@ def _menu_bar(
                             "id": MENU_VIEW_EXTENSIONS_ID,
                             "label": _styled_text(
                                 "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
+                            ),
+                        },
+                        {
+                            "id": MENU_VIEW_COLUMNS_ID,
+                            "label": _styled_text(
+                                "View as List" if view_mode == "columns" else "View as Columns"
                             ),
                         },
                     ],
