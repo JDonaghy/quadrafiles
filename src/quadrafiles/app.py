@@ -1792,13 +1792,69 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         was last clicked (Name/Size/Modified, ascending or reversed). With
         no filter and the default Name/ascending sort this is exactly
         `folder.children` -- a freshly loaded folder is already sorted that
-        way -- so a row's `idx` keeps mapping straight back to it.
+        way -- so a row's `idx` keeps mapping straight back to it. Still a
+        flat, one-level list: `folder`'s own direct children, never an
+        expanded subfolder's -- the shape the real `DataTable` widget this
+        app still paints (`views.details.grid_leaf`) needs. `_row_id`/
+        `_row_for_id` below are what let every selection/activation handler
+        work from a row's own id instead of this list's position, so only
+        this function (and `_row_id_for_idx`, the one place that still
+        turns a wire `idx` into a row) has to know rows are flat at all --
+        see #132 for making this itself depth-aware once the widget
+        becomes a `TreeTableController`.
 
         Memoized per `folder` (`views.details._row_list`, #74): calling
         this twice in a row for the same folder/sort/filter -- as a single
         key press often does, once to handle the event and again to paint
         the result -- sorts and filters at most once, not every time."""
         return _row_list(folder, sort_col=self.sort_col, sort_reverse=self.sort_reverse, filter_text=self.filter_text)
+
+    def _row_id(self, node: Node) -> str:
+        """`node`'s own stable row id: its absolute path, the same choice
+        `quadraui.app.TreeTable`'s own docstring recommends ("a file path
+        works well as one") for a `TreeTableController` node id -- so the
+        id this app hands every selection/activation handler today is
+        already the id #132's real `TreeTableController` rows will carry,
+        and nothing downstream of `_row_id`/`_row_for_id` needs to change
+        when that widget swap lands. `_node_for` already treats a path as
+        a node's own identity (two routes to the same folder share one
+        `Node`), so this is never ambiguous."""
+        return str(node.path)
+
+    def _row_for_id(self, folder: Node, row_id: str | None) -> Node | None:
+        """The node `row_id` (a `_row_id` result) names among `folder`'s
+        own visible rows, or `None` if `row_id` is `None` or no longer
+        among them -- a filter/sort/reload change landing between a wire
+        event firing and this app handling it, same as a stale `idx` used
+        to fail the old `0 <= idx < len(children)` bounds check. Searches
+        `_visible_children(folder)`, still one folder's own direct
+        children (see that method's own doc) -- not yet a search across
+        an expanded subtree at any depth, which only matters once #132's
+        `TreeTableController` can have one open at all."""
+        if row_id is None:
+            return None
+        for child in self._visible_children(folder):
+            if self._row_id(child) == row_id:
+                return child
+        return None
+
+    def _row_id_for_idx(self, idx: int) -> str | None:
+        """The *one* place a flat wire `idx` (`DataTable`'s own row events,
+        per `_handle`'s dispatch) is turned into a row id: out of range
+        (a stale event, same story `_row_for_id` tells for a stale id)
+        resolves to `None`, which every handler below already treats as
+        "nothing to do" via `_row_for_id`. Once #132 swaps the grid for a
+        `TreeTableController`, its wire events carry an id directly
+        (`TreeTableControllerWireEvent`'s own `RowSelected`/`RowActivated`
+        payloads name `id`, not `idx`) -- `_handle`'s dispatch drops this
+        call entirely at that point; every handler it currently feeds
+        stays unchanged."""
+        if not self.open:
+            return None
+        children = self._visible_children(self.open[self.active_tab])
+        if not (0 <= idx < len(children)):
+            return None
+        return self._row_id(children[idx])
 
     def _on_rows_requested(self, widget_id: str, start: int, count: int) -> None:
         """A virtualized `DataTable`'s own `RowsRequested` (#74): the engine
@@ -1819,7 +1875,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         selection moving, so `views.details._grid_window` must see the same
         `focus_idx` next render that it would compute now, or it would read
         this as "the selection just changed" and snap the window straight
-        back onto it."""
+        back onto it.
+
+        Explicit decision for #132: this stays index-based rather than
+        growing an id-aware cousin. `RowsRequested` names a *window* of
+        positions, not one row's identity (unlike every other handler in
+        this section), and quadraui 0.14.0's `TreeTableControllerWireEvent`
+        has no event of its own to carry one at all -- no
+        `items_window`-equivalent exists for a `TreeTableController` yet.
+        #132 ships without virtualization (#74) once the grid becomes one:
+        every row loads up front, same as before #74 existed, until
+        quadraui grows the real primitive this app would reach for
+        instead."""
         if not self.open or widget_id != f"fm:grid:{self.active_tab}":
             return
         folder = self.cursor
@@ -1853,42 +1920,53 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         app-global, same as `sort_col`/`sort_reverse` above, so a resize in
         one tab's table resizes every tab's. Engine-reported `col` is
         always in range for this table's own column count; the bounds
-        check is defensive, not expected to ever fail."""
+        check is defensive, not expected to ever fail.
+
+        Column-indexed, not row-indexed -- there is no node id to resolve
+        here, so this is untouched by `_select_detail`/`_activate_detail`'s
+        own idx-to-id move. Explicit decision for #132: quadraui 0.14.0's
+        `TreeTableControllerWireEvent` has no `ColumnResized` variant at
+        all, so a column-width drag ships without effect once the grid
+        becomes a `TreeTableController` -- `column_overrides` stays in
+        `Model` either way (nothing here reads it back out), ready to wire
+        up again the day quadraui grows the real event."""
         if 0 <= col < len(self.column_overrides):
             self.column_overrides[col] = width
         elif col == len(self.column_overrides):
             self._where_width = width  # a search tab's own Where column (#56)
 
-    def _select_detail(self, idx: int) -> None:
+    def _select_detail(self, row_id: str | None) -> None:
         """A details-table row was *selected* (a single click, or Up/Down
         navigation once the table has focus): load it into the preview pane
         (see `_set_selected_file`) without opening anything -- a plain
-        click only ever reaches here, never `_activate_detail`. `idx`
-        indexes the same filtered/sorted order the table was painted with,
-        not raw `folder.children`."""
+        click only ever reaches here, never `_activate_detail`. `row_id`
+        names a row by `_row_id`, not by its position in `_visible_children`
+        -- `_handle`'s `DataTable` dispatch is what still turns the wire
+        event's own flat `idx` into one, via `_row_id_for_idx` (see its own
+        doc); a `TreeTableController`'s `RowSelected` would hand this an id
+        directly, with no translation step at all."""
         if not self.open:
             return
         folder = self.open[self.active_tab]
-        children = self._visible_children(folder)
-        if not (0 <= idx < len(children)):
+        node = self._row_for_id(folder, row_id)
+        if node is None:
             return
         self.table_focus = True
-        self._set_selected_file(children[idx])
+        self._set_selected_file(node)
 
-    def _activate_detail(self, idx: int) -> None:
+    def _activate_detail(self, row_id: str | None) -> None:
         """A details-table row was *activated* (double-click, Enter once the
         table has focus, or the context menu's Open): navigate the tab into
         a subfolder, or select the file and queue opening it with the OS's
-        default app. `idx` indexes the same filtered/sorted order the table
-        was painted with, not raw `folder.children`."""
+        default app. `row_id` names a row by `_row_id`, the same "resolved
+        up front, not a flat position" contract `_select_detail` documents."""
         if not self.open:
             return
         folder = self.open[self.active_tab]
-        children = self._visible_children(folder)
-        if not (0 <= idx < len(children)):
+        child = self._row_for_id(folder, row_id)
+        if child is None:
             return
         self.table_focus = True
-        child = children[idx]
         if child.is_dir:
             target = self._resolve_result(child)  # a search result's real folder
             if target is not None:
@@ -1898,22 +1976,33 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.message = f"opening {child.name} ({human_size(child.size_bytes)})"
             self._open_with_os(child)
 
-    def _on_row_context_menu_requested(self, idx: int) -> None:
+    def _on_row_context_menu_requested(self, row_id: str | None) -> None:
         """A details-table `DataTableEvent::ContextMenuRequested` -- a real
-        right-click directly on row `idx` (`DataTable::handle_row_press`'s
-        own `RowPress::ContextMenu` branch). Finder-parity: select that row
-        the same way a left click would, then put up its context menu --
-        the row-level counterpart to the `MouseUp`-on-empty-space case
-        `_dispatch`'s own `"MouseUp"` branch still handles directly (the
-        engine resolves this case into its own `DataTable` event instead,
-        with no bare `MouseUp` for this app to see)."""
+        right-click directly on row `row_id` (`DataTable::handle_row_press`'s
+        own `RowPress::ContextMenu` branch, resolved from its wire `idx` by
+        `_handle`'s dispatch, the same `_row_id_for_idx` step `_select_detail`'s
+        own doc describes). Finder-parity: select that row the same way a
+        left click would, then put up its context menu -- the row-level
+        counterpart to the `MouseUp`-on-empty-space case `_dispatch`'s own
+        `"MouseUp"` branch still handles directly (the engine resolves this
+        case into its own `DataTable` event instead, with no bare `MouseUp`
+        for this app to see).
+
+        Explicit decision for #132: quadraui 0.14.0's
+        `TreeTableControllerWireEvent` has no `ContextMenuRequested`
+        variant, so a right-click on a row ships with no context menu of
+        its own once the grid becomes a `TreeTableController` -- same as
+        today's `Tree`/sidebar rows, which already have no row-level
+        context menu either (only `Menu`/Shift+F10's keyboard path, via
+        `_delete_candidate`, reaches one for a selected row with no real
+        click at all)."""
         if not self.open:
             return
-        children = self._visible_children(self.open[self.active_tab])
-        if not (0 <= idx < len(children)):
+        node = self._row_for_id(self.open[self.active_tab], row_id)
+        if node is None:
             return
-        self._select_detail(idx)
-        self._request_context_menu(children[idx])
+        self._select_detail(row_id)
+        self._request_context_menu(node)
 
     def _open_table_selection_or_cursor(self) -> None:
         """Enter: the real backends route it straight to `DataTable/
@@ -1930,7 +2019,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         children = self._visible_children(self.cursor)
         if self.selected_file in children:
-            self._activate_detail(children.index(self.selected_file))
+            self._activate_detail(self._row_id(self.selected_file))
 
     # --- search (#56; see the module-level search section's own doc) --------
 
@@ -3136,19 +3225,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
 
         if "DataTable" in event:
+            # Every row-naming variant below hands its own handler a row
+            # id, not the wire event's own flat `idx` -- `_row_id_for_idx`
+            # is the single translation point (see its own doc); a future
+            # `TreeTableController`'s `RowSelected`/`RowActivated` would
+            # already carry `p["id"]` directly, with this `_row_id_for_idx`
+            # call simply dropped.
             activation = event["DataTable"][1]
             if "RowSelected" in activation:
-                self._select_detail(activation["RowSelected"]["idx"])
+                self._select_detail(self._row_id_for_idx(activation["RowSelected"]["idx"]))
             elif "RowDoubleClicked" in activation:
-                self._activate_detail(activation["RowDoubleClicked"]["idx"])
+                self._activate_detail(self._row_id_for_idx(activation["RowDoubleClicked"]["idx"]))
             elif "RowActivated" in activation:
-                self._activate_detail(activation["RowActivated"]["idx"])
+                self._activate_detail(self._row_id_for_idx(activation["RowActivated"]["idx"]))
             elif "HeaderClicked" in activation:
                 self._on_header_clicked(activation["HeaderClicked"]["col"])
             elif "ColumnResized" in activation:
                 self._on_column_resized(**activation["ColumnResized"])
             elif "ContextMenuRequested" in activation:
-                self._on_row_context_menu_requested(activation["ContextMenuRequested"]["idx"])
+                self._on_row_context_menu_requested(self._row_id_for_idx(activation["ContextMenuRequested"]["idx"]))
         elif "Tree" in event:
             # The sidebar tree's own click/toggle/select/activate are all
             # claimed by `views.sidebar.sidebar_leaf`'s typed `on_click`/
