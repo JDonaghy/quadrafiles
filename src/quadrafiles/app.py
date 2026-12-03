@@ -1645,11 +1645,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         resolved for `keymap.context()`); this always shows the TUI
         column regardless of context, since that is the one column every
         host can act on from a real terminal, this dialog included. Drops
-        real focus to `_NO_FOCUS_ID` first: this is the one dialog in the
-        app wide and tall enough (every command, two columns) that a
-        `DataTable` behind it still holding real engine focus corrupts its
-        own text layout. `_on_dialog_resolved` hands focus back to the grid
-        once the dialog closes."""
+        real focus to `_NO_FOCUS_ID` first: wide and tall enough (every
+        command, two columns) that a `DataTable` behind it still holding
+        real engine focus corrupts its own text layout by painting its own
+        left border straight through the dialog on top of it -- the same
+        risk `_request_get_info`/`_request_hidden_rename_confirm`/
+        `_request_delete` each guard against for their own body text.
+        `_on_dialog_resolved` hands focus back to the grid once the dialog
+        closes."""
         self.actions.set_focus(_NO_FOCUS_ID)
         lines = [f"{cmd.label}: {cmd.tui_display()}" for cmd in keymap.COMMANDS]
         self.actions.show_overlay(
@@ -1913,16 +1916,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._request_context_menu(children[idx])
 
     def _open_table_selection_or_cursor(self) -> None:
-        """Enter/`o`: the real backends route Enter straight to
-        `DataTable/RowActivated` once the table has engine focus and a row
-        is selected (see `_dispatch`'s `DataTable` branch) -- this runs for
-        an Enter the engine did not rewrite, and for `o` whenever the table
-        has only this app's own `table_focus` flag, not real engine focus
-        from a mouse click -- once a click gives the `DataTable` widget
-        engine focus, its own type-to-jump claims a bare `o` first (see
-        `tests/test_detail_click.py`'s module doc). With the list focused,
-        opens its selection (if still listed); with the sidebar focused,
-        hands focus to the list."""
+        """Enter: the real backends route it straight to `DataTable/
+        RowActivated` once the table has engine focus (permanent from
+        frame one now, `_focus_grid`'s own doc) *and* a row is selected
+        (see `_dispatch`'s `DataTable` branch) -- this runs for an Enter
+        the engine did not rewrite that way, which still happens whenever
+        nothing is selected yet (there's no row for `RowActivated` to name)
+        or the sidebar has focus instead. With the list focused, opens its
+        selection (if still listed); with the sidebar focused, hands focus
+        to the list."""
         if not self.table_focus:
             self._on_sidebar_enter()
             return
@@ -2288,7 +2290,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         menu's vertically-stacked items. Resolving "Tags…" (through
         `_on_dialog_resolved`) opens exactly that picker instead --
         `_tag_menu_items`, the same list `_request_context_menu`'s own
-        "Tags" submenu shows, reused rather than duplicated."""
+        "Tags" submenu shows, reused rather than duplicated. Drops real
+        focus to `_NO_FOCUS_ID` first, same reason `_show_help` does
+        (that method's own doc): the Where: line's path can run long
+        enough to reach the details grid's own left border column, and a
+        `DataTable` that still has real engine focus keeps painting that
+        border through the dialog on top of it. `_on_dialog_resolved`
+        hands focus back to the grid once the dialog closes."""
         if node is None:
             self.message = "select something to get info about"
             return
@@ -2317,6 +2325,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             lines.append(f"Tag: {self._tag_color_for(node) or 'None'}")
             buttons.append({"id": "tags", "label": "Tags…"})
             self._get_info_target = node
+        self.actions.set_focus(_NO_FOCUS_ID)
         self.actions.show_overlay(
             "message_dialog",
             {"title": node.name, "body": "\n".join(lines), "buttons": buttons},
@@ -2332,7 +2341,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_hidden_rename_confirmed = True` then a second `_commit_edit()`
         call, which is this guard's own one-shot bypass; "Cancel" leaves
         the rename box open exactly as it was -- unlike Escape
-        (`_cancel_edit`), which discards the whole edit."""
+        (`_cancel_edit`), which discards the whole edit. Drops real focus
+        to `_NO_FOCUS_ID` first, same reason `_show_help`'s own doc gives:
+        a long enough `new_name` can still widen this one past the
+        details grid's own left border column, and a `DataTable` that
+        still has real engine focus keeps painting that border through
+        the dialog on top of it. `_on_dialog_resolved` hands focus back
+        to the grid once the dialog closes."""
+        self.actions.set_focus(_NO_FOCUS_ID)
         self.actions.show_overlay(
             "message_dialog",
             {
@@ -2346,7 +2362,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         )
 
     def _request_delete(self, node: Node | None) -> None:
-        """Put up a Cancel/Delete confirm dialog for `node`."""
+        """Put up a Cancel/Delete confirm dialog for `node`. Drops real
+        focus to `_NO_FOCUS_ID` first, same reason `_show_help`'s own doc
+        gives: a long enough `node.name` can still widen this one past the
+        details grid's own left border column, and a `DataTable` that
+        still has real engine focus keeps painting that border through
+        the dialog on top of it. `_on_dialog_resolved` hands focus back
+        to the grid once the dialog closes."""
         if node is None:
             self.message = "select something to move to the Trash"
             return
@@ -2356,6 +2378,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._delete_target = node
         kind = "folder" if node.is_dir else "file"
         delete_label = "Delete"
+        self.actions.set_focus(_NO_FOCUS_ID)
         self.actions.show_overlay(
             "message_dialog",
             {
@@ -2400,8 +2423,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own: the rename box's `rename_target`/`edit_text` are still sitting
         there untouched, since `_commit_edit` returned early without
         clearing them. Ends by handing real focus back to whichever widget
-        owns the keyboard now (`_focus_grid`) -- a no-op for every dialog
-        except `_show_help`'s own, the one that dropped it to open."""
+        owns the keyboard now (`_focus_grid`) -- every dialog this method
+        resolves (`_show_help`, Get Info, the hidden-rename warning, the
+        delete confirm) drops real focus to `_NO_FOCUS_ID` before showing
+        itself, each for its own doc's own reason; this is the one place
+        that hands it back, regardless of which of them it was."""
         target = self._delete_target
         self._delete_target = None
         if button_id == "delete" and target is not None:
