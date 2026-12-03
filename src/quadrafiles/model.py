@@ -136,13 +136,19 @@ class Model:
     show_hidden: bool = False
     show_extensions: bool = True
 
-    # Which layout the active folder paints as (#50): "list" (today's
-    # sortable details `data_table`, Finder's "as List") or "columns"
-    # (Miller columns -- `views.columns.columns_pane`). There is no
-    # "icons" value yet (#49, not shipped). Global, not per-tab, the same
-    # "the View menu changes every open tab" convention `show_hidden`/
-    # `show_extensions` already follow.
-    view_mode: str = "list"
+    # Which layout each open tab paints as (#50, #129): "list" (the
+    # sortable details `data_table`, Finder's "as List"), "columns"
+    # (Miller columns -- `views.columns.columns_pane`) or "gallery" (a
+    # large preview over a thumbnail filmstrip -- `views.gallery.
+    # gallery_pane`). There is no "icons" value yet (#49, not shipped).
+    # One entry per open tab -- the third parallel list alongside `open`/
+    # `back`/`forward` above, same index convention (`_new_tab` inserts
+    # "list" at the new tab's own index; `_close_tab` deletes it the same
+    # way) -- unlike `show_hidden`/`show_extensions`, which stay global
+    # since the View menu's own Hidden Files/Extensions items aren't
+    # per-tab. Switching one tab's mode (the View menu, or Cmd/Ctrl-1..4)
+    # never touches any other open tab's.
+    view_modes: list[str] = field(default_factory=lambda: ["list"])
 
     # Which Miller column (#50) holds real engine focus while `view_mode`
     # is "columns" -- `views.columns.focus_id`'s own depth, index 0 being

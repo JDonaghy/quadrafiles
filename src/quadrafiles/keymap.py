@@ -426,6 +426,44 @@ COMMANDS: tuple[Command, ...] = (
         accelerators=(Accel("fm:accel:show_hidden", "alt+.", (MAC, WIN_LINUX, TUI)),),
         tui=("alt+.",),
     ),
+    # The View menu's mode switcher (#129): Finder's own Cmd-1..4 ("as
+    # Icons"/"as List"/"as Columns"/"as Gallery"), Ctrl-1..4 off macOS.
+    # "as Icons" has no command here at all -- #49 hasn't shipped a module
+    # for it yet, and the issue's own rule is "a mode whose view isn't
+    # implemented yet stays hidden, not greyed out", so Cmd/Ctrl-1 is
+    # simply unbound for now rather than wired to an inert id. No `tui`
+    # chord for any of the three real ones: a terminal binds no Cmd key of
+    # its own and Ctrl-1..4 has no ANSI/terminal convention the way
+    # Ctrl-C/Ctrl-F do (same reasoning `fm:accel:open`'s own mac-only
+    # `cmd+Down`/`cmd+o` already follows) -- the View menu itself, reached
+    # by its own Alt-mnemonic, is how a TUI session picks a mode.
+    Command(
+        "fm:accel:view_as_list",
+        "View as List",
+        run=lambda fm: fm._set_view_mode("list"),
+        accelerators=(
+            Accel("fm:accel:view_as_list_mac", "cmd+2", (MAC,)),
+            Accel("fm:accel:view_as_list_win", "ctrl+2", (WIN_LINUX,)),
+        ),
+    ),
+    Command(
+        "fm:accel:view_as_columns",
+        "View as Columns",
+        run=lambda fm: fm._set_view_mode("columns"),
+        accelerators=(
+            Accel("fm:accel:view_as_columns_mac", "cmd+3", (MAC,)),
+            Accel("fm:accel:view_as_columns_win", "ctrl+3", (WIN_LINUX,)),
+        ),
+    ),
+    Command(
+        "fm:accel:view_as_gallery",
+        "View as Gallery",
+        run=lambda fm: fm._set_view_mode("gallery"),
+        accelerators=(
+            Accel("fm:accel:view_as_gallery_mac", "cmd+4", (MAC,)),
+            Accel("fm:accel:view_as_gallery_win", "ctrl+4", (WIN_LINUX,)),
+        ),
+    ),
     Command(
         "fm:accel:menu",
         "Context Menu",

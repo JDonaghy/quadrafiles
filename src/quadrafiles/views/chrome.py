@@ -49,7 +49,9 @@ MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
+MENU_VIEW_LIST_ID = "view:list"
 MENU_VIEW_COLUMNS_ID = "view:columns"
+MENU_VIEW_GALLERY_ID = "view:gallery"
 MENU_WINDOW_ID = "menu:window"
 MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
 MENU_WINDOW_NEXT_TAB_ID = "window:next_tab"
@@ -82,11 +84,14 @@ def _menu_bar(
     doesn't pass them still gets the label a fresh session would show;
     "Show Filename Extensions" has no chord of its own to show (unlike
     "Show Hidden Files", which reuses `fm:accel:show_hidden`'s own
-    Alt-.). Same story for `view_mode` (#50): "View as Columns"/"View as
-    List" has no chord of its own either -- a plain two-way toggle, like
-    every other `view_mode`-less item here, not Finder's own per-mode
-    chords, since there's no third ("icons", #49) mode yet to pick
-    between."""
+    Alt-.). `view_mode` (#50, #129) is Finder's own mutually-exclusive
+    radio set -- "as List"/"as Columns"/"as Gallery", each `checked` only
+    when it names the active tab's own mode, each with its own
+    Cmd/Ctrl-2..4 chord (`keymap.py`'s own doc on why 1 -- "as Icons" --
+    is skipped: #49 hasn't shipped a module for it, and this app hides a
+    not-yet-implemented mode rather than greying it out). `view_mode`
+    defaults to `Model`'s own default ("list") for the same
+    direct-caller reason `show_hidden`/`show_extensions` do."""
     return {
         "id": MENU_BAR_ID,
         "menu_bar": {
@@ -154,10 +159,22 @@ def _menu_bar(
                             ),
                         },
                         {
+                            "id": MENU_VIEW_LIST_ID,
+                            "label": _styled_text("as List"),
+                            "checked": view_mode == "list",
+                            "key_equivalent": keymap.key_equivalent("fm:accel:view_as_list"),
+                        },
+                        {
                             "id": MENU_VIEW_COLUMNS_ID,
-                            "label": _styled_text(
-                                "View as List" if view_mode == "columns" else "View as Columns"
-                            ),
+                            "label": _styled_text("as Columns"),
+                            "checked": view_mode == "columns",
+                            "key_equivalent": keymap.key_equivalent("fm:accel:view_as_columns"),
+                        },
+                        {
+                            "id": MENU_VIEW_GALLERY_ID,
+                            "label": _styled_text("as Gallery"),
+                            "checked": view_mode == "gallery",
+                            "key_equivalent": keymap.key_equivalent("fm:accel:view_as_gallery"),
                         },
                     ],
                 },

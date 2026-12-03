@@ -66,7 +66,12 @@ def test_ctrl_q_quits(sample_tree):
 
 
 def test_f1_lists_every_command_with_its_tui_chord(sample_tree):
-    fm = FileManager(sample_tree, width=120, height=30)
+    # Tall enough that every row of `keymap.COMMANDS` -- #129 added three
+    # more (the View menu's Cmd/Ctrl-2..4 mode switcher) -- fits on screen
+    # at once; the dialog doesn't scroll, so a too-short viewport clips
+    # the tail of the list instead of this test's own assertion failing
+    # on a real content mismatch.
+    fm = FileManager(sample_tree, width=120, height=50)
 
     fm.step(_accel("fm:accel:help"))
 
