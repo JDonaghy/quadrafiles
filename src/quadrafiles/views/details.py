@@ -910,9 +910,15 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     # #48's own multi-selection highlight -- `[selected_idx]` for a plain
     # single selection (`selected_files` is always just `[selected_file]`
     # then, see that field's own doc), every row a Ctrl/Cmd or Shift click
-    # added once more than one is highlighted.
+    # added once more than one is highlighted. Membership is by identity
+    # (`id(c)` in a set built once), not `Node.__eq__` -- a per-row `in
+    # fm.selected_files` would run the dataclass-generated `__eq__` (which
+    # compares every field, including `parent`/`children`) for every row
+    # against every selected node, an O(rows x selected) blowup that hangs
+    # a Ctrl/Cmd+A on a large folder.
+    selected_ids = {id(c) for c in fm.selected_files} if is_active else None
     selected_indices = (
-        [i for i, c in enumerate(children) if c in fm.selected_files] if is_active else None
+        [i for i, c in enumerate(children) if id(c) in selected_ids] if is_active else None
     )
     search = _search_of(folder)
     total = len(children)

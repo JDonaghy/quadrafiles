@@ -1450,9 +1450,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         nothing to act on" rule, and the same search-result resolution
         through `_resolve_result`."""
         listed = self.cursor.children or ()
+        # Identity set, not `node not in listed` -- that runs `Node.__eq__`
+        # (every field, including `parent`/`children`) for each selected
+        # node against each listed one, O(selected x listed); a Ctrl/Cmd+A
+        # on a large folder then calls it from every action that reads the
+        # full selection.
+        listed_ids = {id(c) for c in listed}
         candidates: list[Node] = []
         for node in self.selected_files:
-            if node not in listed:
+            if id(node) not in listed_ids:
                 continue
             resolved = self._resolve_result(node)
             if resolved is not None:
@@ -2092,7 +2098,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         node = self._row_for_id(self.open[self.active_tab], row_id)
         if node is None:
             return
-        if node in self.selected_files and len(self.selected_files) > 1:
+        # Identity check (`id(node)`), not `node in self.selected_files` --
+        # same `Node.__eq__` cost as `grid_leaf`'s highlight and
+        # `_selection_candidates`'s own filter, just for one node instead
+        # of every row, but a single right-click shouldn't walk the whole
+        # selection running the dataclass comparison either.
+        if len(self.selected_files) > 1 and id(node) in {id(n) for n in self.selected_files}:
             self.table_focus = True
             self._request_context_menu(list(self.selected_files))
         else:
