@@ -57,12 +57,19 @@ def _column_chain(fm) -> list[Node]:
     `fm.cursor` (every one of those routes through `_navigate`, which
     never selects anything deeper than one level under the folder it
     lands on) -- so this never has to special-case "stale" chain entries
-    left over from a previous folder."""
+    left over from a previous folder. Also empty, rather than every
+    ancestor up to the filesystem root, on the one case that can still
+    reach here: `selected_file` not a descendant of `cursor` at all (a
+    stale node left over across an fs-watch reload or a `_node_for`
+    re-resolution) -- the walk falls off the root (`node.parent is None`)
+    without ever meeting `cursor`, caught below before `chain` is kept."""
     chain: list[Node] = []
     node = fm.selected_file
     while node is not None and node is not fm.cursor:
         chain.append(node)
         node = node.parent
+    if node is not fm.cursor:
+        return []
     chain.reverse()
     return chain
 
@@ -85,12 +92,26 @@ def _column_folders(fm) -> list[Node]:
     return folders
 
 
+def focused_depth(fm) -> int:
+    """The column depth that currently holds (or should hold) real engine
+    focus: `fm.column_focus_depth` clamped into `[0, last column]` -- the
+    pin `_select_column`/`_activate_column` set to the column that sent
+    the event, or `model._DEEPEST_COLUMN_DEPTH` (clamping straight down to
+    the last column) before anything's pinned it, or once `_navigate`
+    resets it. Clamping here, not where the pin is set, is what makes a
+    stale pin from a column that no longer exists (a sibling reload, a
+    `_navigate` that shrank the chain) harmless: it just falls back to
+    deepest."""
+    last = len(_column_folders(fm)) - 1
+    return max(0, min(fm.column_focus_depth, last))
+
+
 def focus_id(fm) -> str:
-    """The widget id of the deepest (rightmost) column -- what
+    """The widget id of whichever column `focused_depth` names -- what
     `FileManager._focus_grid` points real engine focus at while
     `view_mode == "columns"`, the same role `fm:grid:<tab>` plays in list
     view."""
-    return f"{_COLUMN_ID_PREFIX}{len(_column_folders(fm)) - 1}"
+    return f"{_COLUMN_ID_PREFIX}{focused_depth(fm)}"
 
 
 def _column_width_cells(fm) -> float:
@@ -126,18 +147,24 @@ def _list_item(node: Node, collisions: frozenset[str], *, show_extensions: bool)
     return {"icon": FOLDER_ICON if node.is_dir else FILE_ICON, "text": _styled_text(name)}
 
 
-def _column_leaf(fm, folder: Node, depth: int, selected: Node | None, *, is_last: bool, width_px: int) -> dict:
+def _column_leaf(
+    fm, folder: Node, depth: int, selected: Node | None, *, has_focus: bool, width_px: int
+) -> dict:
     """The `list` (or, for a folder that failed to load, `unreadable_leaf`)
     subtree for the column at `depth` showing `folder`'s own children.
     `on_select` drills into (or out of) the next column -- a plain click,
     or `j`/`k`/arrow moving the keyboard selection, same `List` doc
-    `fm:col:0`'s own has_focus governs, only ever true while this is the
-    deepest column. `on_activate` (double-click, or Enter once this holds
-    engine focus) opens the row the same way a list-view double-click
-    does. Both run through `App._dispatch`, before `FileManager._handle`
-    ever sees the event (same as `chrome.address_bar`'s own
-    `on_segment_click`), so each must run `fm._after_event()` itself --
-    see that method's own doc."""
+    `fm:col:0`'s own has_focus governs, true only for the one column
+    `focused_depth` names (`columns_leaf`'s own caller), not always the
+    deepest one -- `FileManager._select_column` pins that depth to
+    whichever column sent the event, so a column of folders can be walked
+    all the way down with the keyboard instead of focus skipping ahead to
+    the new deepest column on every press. `on_activate` (double-click, or
+    Enter once this holds engine focus) opens the row the same way a
+    list-view double-click does. Both run through `App._dispatch`, before
+    `FileManager._handle` ever sees the event (same as
+    `chrome.address_bar`'s own `on_segment_click`), so each must run
+    `fm._after_event()` itself -- see that method's own doc."""
     widget_id = f"{_COLUMN_ID_PREFIX}{depth}"
     if folder.load_error:
         return details.unreadable_leaf(folder, widget_id)
@@ -146,18 +173,18 @@ def _column_leaf(fm, folder: Node, depth: int, selected: Node | None, *, is_last
     selected_idx = children.index(selected) if selected is not None and selected in children else 0
 
     def on_select(idx: int) -> None:
-        fm._select_column(folder, idx)
+        fm._select_column(folder, idx, depth)
         fm._after_event()
 
     def on_activate(idx: int) -> None:
-        fm._activate_column(folder, idx)
+        fm._activate_column(folder, idx, depth)
         fm._after_event()
 
     return List(
         [_list_item(child, collisions, show_extensions=fm.show_extensions) for child in children],
         id=widget_id,
         selected=selected_idx,
-        has_focus=is_last and fm.table_focus and fm.edit_mode is None,
+        has_focus=has_focus and fm.table_focus and fm.edit_mode is None,
         on_select=on_select,
         on_activate=on_activate,
         size={"Fixed": width_px},
@@ -167,33 +194,38 @@ def _column_leaf(fm, folder: Node, depth: int, selected: Node | None, *, is_last
 def columns_leaf(fm) -> dict:
     """The `scroll`+`row` subtree: every column `_column_folders` names,
     each a `Fixed`-width pane (`_column_width_cells`) side by side, wrapped
-    in a horizontal `scroll` pinned far enough right that the deepest
-    (newest) column is always fully visible -- "scroll as you drill
-    down" (#50's own acceptance line). Always recomputed from the current
-    column count rather than tracked as its own piece of `Model` state, so
-    a user's own mid-column wheel-scroll doesn't persist across the next
-    render; this is a stretch-goal limitation, not a bug this issue's own
-    acceptance line asks to fix."""
+    in a horizontal `scroll` pinned far enough right that the *focused*
+    column (`focused_depth`, usually but not always the deepest/newest
+    one -- Left/Right, `FileManager._move_column_focus`, can move it
+    shallower without dropping any deeper column) is always fully visible
+    -- "scroll as you drill down" (#50's own acceptance line), extended to
+    "scroll back as you walk back out" so the focused column is never
+    off-screen. Always recomputed from the current column count rather
+    than tracked as its own piece of `Model` state, so a user's own mid-
+    column wheel-scroll doesn't persist across the next event; this is a
+    stretch-goal limitation, not a bug this issue's own acceptance line
+    asks to fix."""
     folders = _column_folders(fm)
     chain = _column_chain(fm)
     width_cells = _column_width_cells(fm)
     width_px = _fixed_col_width_px(width_cells, fm._char_width)
-    last = len(folders) - 1
+    focused = focused_depth(fm)
     panes = [
         _column_leaf(
             fm,
             folder,
             depth,
             chain[depth] if depth < len(chain) else None,
-            is_last=depth == last,
+            has_focus=depth == focused,
             width_px=width_px,
         )
         for depth, folder in enumerate(folders)
     ]
     row = Row(*panes, gap=details._PANE_GAP_PX)
     viewport_px = _fixed_col_width_px(details._grid_pane_width_cells(fm), fm._char_width)
-    content_px = len(folders) * width_px + max(0, len(folders) - 1) * details._PANE_GAP_PX
-    offset = max(0.0, float(content_px - viewport_px))
+    pane_stride_px = width_px + details._PANE_GAP_PX
+    focused_right_px = (focused + 1) * pane_stride_px - details._PANE_GAP_PX
+    offset = max(0.0, float(focused_right_px - viewport_px))
     return Scroll(row, id=COLUMNS_SCROLL_ID, axis="horizontal", offset=offset)
 
 
