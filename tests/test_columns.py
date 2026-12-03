@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from quadrafiles import FileManager
-from quadrafiles.app import MENU_VIEW_COLUMNS_ID, _menu_bar
+from quadrafiles.app import DOWN_KEY, LEFT_KEY, MENU_VIEW_COLUMNS_ID, RIGHT_KEY, _key_event, _menu_bar
 
 
 def _select(fm: FileManager, depth: int, idx: int) -> None:
@@ -138,6 +138,70 @@ def test_activating_a_file_row_queues_opening_it(sample_tree):
     _activate(fm, 0, idx)
 
     assert fm.actions.opened == [str(sample_tree / "readme.txt")]
+
+
+def test_selecting_twice_in_the_same_column_keeps_keyboard_focus_there(sample_tree):
+    """Review finding (#50): arrow-Down (`SelectionChanged`) onto one
+    folder row and then another, both in `fm:col:0`, must leave *real
+    engine* focus on `fm:col:0` -- not jump it to the new column the
+    second selection's own folder just opened. Before the fix,
+    `_select_column` set `table_focus = True` (hence `_focus_grid`) before
+    updating `selected_file`, so `focus_id` read the *previous* event's
+    chain and sent focus one column ahead of where the keyboard actually
+    was, breaking a keyboard walk down a column of folders after the
+    first step. Proven behaviourally, not by reading engine-internal
+    state (`QuiApp` only reports a `FocusChanged` for engine-initiated
+    focus moves like Tab cycling, never for this app's own
+    `actions.set_focus`, so there's nothing in `fm.app`'s own public
+    surface to assert on directly): a real, un-targeted Down keypress
+    after the two selects either continues walking column 0's own rows
+    (fixed) or lands inside column 1, alpha's children (broken)."""
+    (sample_tree / "gamma").mkdir()
+    fm = FileManager(sample_tree, width=120, height=30)
+    alpha_idx = _idx(fm, fm.cursor, "alpha")
+    beta_idx = _idx(fm, fm.cursor, "beta")
+    fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+
+    _select(fm, 0, alpha_idx)
+    _select(fm, 0, beta_idx)
+    assert fm.selected_file is not None and fm.selected_file.name == "beta"
+
+    fm.step(_key_event(DOWN_KEY))
+
+    assert fm.selected_file is not None and fm.selected_file.name == "gamma", (
+        f"Down after two column-0 selects should keep walking column 0 (beta -> gamma), "
+        f"not land somewhere else -- got {fm.selected_file.name if fm.selected_file else None!r}"
+    )
+
+
+def test_right_then_left_move_focus_between_columns(sample_tree):
+    """Review finding (#50): Right moves real engine focus one column
+    deeper (into the column a folder selection just opened), Left moves it
+    back out -- the only way back to a shallower column with the keyboard
+    alone, since nothing else maps to it. Proven the same behavioural way
+    as the test above: where a plain Down lands reveals which column
+    actually holds real engine focus."""
+    (sample_tree / "alpha" / "second.txt").write_text("x")
+    fm = FileManager(sample_tree, width=120, height=30)
+    alpha_idx = _idx(fm, fm.cursor, "alpha")
+    alpha_node = fm._visible_children(fm.cursor)[alpha_idx]
+    fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+
+    _select(fm, 0, alpha_idx)  # opens column 1 (alpha's children) but keeps focus on column 0
+
+    fm.step(_key_event(RIGHT_KEY))  # moves real engine focus one column deeper, onto column 1
+    fm.step(_key_event(DOWN_KEY))
+    assert fm.selected_file is not None and fm.selected_file.parent is alpha_node, (
+        "Down after Right should land inside column 1 (alpha's own children) -- Right never "
+        "moved real engine focus there"
+    )
+
+    fm.step(_key_event(LEFT_KEY))  # moves real engine focus back out, onto column 0
+    fm.step(_key_event(DOWN_KEY))
+    assert fm.selected_file is not None and fm.selected_file.parent is fm.cursor, (
+        "Down after Left should land back inside column 0 -- Left never moved real engine "
+        "focus back"
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX perms, non-root")

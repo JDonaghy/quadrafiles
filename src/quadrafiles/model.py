@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     from .fs import Node
 
 
+# `Model.column_focus_depth`'s own "no pin yet, use whichever column is
+# deepest/rightmost" sentinel (#50) -- never an actual column index, just
+# large enough that `views.columns.focus_id`'s own clamp always picks the
+# real deepest column instead.
+_DEEPEST_COLUMN_DEPTH = 1 << 30
+
+
 @dataclass
 class TabState:
     """One tab's own navigable state: the folder it shows, and its own
@@ -136,6 +143,20 @@ class Model:
     # "the View menu changes every open tab" convention `show_hidden`/
     # `show_extensions` already follow.
     view_mode: str = "list"
+
+    # Which Miller column (#50) holds real engine focus while `view_mode`
+    # is "columns" -- `views.columns.focus_id`'s own depth, index 0 being
+    # `fm.cursor`'s own column. `_DEEPEST_COLUMN_DEPTH` means "whichever
+    # column is currently deepest/rightmost", the default before any
+    # column-specific interaction pins a shallower one:
+    # `FileManager._select_column`/`_activate_column` pin it to the column
+    # that sent the event, so walking down a column with the keyboard
+    # keeps focus there instead of jumping to the new deepest column on
+    # every press; `FileManager._navigate` resets it back to this
+    # sentinel, since any real navigation invalidates whatever column used
+    # to be pinned. Always clamped into range by `views.columns.focus_id`,
+    # never read as a raw index anywhere else.
+    column_focus_depth: int = _DEEPEST_COLUMN_DEPTH
 
     # Transient status-bar hint.
     message: str = ""

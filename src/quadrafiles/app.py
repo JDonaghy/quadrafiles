@@ -239,7 +239,7 @@ from .fs import (
     ensure_loaded,
     load_children,
 )
-from .model import Model
+from .model import _DEEPEST_COLUMN_DEPTH, Model
 from .places import (
     Place,
     PlaceSection,
@@ -1022,6 +1022,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._focus_grid()
 
     @property
+    def column_focus_depth(self) -> int:
+        return self.model.column_focus_depth
+
+    @column_focus_depth.setter
+    def column_focus_depth(self, value: int) -> None:
+        self.model.column_focus_depth = value
+
+    @property
     def scroll(self) -> int:
         return self.model.scroll
 
@@ -1302,7 +1310,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         folder goes onto its Back stack (and Forward is cleared) unless
         `record` is off -- Back/Forward themselves move between the stacks.
         `select` pre-selects a row in the new listing (going Up selects the
-        folder you came from)."""
+        folder you came from). Resets `column_focus_depth` back to
+        `_DEEPEST_COLUMN_DEPTH` (#50): any real navigation changes
+        `fm.cursor`, so whatever Miller column used to be pinned no longer
+        names anything meaningful -- `views.columns.focused_depth`'s own
+        clamp would mostly paper over a stale pin anyway (a shallower new
+        chain just falls back to its own deepest column), but resetting
+        here keeps that implicit."""
         if not node.is_dir:
             return
         ensure_loaded(node, show_hidden=self.show_hidden)
@@ -1312,6 +1326,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.back[self.active_tab].append(current)
             self.forward[self.active_tab].clear()
         self.open[self.active_tab] = node
+        self.column_focus_depth = _DEEPEST_COLUMN_DEPTH
         self._set_selected_file(select)
 
     def _go_back(self) -> None:
@@ -1816,9 +1831,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         needs a selected directory's own children loaded, only an opened
         one's (`_navigate`'s own guarantee), so a row selected (not yet
         opened) before this toggle would otherwise paint an empty column
-        until something else happened to load it."""
+        until something else happened to load it. Also resets
+        `column_focus_depth` to `_DEEPEST_COLUMN_DEPTH`: list-mode
+        selection changes never touch that pin, so a stale value left
+        over from a previous columns session could otherwise still fall
+        in range of the freshly toggled-in chain and point focus at the
+        wrong column."""
         self.view_mode = "columns" if self.view_mode == "list" else "list"
         if self.view_mode == "columns":
+            self.column_focus_depth = _DEEPEST_COLUMN_DEPTH
             for node in columns._column_chain(self):
                 if not node.is_dir:
                     break
@@ -1828,7 +1849,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                     break
         self._focus_grid()
 
-    def _select_column(self, folder: Node, idx: int) -> None:
+    def _select_column(self, folder: Node, idx: int, depth: int) -> None:
         """A Miller-column `List`'s own `SelectionChanged` (#50): clicking,
         or arrow/`j`/`k`-moving the keyboard selection, onto row `idx` of
         the column painting `folder`'s own children drills into it --
@@ -1839,35 +1860,67 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         column chain is read back off `selected_file`'s own `Node.parent`
         links (`columns._column_chain`), so pointing that at a sibling
         here already stops it reaching whatever used to be selected
-        further in."""
+        further in.
+
+        Pins `column_focus_depth` to `depth` -- the column that actually
+        sent this event -- *before* `table_focus = True` fires
+        `_focus_grid`: setting `table_focus` first and pinning after (the
+        order this used to run in) let `_focus_grid` read
+        `columns.focus_id` off the *previous* frame's selection, one event
+        behind the row just picked, which sent engine focus to whatever
+        used to be the deepest column instead of back to this one --
+        breaking a keyboard walk down a column of folders after the first
+        step. Pinning before means `focus_id` already sees where this
+        event landed, every time."""
         children = self._visible_children(folder)
         if not (0 <= idx < len(children)):
             return
         node = children[idx]
+        self.column_focus_depth = depth
         self.table_focus = True
         if node.is_dir:
             ensure_loaded(node, show_hidden=self.show_hidden)
             self._report_load_error(node)
         self._set_selected_file(node)
 
-    def _activate_column(self, folder: Node, idx: int) -> None:
+    def _activate_column(self, folder: Node, idx: int, depth: int) -> None:
         """A Miller-column `List`'s own `ItemActivated`/`ItemDoubleClicked`
         (Enter once it has engine focus, or a double-click): the same
         "open this row" `_activate_detail` gives a List-view double-click
         -- a file queues opening with the OS's default app, a directory
         becomes the active tab's own browsed folder (Explorer-style "open
-        in place"), collapsing every column back down onto it."""
+        in place"), collapsing every column back down onto it (`_navigate`
+        resets `column_focus_depth` on its own). Activating a file instead
+        pins focus to `depth`, same reasoning as `_select_column`'s own
+        doc -- it's still the same column that sent the event."""
         children = self._visible_children(folder)
         if not (0 <= idx < len(children)):
             return
         node = children[idx]
-        self.table_focus = True
         if node.is_dir:
             self._navigate(node)
+            self.table_focus = True
         else:
+            self.column_focus_depth = depth
+            self.table_focus = True
             self._set_selected_file(node)
             self.message = f"opening {node.name} ({human_size(node.size_bytes)})"
             self._open_with_os(node)
+
+    def _move_column_focus(self, delta: int) -> None:
+        """Left (`delta=-1`)/Right (`delta=1`) while a Miller column holds
+        engine focus (#50): move the pin one column shallower/deeper
+        without touching any selection -- Finder's own column-view
+        behaviour, and the only way to get back to a shallower column with
+        the keyboard alone now that each column keeps its own real engine
+        focus (`_select_column`'s own doc) instead of it always sitting on
+        the deepest one. Clamped the same way `columns.focused_depth`
+        clamps a stale pin -- moving left of column 0 or right of the
+        deepest column is a no-op, not a wraparound."""
+        last = len(columns._column_folders(self)) - 1
+        current = columns.focused_depth(self)
+        self.column_focus_depth = max(0, min(last, current + delta))
+        self.table_focus = True
 
     def _on_menu_activated(self, item_id: str) -> None:
         """A `MenuActivated` event: an actual menu-bar item was chosen (not
@@ -3450,11 +3503,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if "FocusChanged" in event:
             # The engine owns Tab/Shift-Tab focus cycling: it consumes the
             # key and reports only where focus landed. Mirror that into
-            # `table_focus` so arrows follow the focus ring.
+            # `table_focus` so arrows follow the focus ring. A Miller
+            # column (`fm:col:<depth>`, #50) needs its own branch, not just
+            # the list-view grid's `fm:grid:<tab>` -- missing it left
+            # `table_focus` (hence every plain-key Up/Down fallback above)
+            # pointed at the sidebar after a click/Tab moved real focus onto
+            # a column. Pinning `column_focus_depth` to the depth the
+            # engine itself just landed on, before `table_focus = True`
+            # re-triggers `_focus_grid`, keeps the two in sync -- otherwise
+            # `_focus_grid` would read a stale pin and immediately move
+            # focus right back off whatever the engine just settled on.
             focused = event["FocusChanged"]
             if focused == SIDEBAR_TREE_ID:
                 self.table_focus = False
             elif isinstance(focused, str) and focused.startswith("fm:grid:"):
+                self.table_focus = True
+            elif isinstance(focused, str) and focused.startswith(columns._COLUMN_ID_PREFIX):
+                depth_str = focused[len(columns._COLUMN_ID_PREFIX) :]
+                if depth_str.isdigit():
+                    self.column_focus_depth = int(depth_str)
                 self.table_focus = True
             return
 
@@ -3631,19 +3698,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.message = ""
         if name in ("Down", "Up", "Right", "Left", "Home", "End", "PageUp", "PageDown"):
             # Arrows/paging act on whichever pane has key focus (`table_focus`
-            # is this app's single source of truth for that). The grid
-            # always has *real* engine focus while `table_focus` is True --
-            # `_focus_grid` seeds it at startup and every time `active_tab`/
-            # `table_focus` changes -- so the engine itself rewrites every
-            # one of these into a `DataTable` event (`RowSelected` for Up/
-            # Down/Home/End/PageUp/PageDown, `ColumnFocused` -- its own
-            # column cursor, not this app's concern -- for Left/Right)
-            # before `_handle` ever sees a plain `KeyPressed` for it; none
-            # of them reach here for the list any more. The sidebar tree
-            # has no matching wiring yet (`_move`'s own doc on why it's
-            # still keyboard-only without a real click/`Tab`), so only its
-            # two keys -- Up/Down, and Right handing focus to the list --
-            # still do.
+            # is this app's single source of truth for that). The details
+            # `data_table` always has *real* engine focus while
+            # `table_focus` is True and `view_mode` is "list" -- `_focus_grid`
+            # seeds it at startup and every time `active_tab`/`table_focus`
+            # changes -- so the engine itself rewrites every one of these
+            # into a `DataTable` event (`RowSelected` for Up/Down/Home/End/
+            # PageUp/PageDown, `ColumnFocused` -- its own column cursor, not
+            # this app's concern -- for Left/Right) before `_handle` ever
+            # sees a plain `KeyPressed` for it; none of them reach here for
+            # the list any more. A Miller `List` (#50) only consumes Up/
+            # Down/Home/End/PageUp/PageDown the same way -- it has no
+            # column concept of its own, so Left/Right fall through as a
+            # plain `KeyPressed` and do reach here while `view_mode` is
+            # "columns", moving real engine focus one column shallower/
+            # deeper instead (Finder's own column-view behaviour). The
+            # sidebar tree has no matching wiring yet (`_move`'s own doc on
+            # why it's still keyboard-only without a real click/`Tab`), so
+            # only its two keys -- Up/Down, and Right handing focus to the
+            # list -- still do.
             if not self.table_focus:
                 if name == "Down":
                     self._move(1)
@@ -3651,6 +3724,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                     self._move(-1)
                 elif name == "Right":
                     self.table_focus = True
+            elif self.view_mode == "columns" and name == "Left":
+                self._move_column_focus(-1)
+            elif self.view_mode == "columns" and name == "Right":
+                self._move_column_focus(1)
         elif name in ("Tab", "BackTab"):
             # Only reached where the engine doesn't cycle focus itself (it
             # normally consumes Tab and sends `FocusChanged` instead). A
