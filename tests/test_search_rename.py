@@ -33,21 +33,13 @@ def _open_root_tab(fm: FileManager) -> None:
 
 
 def _open_filter(fm: FileManager) -> None:
-    """`fm._start_filter()` directly, not the real `/` keystroke: the
-    grid's own real engine focus (always on from frame one, `app.py`'s
-    `FileManager._focus_grid`) claims every unmodified printable `Char`
-    first for its own type-to-jump, `/` included -- see
-    `test_filter_after_a_row_click_never_even_opens` for that still-real
-    gap; everything else here is about what the open box does, not how it
-    opens. The extra `fm.app.step()` (nothing pushed, so just a tick/
-    drain) matters too: `_start_filter()` called straight from test code,
-    outside any real dispatch, only *queues* the deferred focus move its
-    own `edit_mode` setter makes (`FileManager._focus_grid`'s own doc) --
-    without draining it here, the very next typed character would still
-    land on the grid's own stale real focus and get swallowed the same
-    way, one step late."""
-    fm._start_filter()
-    fm.app.step()
+    """The real `/` keystroke: `fm:accel:filter` (`keymap.py`) is a
+    registered global accelerator, matched by the engine ahead of the
+    grid's own real focus (always on from frame one, `app.py`'s
+    `FileManager._focus_grid`) and its type-to-jump, so `/` reaches
+    `_start_filter` the same way on a keyboard-only session as after a
+    real row click -- see `test_filter_after_a_row_click_still_opens`."""
+    fm.step(_key_event({"Char": "/"}))
 
 
 def _listing(fm: FileManager) -> list[str]:
@@ -367,24 +359,20 @@ def test_double_clicking_a_filtered_row_opens_it_without_closing_the_box_first(s
 # printable character itself first for its own type-to-jump
 # (`test_detail_click.py`'s own module doc) once it has real engine focus
 # -- true of the grid from frame one now (quadraui#3207, `app.py`'s
-# `FileManager._focus_grid`), not just after a click. `app.py`'s
-# `edit_mode` property setter is what keeps that from reaching into an
-# *open* box: it drops real engine focus to nothing at all for as long as
-# `edit_mode` is set, so a letter typed into an already-open rename/filter
-# box always reaches `_handle_edit_key`, click or no click
-# (`test_f2_rename_after_a_row_click_still_takes_every_typed_letter`
-# below). What it can't fix is the key that would *open* the box in the
-# first place: `/` has no registered accelerator of its own (unlike F2),
-# so on a details table that already has real engine focus from a prior
-# click, `DataTable`'s type-to-jump claims that bare `Char` before
-# `_start_filter` ever runs, and there is no box to move focus off of yet
-# (`test_filter_after_a_row_click_never_even_opens` below, still real).
+# `FileManager._focus_grid`), not just after a click. Both `F2` and `/`
+# are registered global accelerators (`keymap.py`'s `COMMANDS`,
+# `LITERAL_CHAR_ACCEL_IDS`), matched by the engine ahead of that focus, so
+# neither is at risk of the type-to-jump claiming it first, click or no
+# click. `app.py`'s `edit_mode` property setter is what keeps the grid's
+# focus from reaching into an *open* box: it drops real engine focus to
+# nothing at all for as long as `edit_mode` is set, so a letter typed into
+# an already-open rename/filter box always reaches `_handle_edit_key`.
 
 
 def test_f2_rename_after_a_row_click_still_takes_every_typed_letter(sample_tree):
-    """F2 is a registered accelerator (unlike `/`), so it still opens the
-    rename box after a real row click; `edit_mode`'s own setter then drops
-    real engine focus to nothing for as long as the box stays open
+    """`F2` is a registered accelerator, so it still opens the rename box
+    after a real row click; `edit_mode`'s own setter then drops real
+    engine focus to nothing for as long as the box stays open
     (`_NO_FOCUS_ID`'s own doc), so every letter typed afterward reaches
     `_handle_edit_key` same as a keyboard-only session always has -- no
     narrower, click-only drop any more. See this module's own "a real
@@ -411,12 +399,11 @@ def test_f2_rename_after_a_row_click_still_takes_every_typed_letter(sample_tree)
     assert not (sample_tree / "readme.txt").exists()
 
 
-def test_filter_after_a_row_click_never_even_opens(sample_tree):
-    """Unlike the rename case above, `/` is itself an unmodified printable
-    `Char` with no accelerator of its own, so `DataTable`'s own type-to-
-    jump claims it on a table that already has real engine focus from a
-    prior click -- `_start_filter` never runs at all, and there is no box
-    yet for `edit_mode`'s own setter to have moved focus off of."""
+def test_filter_after_a_row_click_still_opens(sample_tree):
+    """`/` (`fm:accel:filter`) is a registered accelerator too, so a prior
+    row click's real engine focus on the table doesn't stop it: the
+    engine matches the accelerator ahead of `DataTable`'s own type-to-jump,
+    same as `F2` above."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
@@ -426,8 +413,9 @@ def test_filter_after_a_row_click_never_even_opens(sample_tree):
 
     fm.step(_char_event("/"))
 
-    assert fm.edit_mode is None, "`/` should have been dropped, never opening the filter box"
-    assert sorted(_listing(fm)) == ["alpha", "beta", "readme.txt"], "nothing narrowed"
+    assert fm.edit_mode == "filter"
+    _type(fm, "re")
+    assert sorted(_listing(fm)) == ["readme.txt"]
 
 
 # --- column sort -----------------------------------------------------------

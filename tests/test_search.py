@@ -289,16 +289,11 @@ def test_the_slash_filter_narrows_the_results(search_tree):
     fm = _fm(search_tree)
     _search(fm, "report")
 
-    # `_start_filter()` directly, not the real `/` keystroke: the grid's
-    # own real engine focus (always on from frame one, `app.py`'s
-    # `FileManager._focus_grid`) claims every unmodified printable `Char`
-    # first for its own type-to-jump, `/` included. The extra `fm.app.
-    # step()` (nothing pushed) drains the deferred focus move
-    # `_start_filter()`'s own `edit_mode` setter queues -- called straight
-    # from test code, outside any real dispatch, that move wouldn't apply
-    # until the *next* step() otherwise, one typed character too late.
-    fm._start_filter()
-    fm.app.step()
+    # The real `/` keystroke: `fm:accel:filter` (`keymap.py`) is a
+    # registered global accelerator, matched by the engine ahead of the
+    # grid's own real focus (always on from frame one, `app.py`'s
+    # `FileManager._focus_grid`) and its type-to-jump.
+    fm.step(_key_event({"Char": "/"}))
     _type(fm, ".md")
 
     assert _results(fm) == ["Report-final.md"]

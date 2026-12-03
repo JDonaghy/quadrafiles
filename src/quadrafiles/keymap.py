@@ -168,12 +168,16 @@ class Command:
     `"disabled"`). `accelerators` are the chords this app registers with
     the engine and that a menu's `key_equivalent` points at; `tui` is the
     help overlay's own TUI-column text -- deliberately separate from
-    `accelerators`, since some of it (`Enter`, `Backspace`, `Left`, the
+    `accelerators`, since some of it (`Enter`, `Backspace`, the
     already-registered `Delete`/`F2`) must *not* be re-registered here (an
     unmodified `Enter`/`Backspace` claimed as a global accelerator would
     steal the very keystroke the rename/filter box commits/erases with --
     see `app.py`'s own `ACCELERATORS`-equivalent doc on exactly that
-    failure mode) even though it is still worth listing for `?`/F1."""
+    failure mode) even though it is still worth listing for `?`/F1.
+    `LITERAL_CHAR_ACCEL_IDS`'s own three ids are the one deliberate
+    exception: they *are* registered bare printable globals, with
+    `app.py`'s `_handle` carved open to let the character through to an
+    open box instead of running the command -- see that dict's own doc."""
 
     id: str
     label: str
@@ -217,7 +221,10 @@ COMMANDS: tuple[Command, ...] = (
             Accel("fm:accel:enclosing_folder_mac", "cmd+Up", (MAC,)),
             Accel("fm:accel:enclosing_folder_alt", "alt+Up", (WIN_LINUX, TUI)),
         ),
-        tui=("alt+Up", "Left"),
+        # No bare `Left` here: once the grid holds real engine focus
+        # (quadraui#3207), `Left` is always its own column cursor first --
+        # see `app.py`'s `_on_key` doc on the same point for Up/Down/Right.
+        tui=("alt+Up",),
     ),
     Command(
         "fm:accel:back",
@@ -226,8 +233,14 @@ COMMANDS: tuple[Command, ...] = (
         accelerators=(
             Accel("fm:accel:back_mac", "cmd+[", (MAC,)),
             Accel("fm:accel:back_alt", "alt+Left", (WIN_LINUX, TUI)),
+            # Bare `[`, every context: registered last so `accel_for`
+            # (menu/help text) still prefers `cmd+[`/`alt+Left` above --
+            # see `LITERAL_CHAR_ACCEL_IDS`'s own doc for why a bare
+            # printable chord is safe to register globally here, unlike
+            # most of this table.
+            Accel("fm:accel:back_bracket", "[", (MAC, WIN_LINUX, TUI)),
         ),
-        tui=("Backspace", "alt+Left"),
+        tui=("Backspace", "alt+Left", "["),
     ),
     Command(
         "fm:accel:forward",
@@ -236,8 +249,17 @@ COMMANDS: tuple[Command, ...] = (
         accelerators=(
             Accel("fm:accel:forward_mac", "cmd+]", (MAC,)),
             Accel("fm:accel:forward_alt", "alt+Right", (WIN_LINUX, TUI)),
+            Accel("fm:accel:forward_bracket", "]", (MAC, WIN_LINUX, TUI)),
         ),
-        tui=("alt+Right",),
+        tui=("alt+Right", "]"),
+    ),
+    Command(
+        "fm:accel:filter",
+        "Filter",
+        run=lambda fm: fm._start_filter(),
+        # Bare `/`, every context -- see `LITERAL_CHAR_ACCEL_IDS`'s own doc.
+        accelerators=(Accel("fm:accel:filter", "/", (MAC, WIN_LINUX, TUI)),),
+        tui=("/",),
     ),
     Command(
         "fm:accel:trash",
@@ -482,6 +504,27 @@ def key_equivalent(command_id: str, ctx: str | None = None) -> dict | None:
 # so a new chord never needs a second place taught about its id.
 COMMAND_BY_ACCEL_ID: dict[str, Command] = {
     accel.id: cmd for cmd in COMMANDS for accel in cmd.accelerators
+}
+
+# The engine checks a registered `Global`-scope accelerator ahead of the
+# focused widget's own key handling, which is exactly what lets these three
+# bare chords -- unlike every other printable key this table could have
+# bound -- reach `_on_accelerator` instead of the details grid's own
+# type-to-jump (confirmed empirically: a plain unaccelerated `[`/`]`/`/`
+# never reaches `app.py` at all once the grid holds real focus, quadraui#3207).
+# The same engine-first check also fires while the filter/rename/search box
+# is open (real focus on `fm:no-focus` then, nothing left to claim the key
+# ahead of it -- `app.py`'s `_NO_FOCUS_ID` doc), which would otherwise make
+# these three characters untypable into that box -- exactly the failure
+# mode `Command.tui`'s own doc already warns a bare printable global
+# accelerator causes for `Enter`/`Backspace`/`Left`. `app.py`'s own
+# `_handle` carves out these three ids by id, inserting the character into
+# the open box instead of running the command, rather than dropping them
+# silently the way every other accelerator is while the box is open.
+LITERAL_CHAR_ACCEL_IDS: dict[str, str] = {
+    "fm:accel:back_bracket": "[",
+    "fm:accel:forward_bracket": "]",
+    "fm:accel:filter": "/",
 }
 
 # `COPY_ACCEL_ID`: `app.py`'s registration loop drops this one id outright
