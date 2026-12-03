@@ -48,17 +48,18 @@ key focus -- the file list (the default), or the sidebar:
 
   Up / Down    list: move the selected row; sidebar: move to the previous/
                next place and show it
-  Right        list: open the selected folder in place; sidebar: hand key
-               focus to the list
-  Left         list: go up to the parent folder (selecting the folder you
-               came from); at a filesystem root, hand key focus to the sidebar
+  Right / Left sidebar: Right hands key focus to the list. On the list
+               itself, the engine's own real focus on the grid claims both
+               for its own column cursor; `Alt+Up`/`Enter` are the
+               keyboard way to go up/open a folder instead -- see those
+               two rows below
   Tab          switch key focus between the sidebar and the list
   Enter        list: open the selected row -- a folder in place, a file with
                the OS's default app; sidebar: toggle a section, or hand key
                focus to the list
   Backspace, Alt+Left, [   back in the active tab's history
   Alt+Right, ]  forward in the active tab's history
-  Alt+Up       list: go up to the parent folder, same as Left; sidebar: n/a
+  Alt+Up       list: go up to the parent folder; sidebar: n/a
   Ctrl+T       new tab: the selected folder, else a copy of the current one
   Ctrl+W       close the active tab (the last one stays)
   F5, Ctrl+R   reload the current folder from disk
@@ -535,6 +536,22 @@ _TOOLTIP_HIDE = "hide"
 # event -> handler mutates plain Python attributes -> the runner repaints ->
 # `render()` reads them and returns the whole frame's layout tree.
 
+# `_focus_grid`'s own "nothing focused" sink: never a real widget id this
+# app renders, so `QuiApp.set_focus`/`QuiAppActions.set_focus` land on no
+# tab stop at all and the engine corrects back to no real focus by the
+# next render's own resync -- "the same outcome a click on a since-removed
+# widget has" (that method's own doc). Used while `edit_mode` is open: the
+# filter/rename/search box (`fm:edit`) bakes its own label text straight
+# into the one editable line `chrome.edit_leaf` paints (no separate label
+# field), so giving *it* real focus would hand the engine's own
+# `text_input` editing the whole "Filter: "/"Rename: "-prefixed string,
+# not just the part after the label. With nothing focused at all instead,
+# every key -- typed characters included -- arrives as a plain
+# `KeyPressed` no widget's own `Interactive::handle` claims first, same as
+# a keyboard-only session has always seen while editing (`_handle_edit_key`
+# is what actually applies each one to `edit_text`).
+_NO_FOCUS_ID = "fm:no-focus"
+
 UP_KEY = {"Named": "Up"}
 DOWN_KEY = {"Named": "Down"}
 LEFT_KEY = {"Named": "Left"}
@@ -831,6 +848,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._char_width = self.app.qui.char_width()
         self._viewport_width, self._viewport_height, _scale = self.app.qui.viewport()
         self._nerd_fonts_enabled = self.app.qui.nerd_fonts_enabled()
+        # Real engine focus on the active tab's own grid, from frame one --
+        # `QuiApp.set_focus` (quadraui 0.14, quadraui#3207): called directly
+        # here, not through `self.actions` (`_focus_grid`'s own doc), since
+        # `__init__` runs as top-level code, before any handler dispatch
+        # exists to make the reentrant form necessary. Once this lands, the
+        # engine itself rewrites Up/Down/Home/End/PageUp/PageDown into
+        # `DataTable` row-selection events before `_handle` ever sees a
+        # plain key -- see `_on_key`'s own doc -- so there is no keyboard
+        # session, clicked or not, left needing an app-side fallback.
+        self.app.qui.set_focus(f"fm:grid:{self.active_tab}")
         self.refresh_tooltip_delay()
         self._refresh_preview()  # frame 0 ran with the placeholder capacity above
         self._apply_system_theme()
@@ -904,6 +931,36 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @active_tab.setter
     def active_tab(self, value: int) -> None:
         self.model.active_tab = value
+        self._focus_grid()
+
+    def _focus_grid(self) -> None:
+        """Gives real engine focus to whichever widget conceptually owns
+        the keyboard right now: nothing at all (`_NO_FOCUS_ID`'s own doc)
+        while `edit_mode` is open, else the active tab's own details grid
+        (`fm:grid:<tab>`). Called from the `active_tab` setter just above
+        (`_new_tab`, `_close_tab`, `_next_tab`/`_prev_tab`/`_select_tab`, a
+        `TabBar` `TabActivated` click, and `_cancel_edit`'s own Esc-closes-
+        the-search `_close_tab` call all go through it, so a tab switch
+        always re-seeds focus onto whichever grid is active now) and from
+        the `table_focus`/`edit_mode` setters below whenever either is set
+        to something that should hold real focus -- the same `QuiApp.
+        set_focus` call `__init__` makes directly for frame one. The
+        `edit_mode` check matters here, not just in that setter: without
+        it, `_search_live`'s first keystroke opening a search tab (through
+        `_new_tab`, hence this same method) would steal focus straight
+        back onto the grid mid-edit, swallowing every keystroke after the
+        first the same way `_handle_edit_key`'s doc already describes for
+        a real row click. Always `self.actions.set_focus`, never
+        `self.app.qui.set_focus` directly (that one raises
+        `ReentrantCallError` here): every caller of any of these setters
+        runs from inside `_handle`'s own dispatch, which already holds the
+        one mutable borrow `QuiApp.set_focus` needs -- see that method's
+        own doc on why `QuiAppActions.set_focus` (deferred, drained once
+        `_handle` returns) is the form a handler calls instead."""
+        if self.edit_mode is not None:
+            self.actions.set_focus(_NO_FOCUS_ID)
+        else:
+            self.actions.set_focus(f"fm:grid:{self.active_tab}")
 
     @property
     def selected_file(self) -> Node | None:
@@ -920,6 +977,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @table_focus.setter
     def table_focus(self, value: bool) -> None:
         self.model.table_focus = value
+        if value:
+            # Every site that hands key focus to the list this way -- a
+            # row click, Enter/`o` from the sidebar, closing the filter/
+            # rename/search box, re-showing a hidden sidebar's tab-away
+            # target, ... -- needs the *engine's* own focus on the grid to
+            # actually move with it, not just this flag: `_focus_grid`'s
+            # own doc. A row click already gave the table real engine
+            # focus on its own (the click hit-tests straight onto it), so
+            # this is a harmless re-assertion of the same target there,
+            # not a second, different one.
+            self._focus_grid()
 
     @property
     def scroll(self) -> int:
@@ -1016,6 +1084,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @edit_mode.setter
     def edit_mode(self, value: str | None) -> None:
         self.model.edit_mode = value
+        # Opening the box drops real engine focus to nothing at all;
+        # closing it hands real focus back to the active grid --
+        # `_focus_grid`'s own doc (and `_NO_FOCUS_ID`'s) on why it, not a
+        # direct `self.actions.set_focus` call here, is what both
+        # directions need to go through: without this, the grid's
+        # permanent real focus would claim every unmodified printable
+        # character first for its own type-to-jump, the same claim
+        # `_handle_edit_key`'s own doc describes -- nothing typed would
+        # ever reach the box.
+        self._focus_grid()
 
     @property
     def edit_text(self) -> str:
@@ -1161,8 +1239,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         Only reached with `table_focus` already `False` but the sidebar
         tree lacking real *engine* focus -- `self.table_focus = False`
         with no matching click/`Tab`-driven `FocusChanged` to `"fm:tree"`
-        first, the "Left at a filesystem root" case below being the one
-        live example. Once the tree does have engine focus, the installed
+        first. Once the tree does have engine focus, the installed
         quadraui build's own `TreeNavCore` moves its keyboard cursor
         itself and reports `TreeEvent::SelectionChanged` instead of a
         plain `KeyPressed` -- `_on_sidebar_selection_changed` handles that
@@ -1567,7 +1644,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         same table a different way (`views/chrome.py`'s `key_equivalent`,
         resolved for `keymap.context()`); this always shows the TUI
         column regardless of context, since that is the one column every
-        host can act on from a real terminal, this dialog included."""
+        host can act on from a real terminal, this dialog included. Drops
+        real focus to `_NO_FOCUS_ID` first: this is the one dialog in the
+        app wide and tall enough (every command, two columns) that a
+        `DataTable` behind it still holding real engine focus corrupts its
+        own text layout. `_on_dialog_resolved` hands focus back to the grid
+        once the dialog closes."""
+        self.actions.set_focus(_NO_FOCUS_ID)
         lines = [f"{cmd.label}: {cmd.tui_display()}" for cmd in keymap.COMMANDS]
         self.actions.show_overlay(
             "message_dialog",
@@ -1847,59 +1930,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.selected_file in children:
             self._activate_detail(children.index(self.selected_file))
 
-    def _on_grid_arrow(self, name: str) -> None:
-        """An arrow/paging key while the list has key focus. Up/Down/Home/
-        End/PageUp/PageDown move the row selection -- the engine rewrites
-        those into `RowSelected` itself only once it has *real* engine
-        focus on the table (a prior click, or a Tab-driven `FocusChanged`
-        landing on `fm:grid:<tab>`; see `_handle`'s own `FocusChanged`
-        branch), which this app has no way to grant on its own from frame
-        one -- there's no Python-exposed equivalent of `quadraui-node`'s
-        own `QuiAppActions.setFocus`/`QuiApp.setFocus` to seed it, so a
-        keyboard session that starts (or stays) without that real focus
-        handles its own paging here, through the same `_select_detail`.
-        Right opens the selected folder in place (a file row only hints at
-        Enter, since handing it to the OS is what Enter/`o` are for); Left
-        goes up to the parent, selecting the folder we came from, and at a
-        filesystem root hands key focus to the sidebar -- the keyboard way
-        across, alongside Tab."""
-        children = self._visible_children(self.cursor)
-        if name in ("Up", "Down", "Home", "End", "PageUp", "PageDown"):
-            idx = -1  # nothing selected yet: a move still lands on a row
-            if self.selected_file in children:
-                idx = children.index(self.selected_file)
-            last = len(children) - 1
-            page = max(1, self._tree_capacity())  # an approximate viewport-height jump
-            if name == "Up":
-                idx = max(idx - 1, 0)
-            elif name == "Down":
-                idx = min(idx + 1, last)
-            elif name == "Home":
-                idx = 0
-            elif name == "End":
-                idx = last
-            elif name == "PageUp":
-                idx = max(idx - page, 0)
-            else:  # "PageDown"
-                idx = min(idx + page, last)
-            if 0 <= idx < len(children):
-                self._select_detail(idx)
-            return
-        if name == "Right":
-            if self.selected_file not in children:
-                return  # nothing selected here (or a filter narrowed it out)
-            if self.selected_file.is_dir:
-                self._activate_detail(children.index(self.selected_file))
-            else:
-                self.message = f"{self.selected_file.name} is a file — press Enter to open it"
-            return
-        if not self._go_up():
-            if self.sidebar_visible:
-                self.table_focus = False
-                self.message = "arrows are on the sidebar"
-            else:
-                self.message = "already at the top"
-
     # --- search (#56; see the module-level search section's own doc) --------
 
     def _search_root(self) -> Node:
@@ -2115,20 +2145,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (e.g. the undo toast's button still works while the filter box is
         open).
 
-        A real limitation, not just a test corner case: `_edit_leaf`'s
-        `text_input` paints `"has_focus": True`, but that's a paint hint
-        only -- there is no way from here to move the engine's own
-        keyboard focus onto it (no `QuiAppActions.set_focus` or
-        equivalent), so real engine focus stays wherever a prior real
-        click last put it. If that was the details table, the installed
-        quadraui build's own `DataTable` claims every unmodified printable
-        character itself first for its own type-to-jump
-        (`tests/test_detail_click.py`'s own module doc) -- this method
-        never even sees it, so a letter typed into the rename/filter box
-        right after a real row click is silently dropped; `Backspace`/
-        `Enter` are named keys `DataTable` still ignores, so those two
-        still arrive here. See `tests/test_search_rename.py`'s own "a real
-        click" section doc."""
+        `_edit_leaf`'s `text_input` paints `"has_focus": True`, but that's
+        a paint hint only -- this method never gives it the engine's own
+        keyboard focus (it would need its own typed-field builder first,
+        `edit_leaf`'s own doc on why: the label and the buffer are one
+        baked-together line). The `edit_mode` property setter drops real
+        engine focus to *nothing* for as long as this is reachable at all
+        (`_NO_FOCUS_ID`'s own doc) instead, which is enough: nothing left
+        focused means nothing's own `Interactive::handle` -- `DataTable`'s
+        type-to-jump included -- claims a key ahead of this method, click
+        or no prior click. The one gap that leaves: the key that would
+        *open* the box in the first place (`/`, unlike F2, has no
+        accelerator of its own) can still be claimed by a details table
+        that already has real focus from an earlier click, before
+        `_start_filter` -- and this setter -- ever run. See
+        `tests/test_search_rename.py`'s own "a real click" section doc."""
         if "CharTyped" in event:
             self._edit_insert(event["CharTyped"])
             return True
@@ -2368,7 +2399,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_request_hidden_rename_confirm`) need no pending target of their
         own: the rename box's `rename_target`/`edit_text` are still sitting
         there untouched, since `_commit_edit` returned early without
-        clearing them."""
+        clearing them. Ends by handing real focus back to whichever widget
+        owns the keyboard now (`_focus_grid`) -- a no-op for every dialog
+        except `_show_help`'s own, the one that dropped it to open."""
         target = self._delete_target
         self._delete_target = None
         if button_id == "delete" and target is not None:
@@ -2383,6 +2416,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # "cancel_hidden_rename": nothing to do -- the rename box is
         # already exactly as it was, same "keep editing" result Escape
         # does not give.
+        self._focus_grid()
 
     def _request_context_menu(self, node: Node | None) -> None:
         """Put up a context menu for `node` -- the folder being browsed
@@ -3156,23 +3190,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.message = ""
         if name in ("Down", "Up", "Right", "Left", "Home", "End", "PageUp", "PageDown"):
             # Arrows/paging act on whichever pane has key focus (`table_focus`
-            # is this app's single source of truth for that). The engine
-            # rewrites these into `RowSelected` (and Enter into
-            # `RowActivated`) only once it has real engine focus on the
-            # table, which this app can't seed on its own (`_on_grid_arrow`'s
-            # own doc), so a keyboard session delivers every one of them
-            # here. Home/End/PageUp/PageDown have no sidebar-tree equivalent
-            # here (the tree's own real engine focus, once Tab lands on it,
-            # already owns its own paging) -- only the list does anything
-            # with them.
-            if self.table_focus:
-                self._on_grid_arrow(name)
-            elif name == "Down":
-                self._move(1)
-            elif name == "Up":
-                self._move(-1)
-            elif name == "Right":
-                self.table_focus = True
+            # is this app's single source of truth for that). The grid
+            # always has *real* engine focus while `table_focus` is True --
+            # `_focus_grid` seeds it at startup and every time `active_tab`/
+            # `table_focus` changes -- so the engine itself rewrites every
+            # one of these into a `DataTable` event (`RowSelected` for Up/
+            # Down/Home/End/PageUp/PageDown, `ColumnFocused` -- its own
+            # column cursor, not this app's concern -- for Left/Right)
+            # before `_handle` ever sees a plain `KeyPressed` for it; none
+            # of them reach here for the list any more. The sidebar tree
+            # has no matching wiring yet (`_move`'s own doc on why it's
+            # still keyboard-only without a real click/`Tab`), so only its
+            # two keys -- Up/Down, and Right handing focus to the list --
+            # still do.
+            if not self.table_focus:
+                if name == "Down":
+                    self._move(1)
+                elif name == "Up":
+                    self._move(-1)
+                elif name == "Right":
+                    self.table_focus = True
         elif name in ("Tab", "BackTab"):
             # Only reached where the engine doesn't cycle focus itself (it
             # normally consumes Tab and sends `FocusChanged` instead). A

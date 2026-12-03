@@ -51,11 +51,16 @@ def test_back_and_forward_walk_the_tabs_history(sample_tree):
     assert fm.cursor.path == sample_tree
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
 
-    fm.step(_char("]"))
+    # The bare `]`/`[` chars `_char` builds are themselves `DataTable`
+    # type-to-jump's to claim once the grid has real focus (now permanent,
+    # `app.py`'s `FileManager._focus_grid`) -- `alt+Right`/`alt+Left`
+    # (`fm:accel:forward_alt`/`fm:accel:back_alt`) are the same commands'
+    # own registered accelerators, matched ahead of any widget's focus.
+    fm.step(_accel("fm:accel:forward_alt"))
     assert fm.cursor.name == "alpha"
     assert "notes.txt" in fm.app.screen()
 
-    fm.step(_char("["))
+    fm.step(_accel("fm:accel:back_alt"))
     assert fm.cursor.path == sample_tree
 
 
@@ -118,13 +123,20 @@ def test_super_backspace_trashes_on_a_simulated_macos_host(sample_tree, monkeypa
     assert "alpha" in dialog_screen
 
 
-def test_left_goes_up_and_selects_the_folder_we_came_from(sample_tree):
+def test_bare_left_does_not_go_up_once_the_grid_owns_it(sample_tree):
+    """The grid's own real engine focus is permanent from frame one
+    (`app.py`'s `FileManager._focus_grid`), so the installed quadraui
+    build's own column cursor claims a bare `Left` first, for every
+    session, not just a post-click one (`tests/test_grid_arrows.py`'s own
+    coverage of that) -- nothing here moves the browsed folder up to its
+    parent. `Alt+Up`/`fm:accel:enclosing_folder_alt`
+    (`test_alt_up_goes_up_and_selects_the_folder_we_came_from` below) is
+    the keyboard way to go up."""
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
 
     fm.step(_key_event(LEFT_KEY))
 
-    assert fm.cursor.path == sample_tree
-    assert fm.selected_file is not None and fm.selected_file.name == "alpha"
+    assert fm.cursor.path == sample_tree / "alpha", "Left shouldn't move the browsed folder"
 
 
 def test_alt_up_goes_up_and_selects_the_folder_we_came_from(sample_tree):
@@ -139,10 +151,15 @@ def test_alt_up_goes_up_and_selects_the_folder_we_came_from(sample_tree):
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
 
 
-def test_left_at_a_filesystem_root_hands_focus_to_the_sidebar(sample_tree):
+def test_bare_left_does_not_hand_focus_to_the_sidebar_at_a_filesystem_root(sample_tree):
+    """Same story as the non-root case above, at a filesystem root (where
+    there is nowhere left to go up to): the grid's own permanent real
+    focus means a bare `Left` never reaches `_on_key` at all, so nothing
+    here hands key focus to the sidebar either. `Tab` is the keyboard way
+    across."""
     fm = FileManager(Path(sample_tree.anchor), width=120, height=30)
     fm.step(_key_event(LEFT_KEY))
-    assert fm.table_focus is False
+    assert fm.table_focus is True
 
 
 def test_a_breadcrumb_click_jumps_to_that_ancestor(sample_tree):

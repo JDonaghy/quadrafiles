@@ -846,8 +846,10 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
     very next render, since a real selection that's miles from the current
     scroll position is the normal case once a user scrolls a large folder
     away from it -- the main reason to virtualize at all. The keyboard
-    path still works: before any click has ever happened (`FileManager.
-    _on_grid_arrow`), moving `selected_file` straight from Python changes
+    path still works: the engine's own `RowSelected` for an Up/Down/Home/
+    End/PageUp/PageDown keypress (`FileManager._focus_grid` is what gives
+    the grid real engine focus for this from frame one) reaches
+    `FileManager._select_detail` the same way a click does, changing
     `focus_idx` itself, which this *does* still chase. Clamped to stay in
     range against `total` throughout -- a sort/filter change can shrink
     `total` out from under a window that's otherwise still valid for the
