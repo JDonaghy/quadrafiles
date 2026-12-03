@@ -51,16 +51,18 @@ def test_back_and_forward_walk_the_tabs_history(sample_tree):
     assert fm.cursor.path == sample_tree
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
 
-    # The bare `]`/`[` chars `_char` builds are themselves `DataTable`
-    # type-to-jump's to claim once the grid has real focus (now permanent,
-    # `app.py`'s `FileManager._focus_grid`) -- `alt+Right`/`alt+Left`
-    # (`fm:accel:forward_alt`/`fm:accel:back_alt`) are the same commands'
-    # own registered accelerators, matched ahead of any widget's focus.
-    fm.step(_accel("fm:accel:forward_alt"))
+    # The bare `]`/`[` chars `_char` builds are themselves registered
+    # global accelerators (`fm:accel:forward_bracket`/`fm:accel:
+    # back_bracket`, `keymap.py`), matched by the engine ahead of the
+    # grid's own real focus (now permanent, `app.py`'s `FileManager.
+    # _focus_grid`) and its type-to-jump, so the bare chord still works
+    # the same as `alt+Right`/`alt+Left`, those same commands' other
+    # accelerator.
+    fm.step(_char("]"))
     assert fm.cursor.name == "alpha"
     assert "notes.txt" in fm.app.screen()
 
-    fm.step(_accel("fm:accel:back_alt"))
+    fm.step(_char("["))
     assert fm.cursor.path == sample_tree
 
 

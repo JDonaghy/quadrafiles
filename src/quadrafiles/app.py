@@ -2156,12 +2156,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (`_NO_FOCUS_ID`'s own doc) instead, which is enough: nothing left
         focused means nothing's own `Interactive::handle` -- `DataTable`'s
         type-to-jump included -- claims a key ahead of this method, click
-        or no prior click. The one gap that leaves: the key that would
-        *open* the box in the first place (`/`, unlike F2, has no
-        accelerator of its own) can still be claimed by a details table
-        that already has real focus from an earlier click, before
-        `_start_filter` -- and this setter -- ever run. See
-        `tests/test_search_rename.py`'s own "a real click" section doc."""
+        or no prior click. The key that *opens* the box in the first place
+        (`/`) is a registered global accelerator (`keymap.
+        LITERAL_CHAR_ACCEL_IDS`'s own doc), so it reaches `_start_filter`
+        ahead of a details table's own real focus too, rather than relying
+        on this method ever having run first."""
         if "CharTyped" in event:
             self._edit_insert(event["CharTyped"])
             return True
@@ -3103,10 +3102,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # accelerator `keymap.COMMANDS` registers maps onto an action the
         # edit box already suppresses from its equivalent plain key (see
         # that module's own doc), so this drops it the same way instead of
-        # firing while the box has focus.
+        # firing while the box has focus -- except `keymap.
+        # LITERAL_CHAR_ACCEL_IDS`'s own three ids (`[`/`]`/`/`), which are
+        # the literal characters the box would otherwise have received:
+        # see that dict's own doc for why they are global accelerators at
+        # all.
         if "Accelerator" in event:
+            accel_id = event["Accelerator"][0]
             if self.edit_mode is None:
-                self._on_accelerator(event["Accelerator"][0])
+                self._on_accelerator(accel_id)
+            else:
+                char = keymap.LITERAL_CHAR_ACCEL_IDS.get(accel_id)
+                if char is not None:
+                    self._edit_insert(char)
             return
 
         if "MessageDialogResolved" in event:
@@ -3245,7 +3253,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self.table_focus = not self.table_focus
         elif name == "Enter":
             self._open_table_selection_or_cursor()
-        elif name in ("Backspace", "["):
+        elif name == "Backspace":
+            self._go_back()
+        # `[`/`]`/`/` below are also registered global accelerators
+        # (`keymap.LITERAL_CHAR_ACCEL_IDS`), matched by the engine ahead of
+        # the grid's own real focus and its type-to-jump, so a real session
+        # never reaches them here -- `_on_accelerator` runs first. These
+        # branches are the fallback for a backend that rejected that
+        # registration (`__init__`'s own try/except) or a caller (a test)
+        # that pushes a plain `KeyPressed` straight through.
+        elif name == "[":
             self._go_back()
         elif name == "]":
             self._go_forward()
