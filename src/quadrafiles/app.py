@@ -63,22 +63,27 @@ key focus -- the file list (the default), or the sidebar:
   Ctrl+T       new tab: the selected folder, else a copy of the current one
   Ctrl+W       close the active tab (the last one stays)
   F5, Ctrl+R   reload the current folder from disk
-  Delete       trash the selected row -- after a Cancel/Delete confirm
-               dialog -- and show a toast whose Undo button puts it back
+  Delete       trash every selected row -- after a Cancel/Delete confirm
+               dialog -- and show one toast whose Undo button puts them
+               all back
   Ctrl+Z       undo the last trash (same as the toast's own Undo button) --
                mac has no programmatic Trash listing to restore from, so
                this is a no-op there (`UNDO_SUPPORTED`'s own doc)
   Menu, Shift+F10   open a context menu (Open / Reveal / Get Info / Rename /
                Duplicate / Copy / New Folder / Paste once something has
-               been Copied / Move to Trash) for the selected row -- New
+               been Copied / Move to Trash) for the selection -- New
                Folder and Paste always act on the folder being browsed,
-               never on the selection (see `_request_context_menu`'s doc)
+               never on the selection (see `_request_context_menu`'s doc).
+               More than one row selected narrows the menu to the actions
+               that still make sense for several at once (#48, no Open/
+               Reveal/Rename/New Folder/Paste)
   ⌘⇧N / ^⇧N / F7   new folder in the browsed folder, straight into an inline
                rename, like Finder/Explorer/Nautilus
-  ⌘D           duplicate the selected row ("name copy", "name copy 2", ...)
-  ⌘C / Ctrl+C  copy the selected row to this app's own clipboard
-  ⌘V / Ctrl+V  paste into the folder being browsed
-  ⌘I / Alt+Enter   Get Info for the selected row
+  ⌘D           duplicate every selected row ("name copy", "name copy 2", ...)
+  ⌘C / Ctrl+C  copy every selected row to this app's own clipboard
+  ⌘V / Ctrl+V  paste everything last copied into the folder being browsed
+  ⌘I / Alt+Enter   Get Info for the selection (one file's own details, or
+               an aggregate kind/size count for several)
   ⌘F / Ctrl+F  Find: focus the address bar's search field (or click it).
                Typing searches live in a search tab listing every match
                below the browsed folder (or, on macOS, across This Mac via
@@ -96,6 +101,11 @@ key focus -- the file list (the default), or the sidebar:
   click a section header   collapse/expand that section
   click a details row      select it: load/show it in the preview pane,
                             without opening anything
+  Shift-click/Shift+Up/    extend the multi-selection as a contiguous range
+    Down a details row     from the last plain click/arrow move (#48)
+  Cmd-click (Ctrl-click     toggle one more row into/out of the
+    elsewhere) a details    multi-selection, Finder-style (#48)
+    row
   double-click a details   open: navigate into that folder in place, or
     row                    open a file with the OS's default app
   click a breadcrumb       jump to that ancestor folder
@@ -108,8 +118,10 @@ key focus -- the file list (the default), or the sidebar:
   click a tab / its ×      switch to / close that tab
   click the preview header's × close the preview pane (same as the View
                             menu's own Hide Preview)
-  right-click a details    select it and open its own context menu
-    row
+  right-click a details    open its own context menu -- collapses the
+    row                    selection down to just that row first, unless
+                            it's already part of a multi-row selection,
+                            which stays the menu's own target (#48)
   right-click empty grid   open the context menu for the browsed folder --
     space                   nothing selected, same menu Menu/Shift+F10 show
   Alt+F/E/V/W  open the menu bar's File/Edit/View/Window menu (click
@@ -670,7 +682,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # should apply to -- set right before that dialog opens, same
         # "only meaningful while its own dialog is up" story `_delete_target`
         # already has for the trash confirm.
-        self._get_info_target: Node | None = None
+        self._get_info_target: Node | None = None  # always single -- #48's multi Get Info has no Tags… button
         self._roots: dict[str, Node] = {}  # filesystem anchor -> its model root (see `_node_for`)
         self.root = self._node_for(root_path or Path.home())  # the start folder
         self.height = height
@@ -688,21 +700,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # sandboxed terminal's access to `~/Documents`.
         self._report_load_error(self.root)
 
-        # Which node the currently open confirm dialog / context menu is for,
-        # so the `MessageDialogResolved` / `ContextMenuItemActivated` event that
-        # closes it knows what to act on.
-        self._delete_target: Node | None = None
-        self._menu_target: Node | None = None
+        # Which node(s) the currently open confirm dialog / context menu is
+        # for, so the `MessageDialogResolved` / `ContextMenuItemActivated`
+        # event that closes it knows what to act on. A plain `Node` for a
+        # single target, a `list[Node]` once #48's multi-selection is the
+        # target (`_request_delete_many`/`_request_context_menu`'s own
+        # multi-row branch).
+        self._delete_target: Node | list[Node] | None = None
+        self._menu_target: Node | list[Node] | None = None
         # Set right before `_request_hidden_rename_confirm`'s own dialog
         # opens, consumed by the very next `_commit_edit` -- "Use '.'"'s
         # one-shot bypass of the guard that put the dialog up in the first
         # place (#75). Never true across two different renames: either
         # branch `_commit_edit` takes resets it immediately.
         self._hidden_rename_confirmed = False
-        # The one trashed node an `Undo` click may put back, consumed on use:
+        # The trashed node(s) an `Undo` click may put back, consumed on use:
         # a second restore of the same path has nothing left to find and fails
-        # inside the event pump, where this app cannot catch it.
-        self._undo_target: Node | None = None
+        # inside the event pump, where this app cannot catch it. A `list[Node]`
+        # after a multi-row `_trash_many` (#48), a plain `Node` after a
+        # single-row `_trash`.
+        self._undo_target: Node | list[Node] | None = None
         self._toast_seq = 0  # makes each toast's id unique
         # Tray's `Quit` item (C13), and `_request_quit` (Ctrl-Q/⌘Q,
         # `fm:accel:quit`), can't raise `_Quit` themselves -- that
@@ -971,6 +988,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.selected_file = value
 
     @property
+    def selected_files(self) -> list[Node]:
+        """The full multi-selection highlight (#48) -- read-only here, same
+        as `grid_window`/every other field this class has no setter
+        property for: `_set_selected_file`/`_set_selection` are the only
+        two places that ever assign `Model.selected_files` (see that
+        field's own doc)."""
+        return self.model.selected_files
+
+    @property
     def table_focus(self) -> bool:
         return self.model.table_focus
 
@@ -1112,11 +1138,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.rename_target = value
 
     @property
-    def _clipboard(self) -> Node | None:
+    def _clipboard(self) -> list[Node]:
         return self.model.clipboard
 
     @_clipboard.setter
-    def _clipboard(self, value: Node | None) -> None:
+    def _clipboard(self, value: list[Node]) -> None:
         self.model.clipboard = value
 
     @property
@@ -1369,10 +1395,69 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
 
     def _set_selected_file(self, node: Node | None) -> None:
-        """The one place `selected_file` is assigned, so the cached preview
-        leaf above never goes stale."""
+        """The one place a single-row selection is assigned, so the cached
+        preview leaf above never goes stale. Also collapses any multi-row
+        highlight `_set_selection` (#48) built up back down to just this
+        one row (or none) -- every call site here predates #48 (a click
+        with no modifier, Up/Down navigation, a tab switch, losing the
+        node a selection pointed at...) and keeps reading as a plain single
+        selection, exactly as before #48 existed."""
         self.selected_file = node
+        self.model.selected_files = [node] if node is not None else []
         self._refresh_preview()
+
+    def _set_selection(self, nodes: list[Node]) -> None:
+        """A `DataTableEvent::SelectionSet` (#48): a Ctrl/Cmd or Shift
+        multi-select grew or shrank the highlighted set to exactly `nodes`,
+        in the engine's own resolved order. `selected_file` -- what the
+        preview pane and every still-single-target action (Rename,
+        Enter-to-open) read -- becomes `nodes`'s own last entry, the same
+        "most recently toggled/extended into the set" row Finder keeps
+        showing in a single-file Get Info while several rows are
+        highlighted. An empty `nodes` (every row toggled back off) clears
+        the selection, same as `_set_selected_file(None)`."""
+        self.selected_file = nodes[-1] if nodes else None
+        self.model.selected_files = list(nodes)
+        self._refresh_preview()
+
+    def _on_selection_set(self, indices: list[int]) -> None:
+        """`DataTableEvent::SelectionSet` (#48): a Ctrl/Cmd or Shift click,
+        a Shift+Up/Down/Home/End/PageUp/PageDown extension, Ctrl/Cmd+A, or
+        Ctrl+Space/Insert grew or shrank the details table's own
+        multi-selection to `indices` -- absolute into the active tab's full
+        filtered+sorted row list, the same list `_row_id_for_idx` resolves
+        a single `idx` against (`DataTable.items_window`'s own doc: every
+        row index in one of its events is already absolute, windowed or
+        not). The table only reports this while it has engine focus, same
+        as `RowSelected`'s own arrow-key case, so moving focus there first
+        mirrors `_select_detail`'s own bookkeeping."""
+        if not self.open:
+            return
+        self.table_focus = True
+        children = self._visible_children(self.open[self.active_tab])
+        nodes = [children[i] for i in indices if 0 <= i < len(children)]
+        self._set_selection(nodes)
+
+    def _selection_candidates(self) -> list[Node]:
+        """Every row the multi-select highlight covers that's still
+        actually listed in the folder being browsed, in selection order --
+        the multi-row counterpart to `_delete_candidate`'s single node
+        (#48), read by the context menu, Get Info, Duplicate, Copy and Move
+        to Trash. A plain click/arrow-key move leaves `selected_files`
+        holding just the one row `_set_selected_file` already collapsed it
+        to, so this returns exactly `[_delete_candidate()]` for every
+        pre-#48 single-selection call site -- same "nothing selected means
+        nothing to act on" rule, and the same search-result resolution
+        through `_resolve_result`."""
+        listed = self.cursor.children or ()
+        candidates: list[Node] = []
+        for node in self.selected_files:
+            if node not in listed:
+                continue
+            resolved = self._resolve_result(node)
+            if resolved is not None:
+                candidates.append(resolved)
+        return candidates
 
     # --- hover tooltips (see that section's own doc) -------------------------
 
@@ -1708,7 +1793,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         branch reuses the exact handler the context menu/a plain key
         already calls for the same action -- the menu bar is one more
         door to it, never a second implementation. Edit > Copy acts on
-        `_delete_candidate()` (the current selection), same as the
+        `_selection_candidates()` (the full selection, #48), same as the
         context menu's own Copy; Edit > Paste can't fire at all while
         `_menu_bar` left it `disabled` (an empty clipboard), so this never
         has to re-check that itself."""
@@ -1719,7 +1804,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif item_id == MENU_FILE_FIND_ID:
             self._start_search()
         elif item_id == MENU_EDIT_COPY_ID:
-            self._copy(self._delete_candidate())
+            self._copy_many(self._selection_candidates())
         elif item_id == MENU_EDIT_PASTE_ID:
             self._paste()
         elif item_id == MENU_VIEW_SIDEBAR_ID:
@@ -1994,15 +2079,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         its own once the grid becomes a `TreeTableController` -- same as
         today's `Tree`/sidebar rows, which already have no row-level
         context menu either (only `Menu`/Shift+F10's keyboard path, via
-        `_delete_candidate`, reaches one for a selected row with no real
-        click at all)."""
+        `_selection_candidates`, reaches one for a selected row with no
+        real click at all).
+
+        Finder-parity for #48 too: a right-click on a row already part of
+        a multi-row highlight keeps the whole highlight as the menu's own
+        target, same as real Finder; landing on a row outside it collapses
+        the selection down to just that one row first, same as a plain
+        left click already does."""
         if not self.open:
             return
         node = self._row_for_id(self.open[self.active_tab], row_id)
         if node is None:
             return
-        self._select_detail(row_id)
-        self._request_context_menu(node)
+        if node in self.selected_files and len(self.selected_files) > 1:
+            self.table_focus = True
+            self._request_context_menu(list(self.selected_files))
+        else:
+            self._select_detail(row_id)
+            self._request_context_menu([node])
 
     def _open_table_selection_or_cursor(self) -> None:
         """Enter: the real backends route it straight to `DataTable/
@@ -2162,13 +2257,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # module's doc has the same "paths checked for existence first" note).
 
     def _delete_candidate(self) -> Node | None:
-        """What every single-selection keyboard action (Delete, the `Menu`
-        key, F2, and the Duplicate/Copy/Get Info accelerators) acts on: the
-        row selected in the current listing -- by a click, Up/Down, or an
-        activation -- if it's still listed there. Like Finder/Explorer,
-        nothing selected means nothing to act on: the folder being browsed
-        is never the target (contrast New Folder/Paste, which always act on
-        it deliberately -- see `_new_folder`/`_paste`)."""
+        """What F2 Rename (the one action #48 leaves single-target: there's
+        no sane way to rename several rows through one text box) acts on:
+        `selected_file`, the multi-selection's own anchor/last-touched row
+        -- by a click, Up/Down, or an activation -- if it's still listed
+        there. Like Finder/Explorer, nothing selected means nothing to act
+        on: the folder being browsed is never the target (contrast New
+        Folder/Paste, which always act on it deliberately -- see
+        `_new_folder`/`_paste`). `_selection_candidates` is the full-
+        selection counterpart every other keyboard/menu/context-menu action
+        reads instead."""
         if self.selected_file in (self.cursor.children or ()):
             return self._resolve_result(self.selected_file)
         return None
@@ -2419,6 +2517,52 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             {"title": node.name, "body": "\n".join(lines), "buttons": buttons},
         )
 
+    def _request_get_info_many(self, nodes: list[Node]) -> None:
+        """Get Info (#48) for a multi-row selection: delegates straight to
+        `_request_get_info` for zero or one node, so a plain click's
+        one-row selection reads exactly as it did before #48. For more than
+        one, a simpler aggregate dialog -- total size across every file in
+        the set (a folder's own contents aren't walked for this, same as
+        a single folder's own Get Info only ever reports its direct
+        `len(children)`, not a recursive byte count), how many of each kind,
+        and no Tags… button: picking one tag color for several rows at
+        once isn't this dialog's job, and `_get_info_target` (the button's
+        own single-node target) is left alone rather than pointed at a
+        list it can't use."""
+        if len(nodes) <= 1:
+            self._request_get_info(nodes[0] if nodes else None)
+            return
+        total_size = 0
+        dirs = files = missing = 0
+        for node in nodes:
+            try:
+                st = node.path.stat()
+            except OSError:
+                missing += 1
+                continue
+            if node.is_dir:
+                dirs += 1
+            else:
+                files += 1
+                total_size += st.st_size
+        kind_bits = []
+        if files:
+            kind_bits.append(f"{files} file{'s' if files != 1 else ''}")
+        if dirs:
+            kind_bits.append(f"{dirs} folder{'s' if dirs != 1 else ''}")
+        lines = [
+            f"Kind: {', '.join(kind_bits) or '0 items'}",
+            f"Size: {human_size(total_size)}" + (" (folders not counted)" if dirs else ""),
+        ]
+        if missing:
+            lines.append(f"{missing} item{'s' if missing != 1 else ''} no longer there")
+        buttons = [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}]
+        self.actions.set_focus(_NO_FOCUS_ID)
+        self.actions.show_overlay(
+            "message_dialog",
+            {"title": f"{len(nodes)} items", "body": "\n".join(lines), "buttons": buttons},
+        )
+
     def _request_hidden_rename_confirm(self, target: Node, new_name: str) -> None:
         """`_commit_edit`'s own guard: `new_name` would hide `target`
         (`fs._renaming_to_hidden`). Doesn't refuse the way a path
@@ -2501,6 +2645,46 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             },
         )
 
+    def _request_delete_many(self, nodes: list[Node]) -> None:
+        """Move to Trash (#48) for a multi-row selection: delegates straight
+        to `_request_delete` for zero or one node, so a plain click's
+        one-row selection reads exactly as it did before #48. For more than
+        one, refuses the whole batch (same message `_request_delete` gives
+        for one) if any of them is protected, rather than silently trashing
+        the rest -- Finder's own multi-trash does the same all-or-nothing
+        refusal when a selection includes something it won't delete."""
+        if len(nodes) <= 1:
+            self._request_delete(nodes[0] if nodes else None)
+            return
+        protected = next((n for n in nodes if self._protected(n)), None)
+        if protected is not None:
+            self.message = f"can't move {protected.name or protected.path} to the Trash"
+            return
+        self._delete_target = list(nodes)
+        delete_label = "Delete"
+        self.actions.set_focus(_NO_FOCUS_ID)
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": "Move to Trash",
+                "body": f"Move {len(nodes)} items to the Trash?",
+                "buttons": [
+                    {"id": "cancel", "label": "Cancel", "is_cancel": True},
+                    {
+                        "id": "delete",
+                        "label": delete_label,
+                        "is_default": True,
+                        "spec": {
+                            "label": delete_label,
+                            "variant": "Danger",
+                            "icon": {"codicon": "trash", "fallback": ""},
+                        },
+                    },
+                ],
+                "severity": "warning",
+            },
+        )
+
     def _on_dialog_resolved(self, button_id: str) -> None:
         """The confirm dialog closed with `button_id`: trash on "delete", or
         open the tag-color picker on Get Info's own "tags" button (#54) --
@@ -2519,7 +2703,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         target = self._delete_target
         self._delete_target = None
         if button_id == "delete" and target is not None:
-            self._trash(target)
+            if isinstance(target, list):
+                self._trash_many(target)
+            else:
+                self._trash(target)
         info_target = self._get_info_target
         self._get_info_target = None
         if info_target is not None and button_id == "tags":
@@ -2532,27 +2719,40 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # does not give.
         self._focus_grid()
 
-    def _request_context_menu(self, node: Node | None) -> None:
-        """Put up a context menu for `node` -- the folder being browsed
-        when nothing is selected, like a right-click on a listing's empty
-        space (see `_rename`/`_duplicate`/.../`_trash`'s own doc on what
-        each item does). "New Folder" and "Paste" are the two exceptions:
-        they always act on `self.cursor`, not on whatever this menu's own
-        target is, the same way Finder's New Folder/Paste always land in
-        the folder you're looking at, never relative to a selected row --
-        `_on_menu_item` reaches `_new_folder`/`_paste` themselves for that
-        reason, instead of passing them `self._menu_target`. "Paste" only
-        appears once a `_copy` has actually put something in the
-        clipboard, same as Finder graying it out (here: leaving it off)
-        otherwise. Item order keeps "Open"/"Reveal" first, same positions
-        `tests/test_actions.py` already pins down, with the newer items
-        after them and "Move to Trash" still last. "Tags" (#54) is a
-        submenu right after "Get Info", same adjacency real Finder's own
-        context menu has, and only appears at all while `self._tags_supported`
-        -- hidden on Windows/Linux, same "no equivalent metadata" story
-        `_NullTagReader` is for. `overlays.context_menu_items` builds the
-        `items` list itself; this method only decides *when* to show it."""
-        target = node or self._search_root()
+    def _request_context_menu(self, nodes: list[Node]) -> None:
+        """Put up a context menu for `nodes` -- the folder being browsed
+        for an empty `nodes` (nothing selected), like a right-click on a
+        listing's empty space (see `_rename`/`_duplicate`/.../`_trash`'s
+        own doc on what each item does). "New Folder" and "Paste" are the
+        two exceptions: they always act on `self.cursor`, not on whatever
+        this menu's own target is, the same way Finder's New Folder/Paste
+        always land in the folder you're looking at, never relative to a
+        selected row -- `_on_menu_item` reaches `_new_folder`/`_paste`
+        themselves for that reason, instead of passing them
+        `self._menu_target`. "Paste" only appears once a `_copy`/
+        `_copy_many` has actually put something in the clipboard, same as
+        Finder graying it out (here: leaving it off) otherwise. Item order
+        keeps "Open"/"Reveal" first, same positions `tests/test_actions.py`
+        already pins down, with the newer items after them and "Move to
+        Trash" still last. "Tags" (#54) is a submenu right after "Get
+        Info", same adjacency real Finder's own context menu has, and only
+        appears at all while `self._tags_supported` -- hidden on
+        Windows/Linux, same "no equivalent metadata" story `_NullTagReader`
+        is for.
+
+        More than one node (#48) is a multi-row selection's own menu
+        instead: `overlays.context_menu_items_many`'s narrower set --
+        there is no single row left for Open/Reveal/Rename/Tags/New
+        Folder/Paste to act on. `overlays.context_menu_items`/
+        `context_menu_items_many` build each `items` list itself; this
+        method only decides *when* to show one and which."""
+        if len(nodes) > 1:
+            self._menu_target = list(nodes)
+            self.actions.show_overlay(
+                "context_menu", {"items": overlays.context_menu_items_many(self, nodes)}, (2, 2, 0.0, 0.0)
+            )
+            return
+        target = nodes[0] if nodes else self._search_root()
         self._menu_target = target
         self.actions.show_overlay(
             "context_menu", {"items": overlays.context_menu_items(self, target)}, (2, 2, 0.0, 0.0)
@@ -2588,23 +2788,31 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         only forces the `drawRect:` that drains a queued tray-menu
         activation when the app's own window happens to be `keyWindow` at
         click time -- see `quadraui::macos::tray::QuadraMenuTarget`), not
-        this app's."""
+        this app's.
+
+        `self._menu_target` is a `list[Node]` after #48's own multi-row
+        branch (`_request_context_menu`); every id that menu actually
+        offers (`overlays.context_menu_items_many`) reads the whole list
+        -- the rest only ever see a single-node target and keep reading
+        `nodes[0]`, unchanged from before #48."""
         if item_id == TRAY_MENU_OPEN_HOME_ID:
             self.actions.open_path(str(Path.home()))
             return
         if item_id == TRAY_MENU_QUIT_ID:
             self._quit_requested = True
             return
-        node = self._menu_target
+        target = self._menu_target
         self._menu_target = None
-        if node is None:
+        if target is None:
             return
+        nodes = target if isinstance(target, list) else [target]
+        node = nodes[0]
         if item_id == "open":
             self._open_with_os(node)
         elif item_id == "reveal":
             self._reveal_in_os(node)
         elif item_id == "get_info":
-            self._request_get_info(node)
+            self._request_get_info_many(nodes)
         elif item_id.startswith("tag:"):
             color = item_id[len("tag:") :]
             # Guard against an unexpected id: every real id comes from
@@ -2618,15 +2826,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif item_id == "rename":
             self._start_rename(node)
         elif item_id == "duplicate":
-            self._duplicate(node)
+            self._duplicate_many(nodes)
         elif item_id == "copy":
-            self._copy(node)
+            self._copy_many(nodes)
         elif item_id == "new_folder":
             self._new_folder()
         elif item_id == "paste":
             self._paste()
         elif item_id == "trash":
-            self._request_delete(node)
+            self._request_delete_many(nodes)
 
     # `_on_toast_action`/`_trash`/`_forget`/`_remember` are `ops.py`'s own.
 
@@ -3016,7 +3224,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         menu_leaf = _menu_bar(
             sidebar_visible=self.sidebar_visible,
             preview_visible=self.preview_visible,
-            has_clipboard=self._clipboard is not None,
+            has_clipboard=bool(self._clipboard),
             show_hidden=self.show_hidden,
             show_extensions=self.show_extensions,
         )
@@ -3179,7 +3387,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 and mouse["widget"].startswith("fm:grid:")
                 and hit.get("kind") == "widget_body"
             ):
-                self._request_context_menu(None)
+                self._request_context_menu([])
                 return
 
         if self.edit_mode is not None and self._handle_edit_key(event):
@@ -3244,6 +3452,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self._on_column_resized(**activation["ColumnResized"])
             elif "ContextMenuRequested" in activation:
                 self._on_row_context_menu_requested(self._row_id_for_idx(activation["ContextMenuRequested"]["idx"]))
+            elif "SelectionSet" in activation:
+                # #48: a Ctrl/Cmd or Shift multi-select -- the one `DataTable`
+                # event here that already carries absolute indices straight
+                # off the wire rather than naming one row, so there is no
+                # `_row_id_for_idx` translation step to do first.
+                self._on_selection_set(activation["SelectionSet"]["indices"])
         elif "Tree" in event:
             # The sidebar tree's own click/toggle/select/activate are all
             # claimed by `views.sidebar.sidebar_leaf`'s typed `on_click`/
@@ -3362,9 +3576,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif name == "]":
             self._go_forward()
         elif name == "Delete":
-            self._request_delete(self._delete_candidate())
+            self._request_delete_many(self._selection_candidates())
         elif name == "Menu":
-            self._request_context_menu(self._delete_candidate())
+            self._request_context_menu(self._selection_candidates())
         elif name == "/":
             self._start_filter()
         elif name == "F2":

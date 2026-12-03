@@ -53,8 +53,17 @@ class Model:
     forward: list[list["Node"]]
     active_tab: int = 0
 
-    # Selection/focus.
+    # Selection/focus. `selected_file` is the anchor/most-recently-touched
+    # row -- what the preview pane and every still-single-target action
+    # (Rename, Enter-to-open) read, same as before #48. `selected_files` is
+    # the full multi-selection highlight (#48): always `[selected_file]`
+    # while nothing's multi-selected (every pre-#48 call site collapses it
+    # right back to that through `FileManager._set_selected_file`), or `[]`
+    # alongside a `None` `selected_file`. A Shift/Cmd-click range or toggle
+    # (`FileManager._set_selection`, from the engine's own `SelectionSet`)
+    # is the only thing that ever makes it hold more than one row.
     selected_file: "Node | None" = None
+    selected_files: list["Node"] = field(default_factory=list)
     table_focus: bool = True  # whether the active details table (vs the sidebar) has focus
 
     # Sidebar scroll/collapse.
@@ -103,8 +112,10 @@ class Model:
     # from the selection sticks instead of snapping back on the next frame.
     grid_window: tuple[tuple, int, int, int | None] | None = None
 
-    # Copy/Paste clipboard: an in-app buffer, not the OS clipboard.
-    clipboard: "Node | None" = None
+    # Copy/Paste clipboard: an in-app buffer, not the OS clipboard. A list
+    # since #48 (Copy acts on the full selection, and Paste drops every one
+    # of them back in) -- empty, not `None`, means nothing's been copied.
+    clipboard: list["Node"] = field(default_factory=list)
 
     # Finder-style view options (global, not per-tab/folder). `show_hidden`
     # gates every `load_children`/search call this app makes (`fs.py`'s own

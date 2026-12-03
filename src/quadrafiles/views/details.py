@@ -261,6 +261,7 @@ def details_table(
     sort_col: int = 0,
     sort_reverse: bool = False,
     selected_idx: int | None = None,
+    selected_indices: list[int] | None = None,
     has_focus: bool = False,
     nerd_fonts_enabled: bool = False,
     column_overrides: list[float | None] | None = None,
@@ -282,7 +283,13 @@ def details_table(
     caller. `selected_idx`/`has_focus` are only meaningful on the active
     tab's own table (see `details_pane`); passing them lets the real
     backends paint the current selection and route Up/Down/Enter here.
-    `nerd_fonts_enabled` (`FileManager`'s own one-time-cached read of
+    `selected_indices` (#48) is the full multi-selection highlight, painted
+    alongside `selected_idx` -- always `[selected_idx]` for a plain single
+    selection, same as before #48 existed; `selection_mode` is always
+    `"Multi"` so Ctrl/Cmd and Shift clicks, Shift+Up/Down, Ctrl/Cmd+A and
+    Ctrl+Space/Insert grow it (`DataTableEvent::SelectionSet`,
+    `FileManager._on_selection_set`), never fed back from a caller that
+    doesn't care (`--dump`, most tests). `nerd_fonts_enabled` (`FileManager`'s own one-time-cached read of
     `QuiApp.nerd_fonts_enabled()`, see its own doc) picks whether a Nerd
     Font marker leads the Name cell: `DataRow` has no `Icon`-bearing field
     the way `Tree`/`Button` rows do, so there is no engine-side
@@ -400,6 +407,12 @@ def details_table(
         "columns": columns,
         "rows": rows,
         "selected_idx": selected_idx,
+        "selected_indices": selected_indices or [],
+        # Multi mode (#48) always -- Ctrl/Cmd and Shift clicks, Shift+Up/
+        # Down, Ctrl/Cmd+A and Ctrl+Space/Insert only grow a multi-selection
+        # under it; a plain click/arrow-key move still collapses to one row
+        # regardless, same as before this existed (`RowSelected`'s own doc).
+        "selection_mode": "Multi",
         "has_focus": has_focus,
         # Reserve a 1-cell margin so the TUI focus ring lands on that border
         # instead of overwriting the header/first column/last row -- same
@@ -894,6 +907,13 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     selected_idx = (
         children.index(fm.selected_file) if is_active and fm.selected_file in children else None
     )
+    # #48's own multi-selection highlight -- `[selected_idx]` for a plain
+    # single selection (`selected_files` is always just `[selected_file]`
+    # then, see that field's own doc), every row a Ctrl/Cmd or Shift click
+    # added once more than one is highlighted.
+    selected_indices = (
+        [i for i, c in enumerate(children) if c in fm.selected_files] if is_active else None
+    )
     search = _search_of(folder)
     total = len(children)
     # Virtualization (#74) only applies to the active tab's own table --
@@ -925,6 +945,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             sort_col=fm.sort_col,
             sort_reverse=fm.sort_reverse,
             selected_idx=selected_idx,
+            selected_indices=selected_indices,
             has_focus=is_active and fm.table_focus and not fm.edit_mode,
             window_start=window_start,
             window_total=window_total,

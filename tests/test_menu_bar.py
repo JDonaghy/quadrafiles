@@ -132,7 +132,7 @@ def test_edit_copy_sets_the_clipboard_to_the_selected_file(sample_tree):
     fm.step(_alt("e"))
     fm.step({"MenuActivated": MENU_EDIT_COPY_ID})
 
-    assert fm._clipboard is not None and fm._clipboard.name == "readme.txt"
+    assert [n.name for n in fm._clipboard] == ["readme.txt"]
 
 
 def test_edit_paste_pastes_the_copied_file_into_the_browsed_folder(sample_tree):
@@ -179,7 +179,7 @@ def test_choosing_hide_sidebar_hides_it_and_flips_its_own_label(sample_tree):
     label = _menu_bar(
         sidebar_visible=fm.sidebar_visible,
         preview_visible=fm.preview_visible,
-        has_clipboard=fm._clipboard is not None,
+        has_clipboard=bool(fm._clipboard),
     )
     all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     sidebar_item = next(i for i in all_items if i["id"] == MENU_VIEW_SIDEBAR_ID)

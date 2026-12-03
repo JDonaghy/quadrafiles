@@ -89,7 +89,23 @@ def context_menu_items(fm, node: Node) -> list[dict]:
         {"id": "copy", "label": _styled_text("Copy")},
         {"id": "new_folder", "label": _styled_text("New Folder")},
     ]
-    if fm._clipboard is not None:
+    if fm._clipboard:
         items.append({"id": "paste", "label": _styled_text("Paste")})
     items.append({"id": "trash", "label": _styled_text("Move to Trash")})
     return items
+
+
+def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
+    """A context menu's items for a multi-row selection (#48): the narrower
+    set of `context_menu_items`'s own actions that still make sense once
+    there's more than one row to act on at once -- no Open/Reveal/Rename/
+    Tags (each needs exactly one target) and no New Folder/Paste (those
+    always act on `fm.cursor`, never on a selection, same as the single-row
+    menu already keeps them off `fm._menu_target`). "Move to Trash" stays
+    last, same position `context_menu_items` keeps it in."""
+    return [
+        {"id": "get_info", "label": _styled_text(f"Get Info ({len(nodes)} items)")},
+        {"id": "duplicate", "label": _styled_text(f"Duplicate {len(nodes)} Items")},
+        {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items")},
+        {"id": "trash", "label": _styled_text(f"Move {len(nodes)} Items to Trash")},
+    ]
