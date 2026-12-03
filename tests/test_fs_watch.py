@@ -17,7 +17,14 @@ from pathlib import Path
 import pytest
 
 from quadrafiles import FileManager
-from quadrafiles.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, LEFT_KEY, _key_event
+from quadrafiles.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, _key_event
+
+
+def _accel(accel_id: str) -> dict:
+    """A real `Accelerator` event for `accel_id` -- the chord path
+    `keymap.COMMANDS` registers, same shape `test_navigation.py`'s own
+    `_accel` helper builds."""
+    return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
 
 
 def _touch(path: Path) -> None:
@@ -112,7 +119,7 @@ def test_switching_tabs_moves_the_watch_to_the_new_active_folder(fm, sample_tree
     assert "added_after_drilling_in.txt" in fm.app.screen()
 
 
-def test_left_goes_up_and_the_watch_does_not_clear_that_selection(sample_tree):
+def test_enclosing_folder_goes_up_and_the_watch_does_not_clear_that_selection(sample_tree):
     """A navigation (Up/Back/breadcrumb) pre-selects the folder just left --
     see `tests/test_navigation.py`'s own coverage of that. With the watch
     running, the first tick against the newly-active folder must not read
@@ -121,7 +128,7 @@ def test_left_goes_up_and_the_watch_does_not_clear_that_selection(sample_tree):
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
     fm.enable_fs_watch(interval=None)
 
-    fm.step(_key_event(LEFT_KEY))
+    fm.step(_accel("fm:accel:enclosing_folder_alt"))
 
     assert fm.cursor.path == sample_tree
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"

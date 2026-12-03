@@ -1,23 +1,26 @@
-"""Black-box coverage for keyboard arrow/paging navigation in the file
-list, which has key focus from the start (Finder/Explorer open with the
-list focused): Up/Down/Home/End/PageUp/PageDown move the row selection,
-Right opens the selected folder *in place*, Left goes up to the parent
-(selecting the folder you came from) and, at a filesystem root, hands key
-focus to the sidebar.
+"""Black-box coverage for keyboard navigation in the file list, which has
+*real engine* key focus from the start (Finder/Explorer open with the list
+focused, no click needed): `FileManager.__init__` seeds it with
+`QuiApp.set_focus`, and `_focus_grid` reseeds it on every tab switch and
+every other site that hands key focus to the list (quadraui 0.14,
+quadraui#3207 -- there is no more app-side fallback, `_on_grid_arrow`, for
+any of this).
 
-The engine only rewrites these into `RowSelected` (and Enter into
-`RowActivated`) once it has *real* engine focus on the table -- a real
-mouse `MouseDown`, or a Tab-driven `FocusChanged` landing on `fm:grid:
-<tab>` -- which this app has no way to seed on its own from frame one (no
-Python-exposed equivalent of `quadraui-node`'s own `QuiAppActions.setFocus`),
-so the keyboard path is app-side (`_on_grid_arrow`); the clicked-focus path
-it mirrors is covered by test_detail_click/test_keys_after_click. Once a
-real click *has* given the table engine focus, the installed quadraui
-build's own `DataTable` claims Left/Right itself first, for its own column
-cursor (`DataTableEvent::ColumnFocused`) --
-`test_left_after_a_row_click_still_goes_up` covers that case."""
+Up/Down/Home/End/PageUp/PageDown move the row selection: with real engine
+focus already in place, the engine rewrites these into `RowSelected` (Enter
+into `RowActivated`) before `_handle` ever sees a plain `KeyPressed` for
+one -- the same rewrite a real mouse click has always triggered (see
+test_detail_click/test_keys_after_click), now universal rather than
+click-gated.
 
-from pathlib import Path
+Left/Right are different: the installed quadraui build's own `DataTable`
+claims both unconditionally once it has real engine focus, for its own
+column cursor (`DataTableEvent::ColumnFocused`) -- neither ever reaches
+`_handle`'s plain-key fallback, so there is no "open the selected folder
+in place" / "go up to the parent" effect left on a bare arrow any more
+(`test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor`).
+`Alt+Up`/`Enter` (`keymap.COMMANDS`) are the keyboard way to do either
+instead."""
 
 from conftest import pointer
 from quadrafiles import FileManager
@@ -90,63 +93,44 @@ def test_row_stays_highlighted_while_f2s_edit_box_is_open(sample_tree):
     assert leaf["data_table"]["has_focus"] is False
 
 
-def test_right_opens_the_selected_folder_in_place_and_left_goes_back_up(sample_tree):
+def test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor(sample_tree, h):
+    """Real engine focus on `fm:grid:<tab>` -- from the very first frame, no
+    click needed any more -- means the installed quadraui build's own
+    column cursor (`DataTableEvent::ColumnFocused`) claims Left/Right
+    first, the same way its type-to-jump claims a bare `o`
+    (`test_detail_click.py`'s own module doc): neither ever reaches
+    `_handle`'s plain-`KeyPressed` fallback, so nothing here -- on a folder
+    row, a file row, or after a real click -- moves the browsed folder or
+    sets a hint message. `Alt+Up`/`Enter` remain the keyboard way to go
+    up/open a folder."""
     fm = FileManager(sample_tree, width=120, height=30)
-    fm.step(_key_event(DOWN_KEY))  # select alpha
+    fm.step(_key_event(DOWN_KEY))  # select alpha (a folder)
 
     fm.step(_key_event(RIGHT_KEY))
 
-    assert len(fm.open) == 1, "Right opened a new tab instead of navigating in place"
-    assert fm.cursor.name == "alpha"
-    assert "notes.txt" in fm.app.screen(), "alpha's listing never showed"
+    assert fm.cursor.path == sample_tree, "Right moved the browsed folder"
+    assert fm.message == ""
+    assert len(fm.open) == 1, "Right opened a new tab instead of doing nothing"
 
-    fm.step(_key_event(LEFT_KEY))  # up to the parent
+    fm.step(_key_event(LEFT_KEY))
 
-    assert fm.cursor.path == sample_tree
-    assert len(fm.open) == 1
-    assert fm.selected_file is not None and fm.selected_file.name == "alpha", (
-        "going up did not select the folder we came from"
-    )
+    assert fm.cursor.path == sample_tree, "Left moved the browsed folder"
 
-
-def test_left_at_a_filesystem_root_hands_key_focus_to_the_sidebar(sample_tree):
-    fm = FileManager(sample_tree, width=120, height=30)
-    fm._navigate(fm._node_for(Path(sample_tree.anchor)))  # straight to `/`
-
-    fm.step(_key_event(LEFT_KEY))  # nothing above a root
-
-    assert fm.table_focus is False
-    assert "sidebar" in fm.message, "no hint that the arrows moved to the sidebar"
-
-
-def test_right_on_a_file_row_only_hints_at_enter(sample_tree):
-    fm = FileManager(sample_tree, width=120, height=30)
-    for _ in range(3):  # alpha, beta, readme.txt
+    for _ in range(2):  # beta, readme.txt (a file)
         fm.step(_key_event(DOWN_KEY))
-
     assert fm.selected_file.name == "readme.txt"
+
     fm.step(_key_event(RIGHT_KEY))
 
-    assert fm.cursor.path == sample_tree, "Right navigated somewhere for a file row"
-    assert "press Enter" in fm.message
+    assert fm.cursor.path == sample_tree, "Right moved the browsed folder for a file row"
+    assert fm.message == ""
 
-
-def test_left_after_a_row_click_stays_put_for_the_tables_own_column_cursor(sample_tree, h):
-    """Once a real click gives the `DataTable` widget engine focus, the
-    installed quadraui build's own column cursor
-    (`DataTableEvent::ColumnFocused`) claims Left/Right first, the same way
-    its type-to-jump claims a bare `o`
-    (`test_detail_click.py`'s own module doc) -- neither reaches `_on_key`,
-    so neither "go up"/"drill in" nor anything else here moves the
-    browsed folder. The keyboard-only path (no real click) still does,
-    covered above by `test_right_opens_the_selected_folder_in_place_and_left_goes_back_up`."""
-    fm = FileManager(sample_tree, width=120, height=30)
+    # Drilling in with Enter still works -- only the bare arrows changed --
+    # and a real click on the result changes nothing about the above either.
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
     ui = h(fm)
-    fm.step(_key_event(DOWN_KEY))
-    fm.step(_key_event(RIGHT_KEY))  # into alpha
-
-    pointer(ui, "notes.txt")  # a real MouseDown/MouseUp, focuses alpha's table
+    pointer(ui, "notes.txt")  # a real MouseDown/MouseUp
     fm.step(_key_event(LEFT_KEY))
     fm.step(_key_event(RIGHT_KEY))
 
-    assert fm.cursor.name == "alpha", "neither arrow should have moved the browsed folder"
+    assert fm.cursor.name == "alpha", "a real click shouldn't make Left/Right move the folder either"

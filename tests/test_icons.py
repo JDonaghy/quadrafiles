@@ -61,9 +61,9 @@ def test_details_row_shows_the_file_codicon_once_nerd_fonts_are_on(tmp_path):
 
     _enable_nerd_fonts(fm)
     # A details-row selection forces the repaint this assertion needs. (The
-    # grid holds key focus after the open -- see `app.py`'s
-    # `_on_grid_arrow` -- so this Down moves the row selection, not the
-    # tree cursor; either repaints, and no tooltip is involved.)
+    # grid holds real engine key focus from frame one -- see `app.py`'s
+    # `FileManager._focus_grid` -- so this Down moves the row selection,
+    # not the tree cursor; either repaints, and no tooltip is involved.)
     fm.step(_key_event(DOWN_KEY))
 
     assert f"{_CODICON_FILE_GLYPH} readme.txt" in fm.app.screen()

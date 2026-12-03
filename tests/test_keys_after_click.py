@@ -30,6 +30,13 @@ def _press(fm: FileManager, key: dict, modifiers: dict = NO_MODS) -> None:
     fm.app.step()
 
 
+def _accel(fm: FileManager, accel_id: str) -> None:
+    """A real `Accelerator` event for `accel_id`, same shape
+    `test_navigation.py`'s own `_accel` helper builds."""
+    fm.app.push_event({"Accelerator": [accel_id, NO_MODS]})
+    fm.app.step()
+
+
 def _click_sidebar_row(fm: FileManager, label: str) -> None:
     """Click the sidebar row labelled `label`, located on the painted screen."""
     for y, line in enumerate(fm.app.screen().splitlines()):
@@ -78,3 +85,27 @@ def test_navigation_keys_reach_the_app_after_a_sidebar_click(sidebar_fm):
     assert fm.cursor.path == fm.sections[0].places[0].path
     _press(fm, {"Named": "Enter"})  # hands key focus to the list
     assert fm.table_focus is True
+
+
+def test_arrow_keys_land_on_the_new_tabs_grid_after_a_tab_switch(sidebar_fm):
+    """`FileManager._focus_grid` reseeds real engine focus onto
+    whichever grid `active_tab` points at now -- every site that changes
+    it (`_new_tab` included) runs through the same `active_tab` setter --
+    so a tab opened via Ctrl-T is immediately navigable by arrow keys,
+    with no click needed to give its own `fm:grid:<tab>` real focus first,
+    same as tab 0 gets from `FileManager.__init__`."""
+    fm = sidebar_fm
+    _press(fm, {"Named": "Down"})  # select alpha on tab 0
+    assert fm.selected_file.name == "alpha"
+
+    _accel(fm, "fm:accel:new_tab")  # opens alpha in a new tab, switches to it
+
+    assert fm.active_tab == 1
+    assert fm.cursor.name == "alpha"
+    assert fm.selected_file is None, "a freshly opened tab starts with nothing selected"
+
+    _press(fm, {"Named": "Down"})
+
+    assert fm.selected_file is not None and fm.selected_file.name == "notes.txt", (
+        "Down should have moved the new tab's own selection, not tab 0's"
+    )

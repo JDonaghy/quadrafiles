@@ -32,6 +32,24 @@ def _open_root_tab(fm: FileManager) -> None:
     fm.step(_key_event(ENTER_KEY))
 
 
+def _open_filter(fm: FileManager) -> None:
+    """`fm._start_filter()` directly, not the real `/` keystroke: the
+    grid's own real engine focus (always on from frame one, `app.py`'s
+    `FileManager._focus_grid`) claims every unmodified printable `Char`
+    first for its own type-to-jump, `/` included -- see
+    `test_filter_after_a_row_click_never_even_opens` for that still-real
+    gap; everything else here is about what the open box does, not how it
+    opens. The extra `fm.app.step()` (nothing pushed, so just a tick/
+    drain) matters too: `_start_filter()` called straight from test code,
+    outside any real dispatch, only *queues* the deferred focus move its
+    own `edit_mode` setter makes (`FileManager._focus_grid`'s own doc) --
+    without draining it here, the very next typed character would still
+    land on the grid's own stale real focus and get swallowed the same
+    way, one step late."""
+    fm._start_filter()
+    fm.app.step()
+
+
 def _listing(fm: FileManager) -> list[str]:
     folder = fm.open[fm.active_tab]
     return [c.name for c in fm._visible_children(folder)]
@@ -46,7 +64,7 @@ def test_typing_into_the_filter_narrows_the_listing_live(sample_tree, h):
     _open_root_tab(fm)
     assert sorted(_listing(fm)) == ["alpha", "beta", "readme.txt"]
 
-    fm.step(_char_event("/"))
+    _open_filter(fm)
     assert fm.edit_mode == "filter"
 
     _type(fm, "re")
@@ -65,7 +83,7 @@ def test_escape_clears_the_filter_and_restores_the_full_listing(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
-    fm.step(_char_event("/"))
+    _open_filter(fm)
     _type(fm, "re")
     assert _listing(fm) == ["readme.txt"]
 
@@ -80,7 +98,7 @@ def test_enter_closes_the_filter_box_but_keeps_the_query_applied(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
-    fm.step(_char_event("/"))
+    _open_filter(fm)
     _type(fm, "al")
     fm.step(_key_event(ENTER_KEY))
 
@@ -94,7 +112,7 @@ def test_backspace_narrows_the_filter_buffer(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
-    fm.step(_char_event("/"))
+    _open_filter(fm)
     _type(fm, "readmex")
     assert _listing(fm) == []  # no match
 
@@ -310,7 +328,7 @@ def test_toast_undo_still_works_while_the_filter_box_is_open(sample_tree):
     fm.step(_key_event(ENTER_KEY))  # confirm the trash; the undo toast appears
     assert not (sample_tree / "readme.txt").exists()
 
-    fm.step(_char_event("/"))  # open the filter box while the toast is still up
+    _open_filter(fm)  # open the filter box while the toast is still up
     assert fm.edit_mode == "filter"
 
     fm.step({"ToastActionClicked": "undo"})
@@ -326,7 +344,7 @@ def test_double_clicking_a_filtered_row_opens_it_without_closing_the_box_first(s
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
-    fm.step(_char_event("/"))
+    _open_filter(fm)
     _type(fm, "al")
     assert _listing(fm) == ["alpha"]
 
@@ -345,31 +363,32 @@ def test_double_clicking_a_filtered_row_opens_it_without_closing_the_box_first(s
 # never sets up -- so they drive the click through `conftest.click` at
 # painted coordinates, same as `tests/test_detail_click.py`.
 #
-# `_edit_leaf`'s `text_input` descriptor paints `"has_focus": True`, but
-# that is a paint hint only -- there is no `QuiAppActions.set_focus` (or
-# equivalent) this app could call to actually move the engine's own
-# keyboard focus onto it, so real engine focus stays wherever a prior real
-# click last put it. Before the installed quadraui build's `DataTable`
-# became a full widget-contract widget, that didn't matter: an unclaimed
-# key always bubbled to this app's handler regardless of what "had focus".
-# Now `DataTable` claims every unmodified printable character itself first
-# for its own type-to-jump (`test_detail_click.py`'s own module doc) --
-# `Enter`/`Backspace`/`F2` are named keys it still ignores, so those reach
-# `_handle_edit_key`/`_on_key` fine, but a bare, unmodified `Char` doesn't,
-# whether it is a letter typed into an already-open rename box or the `/`
-# that would have opened the filter box in the first place. Both tests
-# below assert that real (and real-world-reachable: click a file, press
-# F2, type a new name) limitation precisely, rather than silently passing
-# on a loosened assertion.
+# The installed quadraui build's `DataTable` claims every unmodified
+# printable character itself first for its own type-to-jump
+# (`test_detail_click.py`'s own module doc) once it has real engine focus
+# -- true of the grid from frame one now (quadraui#3207, `app.py`'s
+# `FileManager._focus_grid`), not just after a click. `app.py`'s
+# `edit_mode` property setter is what keeps that from reaching into an
+# *open* box: it drops real engine focus to nothing at all for as long as
+# `edit_mode` is set, so a letter typed into an already-open rename/filter
+# box always reaches `_handle_edit_key`, click or no click
+# (`test_f2_rename_after_a_row_click_still_takes_every_typed_letter`
+# below). What it can't fix is the key that would *open* the box in the
+# first place: `/` has no registered accelerator of its own (unlike F2),
+# so on a details table that already has real engine focus from a prior
+# click, `DataTable`'s type-to-jump claims that bare `Char` before
+# `_start_filter` ever runs, and there is no box to move focus off of yet
+# (`test_filter_after_a_row_click_never_even_opens` below, still real).
 
 
-def test_f2_rename_after_a_row_click_drops_every_typed_letter(sample_tree):
-    """`Backspace` and `Enter` still reach `_handle_edit_key` after a real
-    row click (neither is a `DataTable`-claimed key), so the rename box
-    still opens, still shortens, and still commits on `Enter` -- but every
-    letter typed afterward is silently dropped, so "readme" never becomes
-    "readme.md"; it commits as a bare "readme" instead. See this module's
-    own "a real click" section doc."""
+def test_f2_rename_after_a_row_click_still_takes_every_typed_letter(sample_tree):
+    """F2 is a registered accelerator (unlike `/`), so it still opens the
+    rename box after a real row click; `edit_mode`'s own setter then drops
+    real engine focus to nothing for as long as the box stays open
+    (`_NO_FOCUS_ID`'s own doc), so every letter typed afterward reaches
+    `_handle_edit_key` same as a keyboard-only session always has -- no
+    narrower, click-only drop any more. See this module's own "a real
+    click" section doc."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
@@ -383,21 +402,21 @@ def test_f2_rename_after_a_row_click_drops_every_typed_letter(sample_tree):
         fm.step(_key_event(BACKSPACE_KEY))
     assert fm.edit_text == "readme"
     _type(fm, ".md")
-    assert fm.edit_text == "readme", "typed letters should have been dropped"
+    assert fm.edit_text == "readme.md", "typed letters should have reached the box"
     fm.step(_key_event(ENTER_KEY))
 
     assert fm.edit_mode is None, "Enter must commit the rename, not open the file"
     assert fm.actions.opened == []
-    assert (sample_tree / "readme").exists(), "the drop above should commit a bare rename"
-    assert not (sample_tree / "readme.md").exists()
+    assert (sample_tree / "readme.md").exists()
     assert not (sample_tree / "readme.txt").exists()
 
 
 def test_filter_after_a_row_click_never_even_opens(sample_tree):
-    """Worse than the rename case above: `/` is itself an unmodified
-    printable `Char`, exactly like a letter typed into the box once it's
-    open, so `DataTable`'s own type-to-jump claims it too -- `_start_filter`
-    never runs at all, and there is no box to type into."""
+    """Unlike the rename case above, `/` is itself an unmodified printable
+    `Char` with no accelerator of its own, so `DataTable`'s own type-to-
+    jump claims it on a table that already has real engine focus from a
+    prior click -- `_start_filter` never runs at all, and there is no box
+    yet for `edit_mode`'s own setter to have moved focus off of."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 

@@ -242,16 +242,21 @@ def test_tab_does_nothing_once_the_sidebar_is_hidden(sample_tree):
     assert fm.table_focus is True, "nothing to hand focus to with the sidebar hidden"
 
 
-def test_left_at_a_filesystem_root_does_not_try_to_focus_a_hidden_sidebar(sample_tree):
+def test_left_at_a_filesystem_root_with_a_hidden_sidebar_still_does_not_move_the_folder(sample_tree):
+    """The grid's own real engine focus, permanent from frame one
+    (`app.py`'s `FileManager._focus_grid`), claims a bare `Left` for its
+    own column cursor before `_on_key` ever sees it -- true with the
+    sidebar hidden or shown, root or not (`tests/test_grid_arrows.py`'s
+    own coverage of the general case)."""
     fm = FileManager(sample_tree)
     fm._navigate(fm._node_for(Path(sample_tree.anchor)))  # straight to "/" -- nowhere up from here
     fm._toggle_sidebar()  # direct, not through the menu -- see the label-flip test's own note
     assert fm.sidebar_visible is False
 
-    fm.step(_key_event(LEFT_KEY))  # would hand focus to the sidebar if it were shown
+    fm.step(_key_event(LEFT_KEY))
 
     assert fm.table_focus is True
-    assert "already at the top" in fm.message
+    assert fm.cursor.path == Path(sample_tree.anchor)
 
 
 def test_window_close_tab_closes_the_active_tab(sample_tree):
