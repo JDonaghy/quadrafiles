@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from quadrafiles import FileManager
+from quadrafiles.fs import Node
 from quadrafiles.views import details as _details
 
 N_FILES = 10_000
@@ -180,4 +181,74 @@ def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
     after_scroll = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
     assert after_scroll["items_window"]["start"] == 120, (
         "the requested window should stick instead of snapping back onto the unchanged selection"
+    )
+
+
+# A folder big enough that an O(rows x selected) membership check (every
+# row's own `__eq__` against every selected node) would be obviously
+# quadratic, small enough to build and render instantly with the fix in
+# place -- no `slow` marker needed. A Ctrl/Cmd+A "select everything" on a
+# folder this size, with that check in place, runs `Node.__eq__` -- the
+# dataclass-generated one, comparing ~11 fields including
+# `parent`/`children` -- tens of millions of times per frame.
+_SELECT_ALL_FILES = 2_000
+
+
+@pytest.fixture
+def select_all_tree(tmp_path: Path) -> Path:
+    for i in range(_SELECT_ALL_FILES):
+        (tmp_path / f"file_{i:05d}.txt").write_text("")
+    return tmp_path
+
+
+def _count_node_eq_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Wraps `Node.__eq__` with a counter and returns a one-element list
+    holding the running count -- a list so the wrapper closure and the
+    test body share the same mutable cell."""
+    calls = [0]
+    original_eq = Node.__eq__
+
+    def counting_eq(self: Node, other: object) -> bool:
+        calls[0] += 1
+        return original_eq(self, other)
+
+    monkeypatch.setattr(Node, "__eq__", counting_eq)
+    return calls
+
+
+def test_grid_leaf_selection_highlight_does_not_compare_every_row_pairwise(
+    select_all_tree, monkeypatch: pytest.MonkeyPatch
+):
+    """`grid_leaf`'s multi-selection highlight must build its
+    `selected_indices` from an identity set, not a per-row `in
+    fm.selected_files` -- the latter calls `Node.__eq__` once per (row,
+    selected node) pair, an O(n^2) blowup on a folder this size that's the
+    exact shape a Ctrl/Cmd+A select-all hung on."""
+    fm = FileManager(select_all_tree, width=120, height=30, sections=[])
+    children = fm._visible_children(fm.cursor)
+    fm.model.selected_files = list(children)  # a full "select everything"
+
+    calls = _count_node_eq_calls(monkeypatch)
+    _details.grid_leaf(fm, fm.active_tab, fm.cursor)
+    assert calls[0] < 5 * _SELECT_ALL_FILES, (
+        f"grid_leaf ran Node.__eq__ {calls[0]} times for "
+        f"{_SELECT_ALL_FILES} rows x selected -- looks quadratic"
+    )
+
+
+def test_selection_candidates_does_not_compare_every_row_pairwise(select_all_tree, monkeypatch: pytest.MonkeyPatch):
+    """`_selection_candidates` (read by the context menu, Get Info,
+    Duplicate, Copy and Move to Trash) has the same O(n^2) shape if its
+    "is this selected node still listed" check uses `in` on the listed
+    nodes instead of an identity set."""
+    fm = FileManager(select_all_tree, width=120, height=30, sections=[])
+    children = fm._visible_children(fm.cursor)
+    fm.model.selected_files = list(children)
+
+    calls = _count_node_eq_calls(monkeypatch)
+    candidates = fm._selection_candidates()
+    assert len(candidates) == _SELECT_ALL_FILES
+    assert calls[0] < 5 * _SELECT_ALL_FILES, (
+        f"_selection_candidates ran Node.__eq__ {calls[0]} times for "
+        f"{_SELECT_ALL_FILES} rows x selected -- looks quadratic"
     )
