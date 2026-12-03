@@ -152,24 +152,24 @@ class _OpsMixin:
         self._set_selected_file(new_node)
         self._start_rename(new_node)
 
-    def _duplicate(self, node: Node | None) -> None:
-        """Duplicate: a real on-disk copy beside the original, named
-        Finder-style ("name copy", then "name copy 2", ...), selected once
-        it lands. A no-op (with a message) for nothing selected or a
-        protected node -- same guard `_rename`/`_trash` use."""
-        if node is None:
-            self.message = "select something to duplicate"
-            return
+    def _duplicate_one(self, node: Node) -> Node | None:
+        """The on-disk copy `_duplicate`/`_duplicate_many` (#48) both build
+        on: `node`'s own Finder-style "name copy"/"name copy 2"/... sibling,
+        added to the model. Returns `None` (with a message) for a protected
+        node or an OS failure; never touches `selected_file`/`message` on
+        success -- the caller (one node, or a multi-row batch) decides what
+        to report and select once, after every node in its own batch has
+        had a turn."""
         if self._protected(node):
             self.message = f"can't duplicate {node.name or node.path}"
-            return
+            return None
         parent = node.parent
         if parent is None:
             # Unreachable in practice -- `_protected` above already covers
             # "no parent" -- but narrows the type for the `parent.path`
             # below rather than asserting it.
             self.message = f"can't duplicate {node.name or node.path}"
-            return
+            return None
         stem = node.name if node.is_dir else node.path.stem
         suffix = "" if node.is_dir else node.path.suffix
         new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
@@ -177,10 +177,45 @@ class _OpsMixin:
             new_node = _copy_entry_to(node, parent.path / new_name, parent)
         except OSError as exc:
             self.message = f"duplicate failed: {exc}"
-            return
+            return None
         self._add_child(parent, new_node)
+        return new_node
+
+    def _duplicate(self, node: Node | None) -> None:
+        """Duplicate: a real on-disk copy beside the original, named
+        Finder-style ("name copy", then "name copy 2", ...), selected once
+        it lands. A no-op (with a message) for nothing selected -- same
+        guard `_rename`/`_trash` use; `_duplicate_one` reports a protected
+        node or an OS failure on its own."""
+        if node is None:
+            self.message = "select something to duplicate"
+            return
+        new_node = self._duplicate_one(node)
+        if new_node is None:
+            return
         self._set_selected_file(new_node)
         self.message = f"duplicated as {new_node.name}"
+
+    def _duplicate_many(self, nodes: list[Node]) -> None:
+        """Duplicate (#48) for a multi-row selection: delegates straight to
+        `_duplicate` for zero or one node, so a plain click's one-row
+        selection reads exactly as it did before #48. For more than one,
+        every node in the selection gets its own `_duplicate_one` copy, the
+        new copies become the selection, and one combined message reports
+        how many landed -- a node `_duplicate_one` already reported a
+        failure for (protected, an OS error) is simply left out of the new
+        selection rather than aborting the rest of the batch."""
+        if len(nodes) <= 1:
+            self._duplicate(nodes[0] if nodes else None)
+            return
+        new_nodes = [n for n in (self._duplicate_one(node) for node in nodes) if n is not None]
+        if not new_nodes:
+            return  # `_duplicate_one` already left its own failure message
+        self._set_selection(new_nodes)
+        if len(new_nodes) == len(nodes):
+            self.message = f"duplicated {len(new_nodes)} items"
+        else:
+            self.message = f"duplicated {len(new_nodes)} of {len(nodes)} items"
 
     def _copy(self, node: Node | None) -> None:
         """Copy: remembers `node` in the in-app clipboard (see `__init__`'s
@@ -189,30 +224,31 @@ class _OpsMixin:
         if node is None:
             self.message = "select something to copy"
             return
-        self._clipboard = node
+        self._clipboard = [node]
         self.message = f"copied {node.name}"
 
-    def _paste(self) -> None:
-        """Paste: a real on-disk copy of whatever Copy last captured, into
-        the folder currently browsed. Keeps the original name unless that
-        would collide (pasting back into its own folder always does),
-        falling back to Duplicate's own "name copy" numbering in that case
-        -- the same choice Finder makes."""
-        node = self._clipboard
-        if node is None:
-            self.message = "nothing to paste"
+    def _copy_many(self, nodes: list[Node]) -> None:
+        """Copy (#48) for a multi-row selection: delegates straight to
+        `_copy` for zero or one node, so a plain click's one-row selection
+        reads exactly as it did before #48. For more than one, the whole
+        set goes into the clipboard together -- `_paste` drops every one of
+        them back in on the next Paste."""
+        if len(nodes) <= 1:
+            self._copy(nodes[0] if nodes else None)
             return
+        self._clipboard = list(nodes)
+        self.message = f"copied {len(nodes)} items"
+
+    def _paste_one(self, node: Node, parent: Node) -> Node | None:
+        """The on-disk copy `_paste` builds on for one clipboard entry:
+        keeps `node`'s own name unless that would collide (pasting back
+        into its own folder always does), falling back to Duplicate's own
+        "name copy" numbering in that case -- the same choice Finder makes.
+        Returns `None` (with a message) for a vanished source or an OS
+        failure, same as `_duplicate_one` for its own two failure cases."""
         if not node.path.exists():
             self.message = f"{node.name} is no longer there"
-            self._clipboard = None
-            return
-        parent = self.cursor
-        if _search_of(parent) is not None:
-            self.message = "can't paste into search results"
-            return
-        if parent.load_error:
-            self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
-            return
+            return None
         if (parent.path / node.name).exists():
             stem = node.name if node.is_dir else node.path.stem
             suffix = "" if node.is_dir else node.path.suffix
@@ -223,29 +259,62 @@ class _OpsMixin:
             new_node = _copy_entry_to(node, parent.path / new_name, parent)
         except OSError as exc:
             self.message = f"paste failed: {exc}"
-            return
+            return None
         self._add_child(parent, new_node)
-        self._set_selected_file(new_node)
-        self.message = f"pasted {new_node.name}"
+        return new_node
+
+    def _paste(self) -> None:
+        """Paste: a real on-disk copy of everything Copy last captured
+        (#48: one node, or a whole multi-row selection), into the folder
+        currently browsed. The new copies become the selection, same as a
+        single Paste always selected its own new node."""
+        nodes = self._clipboard
+        if not nodes:
+            self.message = "nothing to paste"
+            return
+        parent = self.cursor
+        if _search_of(parent) is not None:
+            self.message = "can't paste into search results"
+            return
+        if parent.load_error:
+            self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
+            return
+        new_nodes = [n for n in (self._paste_one(node, parent) for node in nodes) if n is not None]
+        if not new_nodes:
+            return  # `_paste_one` already left its own failure message
+        if len(new_nodes) == 1:
+            self._set_selected_file(new_nodes[0])
+            self.message = f"pasted {new_nodes[0].name}"
+        else:
+            self._set_selection(new_nodes)
+            self.message = f"pasted {len(new_nodes)} items"
 
     def _on_toast_action(self, action_id: str) -> None:
         """An action button on a toast was clicked: `undo` puts the last
-        trashed path back where it came from."""
+        trashed path(s) back where they came from -- a `list[Node]` after a
+        multi-row `_trash_many` (#48), a plain `Node` after `_trash`."""
         if action_id != "undo":
             return
-        node = self._undo_target
+        target = self._undo_target
         self._undo_target = None
-        if node is None:
+        if target is None:
             self.message = "nothing left to undo"
             return
-        self.actions.restore_from_trash(str(node.path))
-        # Optimistic, exactly as `_trash` is: the restore itself runs when the
-        # pump drains the queue, after this handler returns.
-        self._remember(node)
-        self.message = f"restored {node.name}"
+        nodes = target if isinstance(target, list) else [target]
+        for node in nodes:
+            self.actions.restore_from_trash(str(node.path))
+            # Optimistic, exactly as `_trash`/`_trash_many` are: the restore
+            # itself runs when the pump drains the queue, after this
+            # handler returns.
+            self._remember(node)
+        if len(nodes) == 1:
+            self.message = f"restored {nodes[0].name}"
+        else:
+            self.message = f"restored {len(nodes)} items"
         # Fire-and-forget (see `send_notification`'s own doc): queued right
-        # behind the restore, with nothing here to check it landed.
-        self.actions.send_notification(title="Restored from Trash", body=node.name)
+        # behind the restore(s), with nothing here to check either landed.
+        body = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
+        self.actions.send_notification(title="Restored from Trash", body=body)
 
     def _trash(self, node: Node) -> None:
         """Move `node` to the trash, drop it from the model and any open tab,
@@ -277,6 +346,45 @@ class _OpsMixin:
         # behind the toast, so a trash completing while this window isn't
         # focused still surfaces through the OS's own notification center.
         self.actions.send_notification(title="Moved to Trash", body=node.name)
+
+    def _trash_many(self, nodes: list[Node]) -> None:
+        """Move to Trash (#48) for a multi-row selection: delegates straight
+        to `_trash` for zero or one node, so a plain click's one-row
+        selection reads exactly as it did before #48. For more than one,
+        every still-existing node is trashed and dropped from the model;
+        a vanished one is just dropped, same message `_trash` gives for its
+        own single-node case, reported once for the whole batch rather than
+        once per node. One combined undo toast restores every trashed node
+        at once (`_on_toast_action`'s own `isinstance(..., list)` branch)."""
+        if len(nodes) <= 1:
+            if nodes:
+                self._trash(nodes[0])
+            return
+        trashed: list[Node] = []
+        missing = 0
+        for node in nodes:
+            if not node.path.exists():
+                missing += 1
+                self._forget(node)
+                continue
+            self.actions.move_to_trash(str(node.path))
+            self._forget(node)
+            trashed.append(node)
+        if not trashed:
+            self.message = "those items are no longer there"
+            return
+        self.message = f"{missing} items are no longer there" if missing else ""
+        self._undo_target = trashed if UNDO_SUPPORTED else None
+        self._toast_seq += 1
+        toast: dict = {
+            "id": f"fm:toast:{self._toast_seq}",
+            "title": f"Moved {len(trashed)} items to Trash — Undo" if UNDO_SUPPORTED else f"Moved {len(trashed)} items to Trash",
+            "body": ", ".join(n.name for n in trashed),
+        }
+        if UNDO_SUPPORTED:
+            toast["actions"] = [{"id": "undo", "label": "Undo", "primary": True}]
+        self.actions.show_overlay("toast", toast)
+        self.actions.send_notification(title="Moved to Trash", body=f"{len(trashed)} items")
 
     def _forget(self, node: Node) -> None:
         """Drop `node` from the model after it's been trashed: remove it from

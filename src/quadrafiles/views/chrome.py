@@ -350,16 +350,19 @@ def status_leaf(fm) -> dict:
     """The outer column's bottom bar: a live status bar showing the
     current folder, its item count plus the free space on its volume,
     and any transient hint -- Finder's own status-bar shape (`"8 items,
-    312.4 GB available"`), not the sidebar-ratio percentage and
-    `"tab N/M"` a bare `StatusBar` segment used to carry here as debug
-    noise no end user asked for. No segment here ever carries an
-    `action_id`, so no `on_segment_click` is needed."""
+    312.4 GB available"`, or `"3 of 8 selected, ..."` while #48's
+    multi-select highlight covers more than one row), not the sidebar-
+    ratio percentage and `"tab N/M"` a bare `StatusBar` segment used to
+    carry here as debug noise no end user asked for. No segment here
+    ever carries an `action_id`, so no `on_segment_click` is needed."""
     node = fm.cursor
     search = _search_of(node)
     if search is not None:
         count_text = fm._search_status(search)
     elif node.children is None:
         count_text = "unopened"
+    elif len(fm.selected_files) > 1:
+        count_text = f"{len(fm.selected_files)} of {len(node.children)} selected"
     else:
         count_text = f"{len(node.children)} items"
     free_space = _free_space_text(node.path)

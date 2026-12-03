@@ -264,8 +264,8 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:trash",
         "Move to Trash",
-        run=lambda fm: fm._request_delete(fm._delete_candidate()),
-        enabled=lambda fm: fm._delete_candidate() is not None,
+        run=lambda fm: fm._request_delete_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(
             # A standard Mac keyboard's key labelled "delete" sends
             # Backspace -- forward-Delete needs fn -- so Finder's own trash
@@ -291,8 +291,8 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:get_info",
         "Get Info",
-        run=lambda fm: fm._request_get_info(fm._delete_candidate()),
-        enabled=lambda fm: fm._delete_candidate() is not None,
+        run=lambda fm: fm._request_get_info_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(
             Accel("fm:accel:get_info_cmd", "cmd+i", (MAC,)),
             # `ctrl+i` predates this table (the issue's own column for Get
@@ -364,8 +364,8 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:duplicate",
         "Duplicate",
-        run=lambda fm: fm._duplicate(fm._delete_candidate()),
-        enabled=lambda fm: fm._delete_candidate() is not None,
+        run=lambda fm: fm._duplicate_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(Accel("fm:accel:duplicate", "cmd+d", (MAC,)),),
     ),
     Command(
@@ -381,8 +381,8 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:copy",
         "Copy",
-        run=lambda fm: fm._copy(fm._delete_candidate()),
-        enabled=lambda fm: fm._delete_candidate() is not None,
+        run=lambda fm: fm._copy_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(
             # `ctrl+c` stays registered under its own historical id for a
             # non-mac context (the WIN_LINUX/TUI copy chord); on an actual
@@ -399,7 +399,7 @@ COMMANDS: tuple[Command, ...] = (
         "fm:accel:paste",
         "Paste",
         run=lambda fm: fm._paste(),
-        enabled=lambda fm: fm._clipboard is not None,
+        enabled=lambda fm: bool(fm._clipboard),
         accelerators=(
             Accel("fm:accel:paste", "ctrl+v", ()),  # kept registered; superseded by the universal Paste below
             Accel("fm:accel:paste_cmd", "Paste", (MAC, WIN_LINUX, TUI)),
@@ -429,7 +429,7 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:menu",
         "Context Menu",
-        run=lambda fm: fm._request_context_menu(fm._delete_candidate()),
+        run=lambda fm: fm._request_context_menu(fm._selection_candidates()),
         accelerators=(Accel("fm:accel:menu", "shift+F10", (WIN_LINUX, TUI)),),
         tui=("shift+F10", "Menu"),
     ),
