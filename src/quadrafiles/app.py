@@ -331,7 +331,7 @@ from .keymap import _NATIVE_BACKEND
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, details, overlays, sidebar
+from .views import chrome, columns, details, overlays, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -342,6 +342,7 @@ from .views.chrome import (
     MENU_FILE_ID,
     MENU_FILE_NEW_FOLDER_ID,
     MENU_FILE_NEW_TAB_ID,
+    MENU_VIEW_COLUMNS_ID,
     MENU_VIEW_EXTENSIONS_ID,
     MENU_VIEW_HIDDEN_ID,
     MENU_VIEW_ID,
@@ -953,29 +954,34 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _focus_grid(self) -> None:
         """Gives real engine focus to whichever widget conceptually owns
         the keyboard right now: nothing at all (`_NO_FOCUS_ID`'s own doc)
-        while `edit_mode` is open, else the active tab's own details grid
-        (`fm:grid:<tab>`). Called from the `active_tab` setter just above
-        (`_new_tab`, `_close_tab`, `_next_tab`/`_prev_tab`/`_select_tab`, a
-        `TabBar` `TabActivated` click, and `_cancel_edit`'s own Esc-closes-
-        the-search `_close_tab` call all go through it, so a tab switch
+        while `edit_mode` is open, else the active tab's own listing --
+        `fm:grid:<tab>` in list view, or the deepest (rightmost) Miller
+        column (`columns.focus_id`) once `view_mode` is "columns" (#50).
+        Called from the `active_tab` setter just above (`_new_tab`,
+        `_close_tab`, `_next_tab`/`_prev_tab`/`_select_tab`, a `TabBar`
+        `TabActivated` click, and `_cancel_edit`'s own Esc-closes-the-
+        search `_close_tab` call all go through it, so a tab switch
         always re-seeds focus onto whichever grid is active now) and from
-        the `table_focus`/`edit_mode` setters below whenever either is set
-        to something that should hold real focus -- the same `QuiApp.
-        set_focus` call `__init__` makes directly for frame one. The
-        `edit_mode` check matters here, not just in that setter: without
-        it, `_search_live`'s first keystroke opening a search tab (through
-        `_new_tab`, hence this same method) would steal focus straight
-        back onto the grid mid-edit, swallowing every keystroke after the
-        first the same way `_handle_edit_key`'s doc already describes for
-        a real row click. Always `self.actions.set_focus`, never
-        `self.app.qui.set_focus` directly (that one raises
-        `ReentrantCallError` here): every caller of any of these setters
-        runs from inside `_handle`'s own dispatch, which already holds the
-        one mutable borrow `QuiApp.set_focus` needs -- see that method's
-        own doc on why `QuiAppActions.set_focus` (deferred, drained once
-        `_handle` returns) is the form a handler calls instead."""
+        the `table_focus`/`edit_mode`/`view_mode` setters below whenever
+        any of them is set to something that should hold real focus --
+        the same `QuiApp.set_focus` call `__init__` makes directly for
+        frame one. The `edit_mode` check matters here, not just in that
+        setter: without it, `_search_live`'s first keystroke opening a
+        search tab (through `_new_tab`, hence this same method) would
+        steal focus straight back onto the grid mid-edit, swallowing
+        every keystroke after the first the same way `_handle_edit_key`'s
+        doc already describes for a real row click. Always
+        `self.actions.set_focus`, never `self.app.qui.set_focus` directly
+        (that one raises `ReentrantCallError` here): every caller of any
+        of these setters runs from inside `_handle`'s own dispatch, which
+        already holds the one mutable borrow `QuiApp.set_focus` needs --
+        see that method's own doc on why `QuiAppActions.set_focus`
+        (deferred, drained once `_handle` returns) is the form a handler
+        calls instead."""
         if self.edit_mode is not None:
             self.actions.set_focus(_NO_FOCUS_ID)
+        elif self.view_mode == "columns":
+            self.actions.set_focus(columns.focus_id(self))
         else:
             self.actions.set_focus(f"fm:grid:{self.active_tab}")
 
@@ -1160,6 +1166,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @show_extensions.setter
     def show_extensions(self, value: bool) -> None:
         self.model.show_extensions = value
+
+    @property
+    def view_mode(self) -> str:
+        return self.model.view_mode
+
+    @view_mode.setter
+    def view_mode(self, value: str) -> None:
+        self.model.view_mode = value
 
     @property
     def message(self) -> str:
@@ -1792,6 +1806,69 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own `_display_name`) -- no reload needed, unlike `show_hidden`."""
         self.show_extensions = not self.show_extensions
 
+    def _toggle_view_mode(self) -> None:
+        """View > "View as Columns"/"View as List" (#50): flip between the
+        details `data_table` and Miller columns -- there is no "icons"
+        value yet (#49, not shipped), so this is a plain two-way toggle,
+        not Finder's own radio-button set of view modes. Switching into
+        columns loads every folder `columns._column_chain` would otherwise
+        paint a column for but was never `ensure_loaded` -- list view never
+        needs a selected directory's own children loaded, only an opened
+        one's (`_navigate`'s own guarantee), so a row selected (not yet
+        opened) before this toggle would otherwise paint an empty column
+        until something else happened to load it."""
+        self.view_mode = "columns" if self.view_mode == "list" else "list"
+        if self.view_mode == "columns":
+            for node in columns._column_chain(self):
+                if not node.is_dir:
+                    break
+                ensure_loaded(node, show_hidden=self.show_hidden)
+                self._report_load_error(node)
+                if node.load_error:
+                    break
+        self._focus_grid()
+
+    def _select_column(self, folder: Node, idx: int) -> None:
+        """A Miller-column `List`'s own `SelectionChanged` (#50): clicking,
+        or arrow/`j`/`k`-moving the keyboard selection, onto row `idx` of
+        the column painting `folder`'s own children drills into it --
+        loading its children (so the next render paints them as the next
+        column) if it's a directory, or just previewing it
+        (`_set_selected_file`, same as a List-view click) if it's a file.
+        Any column deeper than this one is dropped for free: the whole
+        column chain is read back off `selected_file`'s own `Node.parent`
+        links (`columns._column_chain`), so pointing that at a sibling
+        here already stops it reaching whatever used to be selected
+        further in."""
+        children = self._visible_children(folder)
+        if not (0 <= idx < len(children)):
+            return
+        node = children[idx]
+        self.table_focus = True
+        if node.is_dir:
+            ensure_loaded(node, show_hidden=self.show_hidden)
+            self._report_load_error(node)
+        self._set_selected_file(node)
+
+    def _activate_column(self, folder: Node, idx: int) -> None:
+        """A Miller-column `List`'s own `ItemActivated`/`ItemDoubleClicked`
+        (Enter once it has engine focus, or a double-click): the same
+        "open this row" `_activate_detail` gives a List-view double-click
+        -- a file queues opening with the OS's default app, a directory
+        becomes the active tab's own browsed folder (Explorer-style "open
+        in place"), collapsing every column back down onto it."""
+        children = self._visible_children(folder)
+        if not (0 <= idx < len(children)):
+            return
+        node = children[idx]
+        self.table_focus = True
+        if node.is_dir:
+            self._navigate(node)
+        else:
+            self._set_selected_file(node)
+            self.message = f"opening {node.name} ({human_size(node.size_bytes)})"
+            self._open_with_os(node)
+
     def _on_menu_activated(self, item_id: str) -> None:
         """A `MenuActivated` event: an actual menu-bar item was chosen (not
         a parent whose own click just opens/closes its submenu -- that
@@ -1821,6 +1898,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
             self._toggle_show_extensions()
+        elif item_id == MENU_VIEW_COLUMNS_ID:
+            self._toggle_view_mode()
         elif item_id == MENU_WINDOW_CLOSE_TAB_ID:
             self._close_tab(self.active_tab)
         elif item_id == MENU_WINDOW_NEXT_TAB_ID:
@@ -2888,6 +2967,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         "quadrafiles.native_chrome",
         "quadrafiles.keymap",
         "quadrafiles.views.chrome",
+        "quadrafiles.views.columns",
         "quadrafiles.views.details",
         "quadrafiles.views.overlays",
         "quadrafiles.views.sidebar",
@@ -3167,9 +3247,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         selected_path = None if selected_index is None else rows[selected_index]["path"]
         if selected_index is not None and self.sidebar_visible:
             self._scroll_to_cursor(selected_index, len(rows))
+        # View > "View as Columns" (#50) swaps the single details
+        # `data_table` for a horizontally-scrolling row of per-folder-level
+        # `List` panes; the preview pane beside it is unaffected either
+        # way -- Miller columns shows a selected *file*'s preview there
+        # too, same as list view's own click does.
+        listing_pane = columns.columns_pane(self) if self.view_mode == "columns" else details.details_pane(self)
         if self.preview_visible:
             details_and_preview = Split(
-                details.details_pane(self),
+                listing_pane,
                 details.preview_pane(self),
                 id="fm:detail_split",
                 orientation="horizontal",  # details beside its preview, vertical divider
@@ -3183,7 +3269,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # `Split` doesn't expose a parameter for.
             details_and_preview.layout["gap"] = _PANE_GAP_PX
         else:
-            details_and_preview = details.details_pane(self)
+            details_and_preview = listing_pane
         if self.sidebar_visible:
             body = Split(
                 sidebar_leaf(
@@ -3238,6 +3324,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             has_clipboard=bool(self._clipboard),
             show_hidden=self.show_hidden,
             show_extensions=self.show_extensions,
+            view_mode=self.view_mode,
         )
         _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         return Column(menu_leaf, outer, gap=0.0)

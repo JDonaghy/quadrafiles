@@ -1,0 +1,215 @@
+"""Miller columns (#50): the View menu's "as Columns" layout, alongside the
+existing details "as List" layout `views/details.py` builds -- a `scroll`-
+wrapped `row` of `Fixed`-width `list` panes, one per folder level from the
+active tab's own browsed folder (`fm.cursor`) down to whichever row is
+selected furthest in. JDonaghy/quadraui#2571 is why this couldn't ship
+before: a `scroll`+`row`/`column` of `list`/`data_table` children ignored
+their own `size` hint and the row never overflowed, so `scroll`'s own
+`offset` had no effect either.
+
+The column chain needs no state of its own: `fm.selected_file`'s `Node.parent`
+chain, walked back up to `fm.cursor`, already names every folder level and
+which row is selected in it (`_column_chain` below) -- the same single field
+list view already keeps as the anchor the preview pane reads. Picking a
+different row at some depth drops every deeper column for free: nothing
+points at what used to be selected past it any more.
+
+Scope, deliberately smaller than the details grid: a plain `List`, not the
+sortable/filterable/multi-select `data_table` -- Finder's own column view
+shares one sort order across every column (the View menu, which this app has
+no per-column equivalent of) rather than giving each its own, so this follows
+that instead of inventing one. `fm.sort_col`/`fm.sort_reverse`/
+`fm.filter_text` (all global, same as the details grid) still order and
+narrow every column's rows; multi-select/rename/column-resize are details-
+grid-only for now.
+
+`fm` is a live `FileManager` instance, duck-typed rather than imported --
+same convention `chrome.py`/`details.py`/`ops.py`/`theme.py`/
+`native_chrome.py`/`sidebar.py` already use for their own mixins, to avoid a
+cycle back into `app.py`."""
+
+from __future__ import annotations
+
+from quadraui.app import Column, List, Row, Scroll
+
+from ..fs import Node
+from ..theme import _styled_text
+from . import chrome, details
+from .sidebar import FILE_ICON, FOLDER_ICON
+
+_COLUMN_ID_PREFIX = "fm:col:"
+COLUMNS_SCROLL_ID = "fm:columns_scroll"
+
+# Each column's own `Fixed` width is this fraction of the whole columns
+# pane (`details._grid_pane_width_cells`) -- narrow enough that Finder's
+# usual "2-3 columns visible by default" shape shows on an ordinary
+# viewport, wide enough a typical name doesn't truncate immediately.
+_COLUMN_WIDTH_FRACTION = 1.0 / 3.0
+_MIN_COLUMN_WIDTH_CELLS = 18.0
+
+
+def _column_chain(fm) -> list[Node]:
+    """The selected node at each folder level below `fm.cursor`, shallowest
+    first: `fm.selected_file` and every one of its ancestors down to (not
+    including) `fm.cursor` itself. Empty while nothing's selected in the
+    browsed folder yet, or once a sidebar click/breadcrumb/Back/Forward
+    cleared or re-anchored the selection to a direct child of the new
+    `fm.cursor` (every one of those routes through `_navigate`, which
+    never selects anything deeper than one level under the folder it
+    lands on) -- so this never has to special-case "stale" chain entries
+    left over from a previous folder."""
+    chain: list[Node] = []
+    node = fm.selected_file
+    while node is not None and node is not fm.cursor:
+        chain.append(node)
+        node = node.parent
+    chain.reverse()
+    return chain
+
+
+def _column_folders(fm) -> list[Node]:
+    """Every folder this frame paints a column for: `fm.cursor` itself,
+    then each directory in `_column_chain` -- stopping (inclusive) at the
+    first one that failed to load (`_column_leaf` paints its error the
+    same way `details.grid_leaf` does for the active tab itself) or
+    (exclusive) at the first selected row that is a file, since a file has
+    no children of its own to show as a further column -- the preview
+    pane already shows it instead, same as a list-view click."""
+    folders = [fm.cursor]
+    for node in _column_chain(fm):
+        if not node.is_dir:
+            break
+        folders.append(node)
+        if node.load_error:
+            break
+    return folders
+
+
+def focus_id(fm) -> str:
+    """The widget id of the deepest (rightmost) column -- what
+    `FileManager._focus_grid` points real engine focus at while
+    `view_mode == "columns"`, the same role `fm:grid:<tab>` plays in list
+    view."""
+    return f"{_COLUMN_ID_PREFIX}{len(_column_folders(fm)) - 1}"
+
+
+def _column_width_cells(fm) -> float:
+    """Width (character cells on the TUI; the backend's native unit --
+    pixels -- elsewhere, same convention `details._grid_pane_width_cells`
+    documents) of one column's own `Fixed` pane."""
+    return max(_MIN_COLUMN_WIDTH_CELLS, details._grid_pane_width_cells(fm) * _COLUMN_WIDTH_FRACTION)
+
+
+def _fixed_col_width_px(value_cells: float, char_width: float) -> int:
+    """Mirrors `details._fixed_size_px`, the vertical analog this app
+    already uses for a `Column`/`Row` child's `size={"Fixed": px}`: that
+    field is typed `u16` and read by the engine as a nominal *wire pixel*
+    count (`details._fixed_size_px`'s own doc), not already the
+    viewport's own native horizontal unit `value_cells` arrives in
+    (`_column_width_cells`'s own doc) -- unchanged on a real pixel
+    backend (`char_width > 1.0`, where a cell already *is* a wire pixel),
+    scaled up by the engine's own nominal column width on the TUI, where
+    `value_cells` is a bare column count instead."""
+    if char_width > 1.0:
+        return round(value_cells)
+    return round(value_cells * details._NOMINAL_CELL_PX_WIDTH)
+
+
+def _list_item(node: Node, collisions: frozenset[str], *, show_extensions: bool) -> dict:
+    """One `ListItem`: a folder/file icon (the same `sidebar.FOLDER_ICON`/
+    `FILE_ICON` the places tree paints, not the details grid's own
+    per-file-type codicon -- Finder's own column rows don't distinguish
+    file *kinds* by icon either, just folder vs. plain document) before
+    the row's display name (`details._display_name`, so toggling Show
+    Filename Extensions affects every view mode the same way)."""
+    name = details._display_name(node, show_extensions=show_extensions, collisions=collisions)
+    return {"icon": FOLDER_ICON if node.is_dir else FILE_ICON, "text": _styled_text(name)}
+
+
+def _column_leaf(fm, folder: Node, depth: int, selected: Node | None, *, is_last: bool, width_px: int) -> dict:
+    """The `list` (or, for a folder that failed to load, `unreadable_leaf`)
+    subtree for the column at `depth` showing `folder`'s own children.
+    `on_select` drills into (or out of) the next column -- a plain click,
+    or `j`/`k`/arrow moving the keyboard selection, same `List` doc
+    `fm:col:0`'s own has_focus governs, only ever true while this is the
+    deepest column. `on_activate` (double-click, or Enter once this holds
+    engine focus) opens the row the same way a list-view double-click
+    does. Both run through `App._dispatch`, before `FileManager._handle`
+    ever sees the event (same as `chrome.address_bar`'s own
+    `on_segment_click`), so each must run `fm._after_event()` itself --
+    see that method's own doc."""
+    widget_id = f"{_COLUMN_ID_PREFIX}{depth}"
+    if folder.load_error:
+        return details.unreadable_leaf(folder, widget_id)
+    children = fm._visible_children(folder)
+    collisions = details._extension_collisions(children)
+    selected_idx = children.index(selected) if selected is not None and selected in children else 0
+
+    def on_select(idx: int) -> None:
+        fm._select_column(folder, idx)
+        fm._after_event()
+
+    def on_activate(idx: int) -> None:
+        fm._activate_column(folder, idx)
+        fm._after_event()
+
+    return List(
+        [_list_item(child, collisions, show_extensions=fm.show_extensions) for child in children],
+        id=widget_id,
+        selected=selected_idx,
+        has_focus=is_last and fm.table_focus and fm.edit_mode is None,
+        on_select=on_select,
+        on_activate=on_activate,
+        size={"Fixed": width_px},
+    )
+
+
+def columns_leaf(fm) -> dict:
+    """The `scroll`+`row` subtree: every column `_column_folders` names,
+    each a `Fixed`-width pane (`_column_width_cells`) side by side, wrapped
+    in a horizontal `scroll` pinned far enough right that the deepest
+    (newest) column is always fully visible -- "scroll as you drill
+    down" (#50's own acceptance line). Always recomputed from the current
+    column count rather than tracked as its own piece of `Model` state, so
+    a user's own mid-column wheel-scroll doesn't persist across the next
+    render; this is a stretch-goal limitation, not a bug this issue's own
+    acceptance line asks to fix."""
+    folders = _column_folders(fm)
+    chain = _column_chain(fm)
+    width_cells = _column_width_cells(fm)
+    width_px = _fixed_col_width_px(width_cells, fm._char_width)
+    last = len(folders) - 1
+    panes = [
+        _column_leaf(
+            fm,
+            folder,
+            depth,
+            chain[depth] if depth < len(chain) else None,
+            is_last=depth == last,
+            width_px=width_px,
+        )
+        for depth, folder in enumerate(folders)
+    ]
+    row = Row(*panes, gap=details._PANE_GAP_PX)
+    viewport_px = _fixed_col_width_px(details._grid_pane_width_cells(fm), fm._char_width)
+    content_px = len(folders) * width_px + max(0, len(folders) - 1) * details._PANE_GAP_PX
+    offset = max(0.0, float(content_px - viewport_px))
+    return Scroll(row, id=COLUMNS_SCROLL_ID, axis="horizontal", offset=offset)
+
+
+def columns_pane(fm) -> dict:
+    """The body split's second pane while `view_mode == "columns"`: the
+    active tab's own address bar (and tab strip, once more than one tab is
+    open) over `columns_leaf` instead of the details `data_table` --
+    otherwise identical to `details.details_pane`, which this mirrors."""
+    header_px = details._fixed_size_px(fm._chrome_line_height, fm._line_height)
+    i = fm.active_tab
+    folder = fm.cursor
+    address_bar = chrome.address_bar(fm, i, folder)
+    address_bar.layout["size"] = {"Fixed": header_px}
+    grid = columns_leaf(fm)
+    if len(fm.open) <= 1:
+        return Column(address_bar, grid, gap=0.0)
+    tab_bar = chrome.tab_bar(fm)
+    tab_bar["size"] = {"Fixed": header_px}
+    return Column(tab_bar, address_bar, grid, gap=0.0)
