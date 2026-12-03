@@ -588,7 +588,7 @@ def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
     return rows
 
 
-def preview_leaf(node: Node | None, *, capacity: int) -> dict:
+def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview") -> dict:
     """The layout-tree leaf for the preview pane. A raster image (any
     `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
     own doc) gets a real `image` leaf pointed straight at the file -- a
@@ -598,14 +598,18 @@ def preview_leaf(node: Node | None, *, capacity: int) -> dict:
     the existing read-only `text_display` of `preview_lines(node,
     capacity=capacity)`, pinned to the head of the file (`auto_scroll:
     False`, `scroll_offset: 0`) rather than its default tail-follow
-    behavior."""
+    behavior. `id` defaults to the side preview pane's own widget id
+    (`app.py`'s `_refresh_preview`, the only caller before #129); gallery's
+    own large preview (`views/gallery.py`) passes a second, distinct id so
+    both can be painted in the same frame without a duplicate-widget-id
+    collision."""
     if node is not None and not node.is_dir and node.path.is_file():
         mime, _encoding = mimetypes.guess_type(node.name)
         if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
             return {
-                "id": "fm:preview",
+                "id": id,
                 "image": {
-                    "id": "fm:preview",
+                    "id": id,
                     "source": {"Path": str(node.path)},
                     "intrinsic_size": None,
                     "fit": "Contain",
@@ -613,9 +617,9 @@ def preview_leaf(node: Node | None, *, capacity: int) -> dict:
                 },
             }
     return {
-        "id": "fm:preview",
+        "id": id,
         "text_display": {
-            "id": "fm:preview",
+            "id": id,
             "lines": preview_lines(node, capacity=capacity),
             "auto_scroll": False,
             "scroll_offset": 0,

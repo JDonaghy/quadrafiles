@@ -331,7 +331,7 @@ from .keymap import _NATIVE_BACKEND
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, columns, details, overlays, sidebar
+from .views import chrome, columns, details, gallery, overlays, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -344,8 +344,10 @@ from .views.chrome import (
     MENU_FILE_NEW_TAB_ID,
     MENU_VIEW_COLUMNS_ID,
     MENU_VIEW_EXTENSIONS_ID,
+    MENU_VIEW_GALLERY_ID,
     MENU_VIEW_HIDDEN_ID,
     MENU_VIEW_ID,
+    MENU_VIEW_LIST_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
     MENU_WINDOW_CLOSE_TAB_ID,
@@ -955,9 +957,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """Gives real engine focus to whichever widget conceptually owns
         the keyboard right now: nothing at all (`_NO_FOCUS_ID`'s own doc)
         while `edit_mode` is open, else the active tab's own listing --
-        `fm:grid:<tab>` in list view, or the deepest (rightmost) Miller
-        column (`columns.focus_id`) once `view_mode` is "columns" (#50).
-        Called from the `active_tab` setter just above (`_new_tab`,
+        `fm:grid:<tab>` in list view, the deepest (rightmost) Miller
+        column (`columns.focus_id`) once `view_mode` is "columns" (#50),
+        or nothing at all again while `view_mode` is "gallery" (#129): the
+        filmstrip is a plain `Row` of fixed-width tiles, not a selectable
+        engine widget, so there is nothing real focus could land on --
+        every key arrives as a plain `KeyPressed` instead, the same way
+        one does while `edit_mode` is open, and `_on_key`'s own
+        `view_mode == "gallery"` branch moves the selection along the
+        strip from there. Called from the `active_tab` setter just above
+        (`_new_tab`,
         `_close_tab`, `_next_tab`/`_prev_tab`/`_select_tab`, a `TabBar`
         `TabActivated` click, and `_cancel_edit`'s own Esc-closes-the-
         search `_close_tab` call all go through it, so a tab switch
@@ -982,6 +991,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.actions.set_focus(_NO_FOCUS_ID)
         elif self.view_mode == "columns":
             self.actions.set_focus(columns.focus_id(self))
+        elif self.view_mode == "gallery":
+            self.actions.set_focus(_NO_FOCUS_ID)
         else:
             self.actions.set_focus(f"fm:grid:{self.active_tab}")
 
@@ -1177,11 +1188,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @property
     def view_mode(self) -> str:
-        return self.model.view_mode
+        """The active tab's own layout (#129): `Model.view_modes[active_tab]`
+        -- per-tab, unlike `show_hidden`/`show_extensions`, see that
+        field's own doc."""
+        return self.model.view_modes[self.active_tab]
 
     @view_mode.setter
     def view_mode(self, value: str) -> None:
-        self.model.view_mode = value
+        self.model.view_modes[self.active_tab] = value
 
     @property
     def message(self) -> str:
@@ -1364,6 +1378,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.open.insert(at, node)
         self.back.insert(at, [])
         self.forward.insert(at, [])
+        self.model.view_modes.insert(at, "list")
         self.active_tab = at
         self._set_selected_file(None)
         self.table_focus = True
@@ -1724,7 +1739,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.message = "the last tab stays open"
             return
         self._cancel_searches_in([self.open[index], *self.back[index], *self.forward[index]])
-        del self.open[index], self.back[index], self.forward[index]
+        del self.open[index], self.back[index], self.forward[index], self.model.view_modes[index]
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)
 
@@ -1821,24 +1836,31 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own `_display_name`) -- no reload needed, unlike `show_hidden`."""
         self.show_extensions = not self.show_extensions
 
-    def _toggle_view_mode(self) -> None:
-        """View > "View as Columns"/"View as List" (#50): flip between the
-        details `data_table` and Miller columns -- there is no "icons"
-        value yet (#49, not shipped), so this is a plain two-way toggle,
-        not Finder's own radio-button set of view modes. Switching into
-        columns loads every folder `columns._column_chain` would otherwise
-        paint a column for but was never `ensure_loaded` -- list view never
-        needs a selected directory's own children loaded, only an opened
-        one's (`_navigate`'s own guarantee), so a row selected (not yet
-        opened) before this toggle would otherwise paint an empty column
-        until something else happened to load it. Also resets
-        `column_focus_depth` to `_DEEPEST_COLUMN_DEPTH`: list-mode
-        selection changes never touch that pin, so a stale value left
-        over from a previous columns session could otherwise still fall
-        in range of the freshly toggled-in chain and point focus at the
-        wrong column."""
-        self.view_mode = "columns" if self.view_mode == "list" else "list"
-        if self.view_mode == "columns":
+    def _set_view_mode(self, mode: str) -> None:
+        """View menu's "as List"/"as Columns"/"as Gallery" items, and
+        Cmd/Ctrl-1..4 (#129): switch the *active tab's own* `view_mode` to
+        `mode` -- per-tab (`Model.view_modes`), so this never touches any
+        other open tab's layout. There is no "icons" `mode` yet (#49, not
+        shipped) -- the View menu simply has no item for it
+        (`keymap.py`'s own "stays hidden, not greyed out" doc), so this
+        never has to handle it. Switching into "columns" loads every
+        folder `columns._column_chain` would otherwise paint a column for
+        but was never `ensure_loaded` -- list/gallery never need a
+        selected directory's own children loaded, only an opened one's
+        (`_navigate`'s own guarantee), so a row selected (not yet opened)
+        before this switch would otherwise paint an empty column until
+        something else happened to load it. Also resets
+        `column_focus_depth` to `_DEEPEST_COLUMN_DEPTH` on the way in: a
+        stale value left over from a previous columns session could
+        otherwise still fall in range of the freshly switched-in chain and
+        point focus at the wrong column. A no-op if `mode` is already the
+        active mode, so a repeated Cmd-4/menu click on the mode already
+        showing never re-triggers the columns-only load/focus-reset work
+        above."""
+        if mode == self.view_mode:
+            return
+        self.view_mode = mode
+        if mode == "columns":
             self.column_focus_depth = _DEEPEST_COLUMN_DEPTH
             for node in columns._column_chain(self):
                 if not node.is_dir:
@@ -1848,6 +1870,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 if node.load_error:
                     break
         self._focus_grid()
+
+    def _move_gallery_selection(self, delta: int) -> None:
+        """Left (`delta=-1`)/Right (`delta=1`) while the gallery's own
+        filmstrip conceptually holds focus (#129, `view_mode == "gallery"`
+        -- there is no real engine widget to hold it, see `_focus_grid`'s
+        own doc): move `selected_file` one item along `fm.cursor`'s own
+        (filtered+sorted) child list. Clamped at either end, never a
+        wraparound -- the same convention `_move_column_focus` already
+        follows for Miller columns. Nothing selected yet lands on the
+        first item either direction, same as `gallery._selected_index`
+        returning `None` for it; `current` is found by identity, not
+        `Node.__eq__`, for the same O(1)-vs-O(rows) reason #48's own
+        selection-highlight fix already applies throughout this module."""
+        children = self._visible_children(self.cursor)
+        if not children:
+            return
+        current = next((i for i, c in enumerate(children) if c is self.selected_file), -1)
+        new_idx = max(0, min(len(children) - 1, current + delta))
+        self._set_selected_file(children[new_idx])
 
     def _select_column(self, folder: Node, idx: int, depth: int) -> None:
         """A Miller-column `List`'s own `SelectionChanged` (#50): clicking,
@@ -1951,8 +1992,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
             self._toggle_show_extensions()
+        elif item_id == MENU_VIEW_LIST_ID:
+            self._set_view_mode("list")
         elif item_id == MENU_VIEW_COLUMNS_ID:
-            self._toggle_view_mode()
+            self._set_view_mode("columns")
+        elif item_id == MENU_VIEW_GALLERY_ID:
+            self._set_view_mode("gallery")
         elif item_id == MENU_WINDOW_CLOSE_TAB_ID:
             self._close_tab(self.active_tab)
         elif item_id == MENU_WINDOW_NEXT_TAB_ID:
@@ -3300,12 +3345,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         selected_path = None if selected_index is None else rows[selected_index]["path"]
         if selected_index is not None and self.sidebar_visible:
             self._scroll_to_cursor(selected_index, len(rows))
-        # View > "View as Columns" (#50) swaps the single details
-        # `data_table` for a horizontally-scrolling row of per-folder-level
-        # `List` panes; the preview pane beside it is unaffected either
-        # way -- Miller columns shows a selected *file*'s preview there
-        # too, same as list view's own click does.
-        listing_pane = columns.columns_pane(self) if self.view_mode == "columns" else details.details_pane(self)
+        # View > "as Columns"/"as Gallery" (#50, #129) swap the single
+        # details `data_table` for, respectively, a horizontally-scrolling
+        # row of per-folder-level `List` panes or a large preview over a
+        # thumbnail filmstrip; the preview pane beside it is unaffected
+        # either way -- both alternate layouts show a selected *file*'s
+        # preview there too, same as list view's own click does.
+        if self.view_mode == "columns":
+            listing_pane = columns.columns_pane(self)
+        elif self.view_mode == "gallery":
+            listing_pane = gallery.gallery_pane(self)
+        else:
+            listing_pane = details.details_pane(self)
         if self.preview_visible:
             details_and_preview = Split(
                 listing_pane,
@@ -3713,10 +3764,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # plain `KeyPressed` and do reach here while `view_mode` is
             # "columns", moving real engine focus one column shallower/
             # deeper instead (Finder's own column-view behaviour). The
-            # sidebar tree has no matching wiring yet (`_move`'s own doc on
-            # why it's still keyboard-only without a real click/`Tab`), so
-            # only its two keys -- Up/Down, and Right handing focus to the
-            # list -- still do.
+            # gallery's own filmstrip (#129) holds no real engine focus at
+            # all (`_focus_grid`'s own doc), so *every* key reaches here
+            # while `view_mode` is "gallery" -- Left/Right move the
+            # selection one item along the strip instead of a column
+            # depth. The sidebar tree has no matching wiring yet (`_move`'s
+            # own doc on why it's still keyboard-only without a real
+            # click/`Tab`), so only its two keys -- Up/Down, and Right
+            # handing focus to the list -- still do.
             if not self.table_focus:
                 if name == "Down":
                     self._move(1)
@@ -3728,6 +3783,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self._move_column_focus(-1)
             elif self.view_mode == "columns" and name == "Right":
                 self._move_column_focus(1)
+            elif self.view_mode == "gallery" and name == "Left":
+                self._move_gallery_selection(-1)
+            elif self.view_mode == "gallery" and name == "Right":
+                self._move_gallery_selection(1)
         elif name in ("Tab", "BackTab"):
             # Only reached where the engine doesn't cycle focus itself (it
             # normally consumes Tab and sends `FocusChanged` instead). A

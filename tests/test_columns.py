@@ -17,7 +17,15 @@ import sys
 import pytest
 
 from quadrafiles import FileManager
-from quadrafiles.app import DOWN_KEY, LEFT_KEY, MENU_VIEW_COLUMNS_ID, RIGHT_KEY, _key_event, _menu_bar
+from quadrafiles.app import (
+    DOWN_KEY,
+    LEFT_KEY,
+    MENU_VIEW_COLUMNS_ID,
+    MENU_VIEW_LIST_ID,
+    RIGHT_KEY,
+    _key_event,
+    _menu_bar,
+)
 
 
 def _select(fm: FileManager, depth: int, idx: int) -> None:
@@ -36,7 +44,10 @@ def _idx(fm: FileManager, folder, name: str) -> int:
     return [c.name for c in fm._visible_children(folder)].index(name)
 
 
-def test_view_menu_toggles_into_and_out_of_columns_mode(sample_tree):
+def test_view_menu_switches_into_and_back_out_of_columns_mode(sample_tree):
+    """#129 superseded the old plain toggle: "as Columns"/"as List" are now
+    two items of the View menu's own mutually-exclusive switcher, not one
+    item that flips itself back and forth."""
     fm = FileManager(sample_tree, width=120, height=30)
     assert fm.view_mode == "list"
 
@@ -44,22 +55,25 @@ def test_view_menu_toggles_into_and_out_of_columns_mode(sample_tree):
     assert fm.view_mode == "columns"
     assert "alpha" in fm.app.screen() and "beta" in fm.app.screen()
 
-    fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+    fm.step({"MenuActivated": MENU_VIEW_LIST_ID})
     assert fm.view_mode == "list"
 
 
-def test_columns_menu_item_label_flips_with_the_mode(sample_tree):
+def test_columns_menu_item_is_checked_only_while_active(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
-    assert item["label"]["spans"][0]["text"] == "View as Columns"
+    columns_item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
+    list_item = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)
+    assert columns_item["label"]["spans"][0]["text"] == "as Columns"
+    assert list_item["checked"] is True and columns_item["checked"] is False
 
     fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
     label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
-    assert item["label"]["spans"][0]["text"] == "View as List"
+    columns_item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
+    list_item = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)
+    assert columns_item["checked"] is True and list_item["checked"] is False
 
 
 def test_selecting_a_folder_row_opens_the_next_column(sample_tree):
