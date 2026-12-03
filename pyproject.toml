@@ -12,11 +12,11 @@ license = { text = "MIT" }
 authors = [{ name = "John Donaghy" }]
 keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 
-# quadraui-py is on PyPI as `quadraui`; 0.14.0 picks up the 0.12 through 0.14
+# quadraui-py is on PyPI as `quadraui`; 0.15.0 picks up the 0.12 through 0.15
 # changes from quadraui's CHANGELOG. Prebuilt wheels: macOS/Windows (native
 # window + TUI) and Linux (TUI-only).
 dependencies = [
-    "quadraui==0.14.0",
+    "quadraui==0.15.0",
 ]
 
 [project.optional-dependencies]
