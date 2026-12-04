@@ -346,6 +346,7 @@ from .views.chrome import (
     MENU_VIEW_EXTENSIONS_ID,
     MENU_VIEW_GALLERY_ID,
     MENU_VIEW_HIDDEN_ID,
+    MENU_VIEW_ICONS_ID,
     MENU_VIEW_ID,
     MENU_VIEW_LIST_ID,
     MENU_VIEW_PREVIEW_ID,
@@ -566,6 +567,13 @@ _TOOLTIP_HIDE = "hide"
 # a keyboard-only session has always seen while editing (`_handle_edit_key`
 # is what actually applies each one to `edit_text`).
 _NO_FOCUS_ID = "fm:no-focus"
+
+# The two id prefixes `FileManager._grid_widget_id` ever hands out (list/
+# icons, #49) -- every `str.startswith` check against "is this widget one
+# of the active tab's own grids" (`_dispatch`'s `FocusChanged`/`MouseUp`
+# branches) matches against this tuple instead of hard-coding one prefix,
+# so it stays correct for whichever of the two actually painted.
+_GRID_WIDGET_ID_PREFIXES = ("fm:grid:", "fm:icongrid:")
 
 UP_KEY = {"Named": "Up"}
 DOWN_KEY = {"Named": "Down"}
@@ -953,20 +961,35 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.active_tab = value
         self._focus_grid()
 
+    def _grid_widget_id(self, tab: int) -> str:
+        """`tab`'s own grid widget id -- `fm:grid:<tab>` for the list view,
+        `fm:icongrid:<tab>` for icons (#49, `views.details.grid_leaf`'s
+        own "icons" branch doc): deliberately two different ids, not one
+        id whose painted *kind* just changes with the view mode, because
+        the installed quadraui build's per-id interactive/focus state
+        does not survive a widget kind change under one id that already
+        held real engine focus (confirmed empirically -- see that same
+        doc). Every caller that needs "whichever grid tab `tab` is
+        showing right now" goes through this rather than hard-coding
+        either prefix. Only ever called for "list"/"icons" -- "columns"/
+        "gallery" each resolve their own focus target in `_focus_grid`
+        below without reaching this."""
+        return f"fm:icongrid:{tab}" if self.model.view_modes[tab] == "icons" else f"fm:grid:{tab}"
+
     def _focus_grid(self) -> None:
         """Gives real engine focus to whichever widget conceptually owns
         the keyboard right now: nothing at all (`_NO_FOCUS_ID`'s own doc)
         while `edit_mode` is open, else the active tab's own listing --
-        `fm:grid:<tab>` in list view, the deepest (rightmost) Miller
-        column (`columns.focus_id`) once `view_mode` is "columns" (#50),
-        or nothing at all again while `view_mode` is "gallery" (#129): the
-        filmstrip is a plain `Row` of fixed-width tiles, not a selectable
-        engine widget, so there is nothing real focus could land on --
-        every key arrives as a plain `KeyPressed` instead, the same way
-        one does while `edit_mode` is open, and `_on_key`'s own
-        `view_mode == "gallery"` branch moves the selection along the
-        strip from there. Called from the `active_tab` setter just above
-        (`_new_tab`,
+        the active tab's own grid (`_grid_widget_id`) in list/icons view
+        (#49), the deepest (rightmost) Miller column (`columns.focus_id`)
+        once `view_mode` is "columns" (#50), or nothing at all again
+        while `view_mode` is "gallery" (#129): the filmstrip is a plain
+        `Row` of fixed-width tiles, not a selectable engine widget, so
+        there is nothing real focus could land on -- every key arrives as
+        a plain `KeyPressed` instead, the same way one does while
+        `edit_mode` is open, and `_on_key`'s own `view_mode == "gallery"`
+        branch moves the selection along the strip from there. Called
+        from the `active_tab` setter just above (`_new_tab`,
         `_close_tab`, `_next_tab`/`_prev_tab`/`_select_tab`, a `TabBar`
         `TabActivated` click, and `_cancel_edit`'s own Esc-closes-the-
         search `_close_tab` call all go through it, so a tab switch
@@ -994,7 +1017,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif self.view_mode == "gallery":
             self.actions.set_focus(_NO_FOCUS_ID)
         else:
-            self.actions.set_focus(f"fm:grid:{self.active_tab}")
+            self.actions.set_focus(self._grid_widget_id(self.active_tab))
 
     @property
     def selected_file(self) -> Node | None:
@@ -1188,9 +1211,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @property
     def view_mode(self) -> str:
-        """The active tab's own layout (#129): `Model.view_modes[active_tab]`
-        -- per-tab, unlike `show_hidden`/`show_extensions`, see that
-        field's own doc."""
+        """The active tab's own layout (#49, #129): `Model.
+        view_modes[active_tab]` -- per-tab, unlike `show_hidden`/
+        `show_extensions`, see that field's own doc."""
         return self.model.view_modes[self.active_tab]
 
     @view_mode.setter
@@ -1837,13 +1860,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.show_extensions = not self.show_extensions
 
     def _set_view_mode(self, mode: str) -> None:
-        """View menu's "as List"/"as Columns"/"as Gallery" items, and
-        Cmd/Ctrl-1..4 (#129): switch the *active tab's own* `view_mode` to
-        `mode` -- per-tab (`Model.view_modes`), so this never touches any
-        other open tab's layout. There is no "icons" `mode` yet (#49, not
-        shipped) -- the View menu simply has no item for it
-        (`keymap.py`'s own "stays hidden, not greyed out" doc), so this
-        never has to handle it. Switching into "columns" loads every
+        """View menu's "as Icons"/"as List"/"as Columns"/"as Gallery"
+        items, and Cmd/Ctrl-1..4 (#49, #129): switch the *active tab's
+        own* `view_mode` to `mode` -- per-tab (`Model.view_modes`), so
+        this never touches any other open tab's layout. The engine focus
+        target itself changes between "list" and "icons" too
+        (`_grid_widget_id`'s own doc on why they're two different ids),
+        so `_focus_grid` below moves real focus onto the new one right
+        away for that switch as well, same as a tab switch does.
+        Switching into "columns" loads every
         folder `columns._column_chain` would otherwise paint a column for
         but was never `ensure_loaded` -- list/gallery never need a
         selected directory's own children loaded, only an opened one's
@@ -1992,6 +2017,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
             self._toggle_show_extensions()
+        elif item_id == MENU_VIEW_ICONS_ID:
+            self._set_view_mode("icons")
         elif item_id == MENU_VIEW_LIST_ID:
             self._set_view_mode("list")
         elif item_id == MENU_VIEW_COLUMNS_ID:
@@ -3556,18 +3583,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # key and reports only where focus landed. Mirror that into
             # `table_focus` so arrows follow the focus ring. A Miller
             # column (`fm:col:<depth>`, #50) needs its own branch, not just
-            # the list-view grid's `fm:grid:<tab>` -- missing it left
-            # `table_focus` (hence every plain-key Up/Down fallback above)
-            # pointed at the sidebar after a click/Tab moved real focus onto
-            # a column. Pinning `column_focus_depth` to the depth the
-            # engine itself just landed on, before `table_focus = True`
-            # re-triggers `_focus_grid`, keeps the two in sync -- otherwise
+            # the list/icons grid's own id (`_GRID_WIDGET_ID_PREFIXES`,
+            # #49) -- missing it left `table_focus` (hence every plain-key
+            # Up/Down fallback above) pointed at the sidebar after a
+            # click/Tab moved real focus onto a column. Pinning
+            # `column_focus_depth` to the depth the engine itself just
+            # landed on, before `table_focus = True` re-triggers
+            # `_focus_grid`, keeps the two in sync -- otherwise
             # `_focus_grid` would read a stale pin and immediately move
             # focus right back off whatever the engine just settled on.
             focused = event["FocusChanged"]
             if focused == SIDEBAR_TREE_ID:
                 self.table_focus = False
-            elif isinstance(focused, str) and focused.startswith("fm:grid:"):
+            elif isinstance(focused, str) and focused.startswith(_GRID_WIDGET_ID_PREFIXES):
                 self.table_focus = True
             elif isinstance(focused, str) and focused.startswith(columns._COLUMN_ID_PREFIX):
                 depth_str = focused[len(columns._COLUMN_ID_PREFIX) :]
@@ -3585,8 +3613,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # ends the press). A right-click that lands on the grid's own
             # empty space (below/between rows -- no row to resolve, so no
             # `ContextMenuRequested`) still reaches here as a bare `MouseUp`,
-            # hit kind `widget_body` on the grid's own `fm:grid:<tab>` -- the
-            # same "nothing selected" context menu Menu/Shift+F10 show.
+            # hit kind `widget_body` on the grid's own widget id
+            # (`_GRID_WIDGET_ID_PREFIXES`) -- the same "nothing selected"
+            # context menu Menu/Shift+F10 show.
             # `_menu_target is None` tells the two cases apart: already set
             # means the row-press branch just handled this click. Guarded
             # the same way `_on_accelerator`/`_on_toolbar_button` guard their
@@ -3600,7 +3629,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 and self._menu_target is None
                 and mouse.get("button") == "Right"
                 and isinstance(mouse.get("widget"), str)
-                and mouse["widget"].startswith("fm:grid:")
+                and mouse["widget"].startswith(_GRID_WIDGET_ID_PREFIXES)
                 and hit.get("kind") == "widget_body"
             ):
                 self._request_context_menu([])
@@ -3673,6 +3702,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 # event here that already carries absolute indices straight
                 # off the wire rather than naming one row, so there is no
                 # `_row_id_for_idx` translation step to do first.
+                self._on_selection_set(activation["SelectionSet"]["indices"])
+        elif "IconGrid" in event:
+            # The active tab's own `icon_grid` (#49, View > as Icons) --
+            # a different widget id from `DataTable`'s own
+            # (`fm:icongrid:<tab>`, not `fm:grid:<tab>` -- `_grid_widget_id`'s
+            # own doc on why), but every handler below is still the
+            # unmodified `DataTable` one above: an `IconGridEvent`'s `idx`
+            # names a row the same flat, `_row_id_for_idx`-resolved way
+            # (`icon_grid_table` builds its `items` from the same
+            # `children` order `details_table` does). No
+            # `HeaderClicked`/`ColumnResized` counterpart -- a tile grid
+            # has no columns to sort or resize.
+            activation = event["IconGrid"][1]
+            if "SelectionChanged" in activation:
+                self._select_detail(self._row_id_for_idx(activation["SelectionChanged"]["idx"]))
+            elif "ItemActivated" in activation:
+                self._activate_detail(self._row_id_for_idx(activation["ItemActivated"]["idx"]))
+            elif "ContextMenuRequested" in activation:
+                self._on_row_context_menu_requested(self._row_id_for_idx(activation["ContextMenuRequested"]["idx"]))
+            elif "SelectionSet" in activation:
                 self._on_selection_set(activation["SelectionSet"]["indices"])
         elif "Tree" in event:
             # The sidebar tree's own click/toggle/select/activate are all

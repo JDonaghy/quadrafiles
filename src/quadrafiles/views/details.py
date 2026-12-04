@@ -29,6 +29,7 @@ from ..search import _search_of, _where_text
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
 from . import chrome
+from .sidebar import FILE_ICON, FOLDER_ICON
 
 # `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
 # backend paints instead when nerd fonts are off. Raw PUA codepoints for the
@@ -889,10 +890,26 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:
-    """The data_table (or, for a folder that failed to load,
-    `unreadable_leaf`) subtree for tab `index`'s own folder."""
+    """The data_table or icon_grid (or, for a folder that failed to load,
+    `unreadable_leaf`) subtree for tab `index`'s own folder -- `data_table`
+    (`fm:grid:<index>`) for `fm.model.view_modes[index] == "list"` (every
+    tab, pre-#49), `icon_grid` (`fm:icongrid:<index>`, a distinct id --
+    see the "icons" branch's own doc for why) for `"icons"` (View > as
+    Icons, #49): both built from the exact same `children`/`selected_idx`/
+    `selected_indices` computed below, so switching a tab's own view mode
+    keeps the same selection -- `FileManager._set_view_mode`/
+    `_focus_grid` move real engine focus onto the new id, and
+    `FileManager._dispatch`'s own `"DataTable"`/`"IconGrid"` branches both
+    resolve a row the same `_row_id_for_idx` way regardless of which one
+    actually painted."""
     if folder.load_error:
-        return unreadable_leaf(folder, f"fm:grid:{index}")
+        # Same id the mode currently in effect would otherwise paint
+        # under (`fm:icongrid:<index>` for "icons", same as the branch
+        # below) -- not just `fm:grid:<index>` always -- so a folder that
+        # errors out and later recovers never swaps `text_display` in and
+        # out from under the *other* mode's own id, only its own.
+        prefix = "fm:icongrid" if fm.model.view_modes[index] == "icons" else "fm:grid"
+        return unreadable_leaf(folder, f"{prefix}:{index}")
     children = fm._visible_children(folder)
     is_active = index == fm.active_tab
     # The row stays painted as selected while the filter/rename edit box
@@ -926,6 +943,46 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     )
     search = _search_of(folder)
     total = len(children)
+    where_for = (
+        None
+        if search is None
+        else (
+            lambda node, root=search.root, label=fm._folder_label(search.root): _where_text(
+                node.path, root.path, label
+            )
+        )
+    )
+    if fm.model.view_modes[index] == "icons":
+        # No `items_window` counterpart for `icon_grid` on the installed
+        # quadraui build (`IconGrid`'s own wire shape has no such field,
+        # unlike `DataTable`) -- every row loads up front here, same as
+        # the list view before #74 existed, until quadraui grows one.
+        #
+        # A different id from the `data_table` branch below
+        # (`fm:icongrid:<index>`, not `fm:grid:<index>`) -- not a free
+        # choice: the installed build's own per-id interactive/focus state
+        # does not survive a widget *kind* change under one id the way
+        # `views.details.preview_leaf`'s `image`/`text_display` swap under
+        # `fm:preview` does (confirmed empirically -- a click or arrow key
+        # against the grid stops resolving into any `IconGrid`/`DataTable`
+        # event at all, forever, the first time a kind-swap happens while
+        # that id already held real engine focus coming from a step() that
+        # processed an event rather than a bare render). A fresh id never
+        # carries that stale state, so `FileManager._focus_grid`/
+        # `_set_view_mode` re-`set_focus` onto it instead of reusing the
+        # list's.
+        return {
+            "id": f"fm:icongrid:{index}",
+            "icon_grid": icon_grid_table(
+                folder,
+                index,
+                children=children,
+                selected_idx=selected_idx,
+                has_focus=is_active and fm.table_focus and not fm.edit_mode,
+                where_for=where_for,
+                show_extensions=fm.show_extensions,
+            ),
+        }
     # Virtualization (#74) only applies to the active tab's own table --
     # an inactive tab is never painted this frame (`details_pane` only
     # ever builds the active tab's own `grid_leaf`), so there is no window
@@ -966,19 +1023,76 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
                 else [*fm.column_overrides, getattr(fm, "_where_width", None)]
             ),
             tag_color_for=fm._tag_color_for,
-            where_for=(
-                None
-                if search is None
-                else (
-                    lambda node, root=search.root, label=fm._folder_label(search.root): _where_text(
-                        node.path, root.path, label
-                    )
-                )
-            ),
+            where_for=where_for,
             empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
             modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
             show_extensions=fm.show_extensions,
         ),
+    }
+
+
+def icon_grid_table(
+    folder: Node,
+    index: int,
+    *,
+    children: list[Node],
+    selected_idx: int | None,
+    has_focus: bool = False,
+    where_for: Callable[[Node], str] | None = None,
+    show_extensions: bool = True,
+) -> dict:
+    """The `icon_grid` descriptor for one opened folder's contents (#49):
+    one tile per row of `children`, in the same order `grid_leaf`'s own
+    `data_table` paints them in, so an `IconGridEvent`'s flat `idx` maps
+    onto the same row `FileManager._row_id_for_idx` already resolves for
+    a `DataTable` event -- selection/open/context-menu/Get Info/
+    Duplicate/Rename/Move to Trash all reuse those same handlers
+    unchanged, see `FileManager._dispatch`'s own `"IconGrid"` branch.
+    `FOLDER_ICON`/`FILE_ICON` are the same two codicons (bundled font,
+    with an ASCII `fallback` for a backend/terminal with no font asset)
+    `views.sidebar` already paints for a place row -- not
+    `_codicon_glyph`'s type-specific markers, which are baked PUA text
+    for a `DataRow` cell that has no real `Icon` field of its own; a
+    tile's `icon` field is a real one.
+
+    `selected_idx` has no `None` ("nothing selected") on the installed
+    quadraui build's own `IconGrid` wire shape, unlike `DataTable`'s --
+    `0` is what an unselected grid paints instead (same fallback the
+    typed `quadraui.app.IconGrid` node builder's own doc describes for an
+    "uncontrolled" selection). Not just cosmetic: the engine's own
+    internal cursor treats tile 0 as real, so Enter right after switching
+    to icons with nothing selected opens the first tile anyway
+    (confirmed, `tests/test_icon_grid.py`'s own
+    `test_enter_with_nothing_selected_opens_the_first_tile_anyway`) --
+    there is no app-side fix available here, this field is required on
+    the wire, not an app choice; tracked as an upstream gap for an
+    optional `selected_idx` on `IconGrid`. `#48`'s multi-selection
+    highlight has a related, purely cosmetic gap,
+    one level further: there is no `selected_indices` field at all here,
+    so only the anchor tile (`selected_idx`) ever paints as selected even
+    while a Ctrl/Cmd or Shift click has grown `fm.selected_files` past
+    one -- the underlying selection itself (what Get Info/Duplicate/Move
+    to Trash all act on) is still exactly right, only the highlight box
+    doesn't show every tile in it."""
+    items = []
+    collisions = _extension_collisions(folder.children or [])
+    for child in children:
+        label = _display_name(child, show_extensions=show_extensions, collisions=collisions)
+        item = {
+            "id": str(child.path),
+            "icon": FOLDER_ICON if child.is_dir else FILE_ICON,
+            "label": _styled_text(label),
+        }
+        if child.hidden:
+            item["decoration"] = "Muted"
+        if where_for is not None:
+            item["detail"] = _styled_text(where_for(child))
+        items.append(item)
+    return {
+        "id": f"fm:icongrid:{index}",
+        "items": items,
+        "selected_idx": selected_idx if selected_idx is not None else 0,
+        "has_focus": has_focus,
     }
 
 
