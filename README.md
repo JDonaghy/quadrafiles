@@ -15,7 +15,7 @@ python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"          # pulls the pinned quadraui wheel from PyPI (prebuilt, no Rust)
 quadrafiles                   # headless: Python drives the loop, prints the final screen
 quadrafiles ~/some/dir --tui  # real terminal
-quadrafiles ~/some/dir --native   # native OS window (macOS/Windows wheels; Linux is TUI-only)
+quadrafiles ~/some/dir --native   # native OS window (macOS/Windows wheels; Linux too on x86_64/glibc 2.39+, else TUI-only)
 quadrafiles ~/some/dir --tui --reload  # hot-reload edits to the app's own source
 quadrafiles ~/some/dir --dump # descriptor dump
 ```
