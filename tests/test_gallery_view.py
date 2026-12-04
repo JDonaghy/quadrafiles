@@ -98,14 +98,17 @@ def test_view_menu_items_are_mutually_exclusive(sample_tree):
     assert checked == {MENU_VIEW_LIST_ID: False, MENU_VIEW_COLUMNS_ID: False, MENU_VIEW_GALLERY_ID: True}
 
 
-def test_as_icons_has_no_menu_item_yet(sample_tree):
-    """#49 hasn't shipped a module yet, so the switcher must not show an
-    item for it at all (the issue's own "stays hidden, not greyed out"
-    rule) -- there is no `MENU_VIEW_ICONS_ID` to check against."""
+def test_as_icons_has_its_own_menu_item(sample_tree):
+    """#49 ships the icon grid's own module, so the switcher's radio group
+    now has all four of Finder's own modes -- see `tests/test_icon_grid.py`
+    for the icon grid's own full black-box coverage; this file only needs
+    to know the item exists once more, not re-prove every interaction
+    behind it."""
     from quadrafiles.app import _menu_bar
+    from quadrafiles.views.chrome import MENU_VIEW_ICONS_ID
 
     fm = FileManager(sample_tree, width=120, height=30)
     label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    labels = {i["label"]["spans"][0]["text"] for i in items}
-    assert not any("icon" in label.lower() for label in labels)
+    ids = {i["id"] for i in items}
+    assert MENU_VIEW_ICONS_ID in ids

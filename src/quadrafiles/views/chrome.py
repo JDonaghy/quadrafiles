@@ -49,6 +49,7 @@ MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
+MENU_VIEW_ICONS_ID = "view:icons"
 MENU_VIEW_LIST_ID = "view:list"
 MENU_VIEW_COLUMNS_ID = "view:columns"
 MENU_VIEW_GALLERY_ID = "view:gallery"
@@ -84,14 +85,12 @@ def _menu_bar(
     doesn't pass them still gets the label a fresh session would show;
     "Show Filename Extensions" has no chord of its own to show (unlike
     "Show Hidden Files", which reuses `fm:accel:show_hidden`'s own
-    Alt-.). `view_mode` (#50, #129) is Finder's own mutually-exclusive
-    radio set -- "as List"/"as Columns"/"as Gallery", each `checked` only
-    when it names the active tab's own mode, each with its own
-    Cmd/Ctrl-2..4 chord (`keymap.py`'s own doc on why 1 -- "as Icons" --
-    is skipped: #49 hasn't shipped a module for it, and this app hides a
-    not-yet-implemented mode rather than greying it out). `view_mode`
-    defaults to `Model`'s own default ("list") for the same
-    direct-caller reason `show_hidden`/`show_extensions` do."""
+    Alt-.). `view_mode` (#49, #50, #129) is Finder's own mutually-exclusive
+    radio set -- "as Icons"/"as List"/"as Columns"/"as Gallery", each
+    `checked` only when it names the active tab's own mode, each with its
+    own Cmd/Ctrl-1..4 chord. `view_mode` defaults to `Model`'s own default
+    ("list") for the same direct-caller reason `show_hidden`/
+    `show_extensions` do."""
     return {
         "id": MENU_BAR_ID,
         "menu_bar": {
@@ -157,6 +156,12 @@ def _menu_bar(
                             "label": _styled_text(
                                 "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
                             ),
+                        },
+                        {
+                            "id": MENU_VIEW_ICONS_ID,
+                            "label": _styled_text("as Icons"),
+                            "checked": view_mode == "icons",
+                            "key_equivalent": keymap.key_equivalent("fm:accel:view_as_icons"),
                         },
                         {
                             "id": MENU_VIEW_LIST_ID,

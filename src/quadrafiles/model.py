@@ -136,18 +136,19 @@ class Model:
     show_hidden: bool = False
     show_extensions: bool = True
 
-    # Which layout each open tab paints as (#50, #129): "list" (the
-    # sortable details `data_table`, Finder's "as List"), "columns"
-    # (Miller columns -- `views.columns.columns_pane`) or "gallery" (a
-    # large preview over a thumbnail filmstrip -- `views.gallery.
-    # gallery_pane`). There is no "icons" value yet (#49, not shipped).
-    # One entry per open tab -- the third parallel list alongside `open`/
-    # `back`/`forward` above, same index convention (`_new_tab` inserts
-    # "list" at the new tab's own index; `_close_tab` deletes it the same
-    # way) -- unlike `show_hidden`/`show_extensions`, which stay global
-    # since the View menu's own Hidden Files/Extensions items aren't
-    # per-tab. Switching one tab's mode (the View menu, or Cmd/Ctrl-1..4)
-    # never touches any other open tab's.
+    # Which layout each open tab paints as (#50, #129, #49): "list" (the
+    # sortable details `data_table`, Finder's "as List"), "icons" (a
+    # wrapping grid of tiles -- `views.details.icon_grid_table`,
+    # Finder's own default "as Icons"), "columns" (Miller columns --
+    # `views.columns.columns_pane`) or "gallery" (a large preview over a
+    # thumbnail filmstrip -- `views.gallery.gallery_pane`). One entry per
+    # open tab -- the third parallel list alongside `open`/`back`/
+    # `forward` above, same index convention (`_new_tab` inserts "list"
+    # at the new tab's own index; `_close_tab` deletes it the same way)
+    # -- unlike `show_hidden`/`show_extensions`, which stay global since
+    # the View menu's own Hidden Files/Extensions items aren't per-tab.
+    # Switching one tab's mode (the View menu, or Cmd/Ctrl-1..4) never
+    # touches any other open tab's.
     view_modes: list[str] = field(default_factory=lambda: ["list"])
 
     # Which Miller column (#50) holds real engine focus while `view_mode`
