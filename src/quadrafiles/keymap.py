@@ -222,8 +222,10 @@ COMMANDS: tuple[Command, ...] = (
             Accel("fm:accel:enclosing_folder_alt", "alt+Up", (WIN_LINUX, TUI)),
         ),
         # No bare `Left` here: once the grid holds real engine focus
-        # (quadraui#3207), `Left` is always its own column cursor first --
-        # see `app.py`'s `_on_key` doc on the same point for Up/Down/Right.
+        # (quadraui#3207), `Left` is always its own key handling first --
+        # today that's a `TreeTableController` branch row's own collapse
+        # (#132), same as `Right` is its own expand -- see `app.py`'s
+        # `_on_key` doc on the same point for Up/Down/Right.
         tui=("alt+Up",),
     ),
     Command(
