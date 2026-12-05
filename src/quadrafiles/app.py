@@ -349,6 +349,7 @@ from .views.chrome import (
     MENU_VIEW_ICONS_ID,
     MENU_VIEW_ID,
     MENU_VIEW_LIST_ID,
+    MENU_VIEW_OUTLINE_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
     MENU_WINDOW_CLOSE_TAB_ID,
@@ -568,12 +569,12 @@ _TOOLTIP_HIDE = "hide"
 # is what actually applies each one to `edit_text`).
 _NO_FOCUS_ID = "fm:no-focus"
 
-# The two id prefixes `FileManager._grid_widget_id` ever hands out (list/
-# icons, #49) -- every `str.startswith` check against "is this widget one
+# The id prefixes `FileManager._grid_widget_id` ever hands out (list/
+# icons/outline, #49) -- every `str.startswith` check against "is this widget one
 # of the active tab's own grids" (`_dispatch`'s `FocusChanged`/`MouseUp`
 # branches) matches against this tuple instead of hard-coding one prefix,
 # so it stays correct for whichever of the two actually painted.
-_GRID_WIDGET_ID_PREFIXES = ("fm:grid:", "fm:icongrid:")
+_GRID_WIDGET_ID_PREFIXES = ("fm:grid:", "fm:icongrid:", "fm:outline:")
 
 UP_KEY = {"Named": "Up"}
 DOWN_KEY = {"Named": "Down"}
@@ -971,10 +972,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         held real engine focus (confirmed empirically -- see that same
         doc). Every caller that needs "whichever grid tab `tab` is
         showing right now" goes through this rather than hard-coding
-        either prefix. Only ever called for "list"/"icons" -- "columns"/
-        "gallery" each resolve their own focus target in `_focus_grid`
-        below without reaching this."""
-        return f"fm:icongrid:{tab}" if self.model.view_modes[tab] == "icons" else f"fm:grid:{tab}"
+        either prefix. `fm:outline:<tab>` for "outline" (View > as
+        Outline), distinct for the same reason. Only ever called for
+        "list"/"icons"/"outline" -- "columns"/"gallery" each resolve their
+        own focus target in `_focus_grid` below without reaching this."""
+        mode = self.model.view_modes[tab]
+        if mode == "icons":
+            return f"fm:icongrid:{tab}"
+        if mode == "outline":
+            return f"fm:outline:{tab}"
+        return f"fm:grid:{tab}"
 
     def _focus_grid(self) -> None:
         """Gives real engine focus to whichever widget conceptually owns
@@ -2021,6 +2028,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._set_view_mode("icons")
         elif item_id == MENU_VIEW_LIST_ID:
             self._set_view_mode("list")
+        elif item_id == MENU_VIEW_OUTLINE_ID:
+            self._set_view_mode("outline")
         elif item_id == MENU_VIEW_COLUMNS_ID:
             self._set_view_mode("columns")
         elif item_id == MENU_VIEW_GALLERY_ID:
