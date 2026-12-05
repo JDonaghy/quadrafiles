@@ -106,17 +106,23 @@ class Model:
     # -- compared with `views.details._row_list_key_matches`, never `==`)
     # -- a mismatch means something that changes what index a row sits at
     # (a reload, a sort/filter change, a tab switch, navigating to a
-    # different folder) happened since, so `views.details.grid_leaf` treats
-    # a stale `key` as "nothing loaded yet" and starts over from a fresh
-    # default window rather than reusing absolute indices that no longer
-    # mean the same row. Updated from the engine's own `RowsRequested`
-    # (`FileManager._on_rows_requested`) once the table has more rows
-    # loaded than this, or scrolled/moved its cursor outside them.
-    # `focus_idx` is the selected row's absolute index this window was last
-    # built/recentered for (or `None`) -- `views.details._grid_window` only
-    # re-centers on the selection when `focus_idx` has *changed* since,
-    # never just because it's off-screen, so a `RowsRequested` scroll away
-    # from the selection sticks instead of snapping back on the next frame.
+    # different folder) happened since, so a caller still building a
+    # virtualized window from it treats a stale `key` as "nothing loaded
+    # yet" and starts over from a fresh default window rather than reusing
+    # absolute indices that no longer mean the same row. `focus_idx` is the
+    # selected row's absolute index that window was last built/recentered
+    # for (or `None`) -- re-centering only on a *changed* `focus_idx`, never
+    # just because it's off-screen, is what lets a `RowsRequested` scroll
+    # away from the selection stick instead of snapping back on the next
+    # frame.
+    #
+    # Dormant since #132: the list view's own grid is a
+    # `quadraui.app.TreeTable` now, whose wire shape has no
+    # `items_window`-equivalent field at all (`views.details.grid_leaf`'s
+    # own doc) -- nothing writes or reads this field for it any more, only
+    # kept in case virtualization returns the day quadraui grows the real
+    # primitive this app would reach for instead (`FileManager.
+    # _on_rows_requested`'s own doc).
     grid_window: tuple[tuple, int, int, int | None] | None = None
 
     # Copy/Paste clipboard: an in-app buffer, not the OS clipboard. A list
