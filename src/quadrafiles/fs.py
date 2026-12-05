@@ -38,11 +38,11 @@ class Node:
     `children is None` means "not loaded yet" -- a directory whose contents
     have never been read. After loading, `children` is a (possibly empty)
     list. Files always keep `children is None` and are never loaded.
-    `expanded` is True only for a directory the user has opened in place --
-    `build_root`'s own tab root, and (#132) a row of the active tab's own
-    details grid, read and written by `views.details.grid_leaf`'s
-    `on_toggle_expand`/`on_children_requested` closures and pinned back
-    onto `quadraui.app.TreeTable`'s own `expanded` every render.
+    `expanded` is True only for directories the user has opened in the tree
+    -- `build_root`'s own tab root, and a row expanded in place in View > as
+    Outline (`views.details._outline_leaf`'s `on_toggle_expand`/
+    `on_children_requested` closures write it; the `TreeTable`'s own
+    `expanded` list is rebuilt from it every render).
     """
 
     name: str
