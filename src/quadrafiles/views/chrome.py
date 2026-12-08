@@ -13,7 +13,13 @@ way (it carries no callback of its own), and `on_segment_click` replaces
 the string-`action_id`-prefix branch `app.py`'s old `_dispatch` used to
 run after the fact with a closure built right where the segments
 themselves are. The menu bar and the tab strip stay raw `menu_bar`/
-`tab_bar` wire dicts -- neither has a typed node yet."""
+`tab_bar` wire dicts: `tab_bar`'s own doc explains why a typed node
+there would break a test that mutates tab state ahead of `fm.step`'s
+own render; `_menu_bar`'s own doc explains the matching reason for the
+menu bar -- several tests build it directly and index straight into the
+returned dict (`label["menu_bar"]["items"]`), which a typed
+`quadraui.app.MenuBar` node (not a dict) can't support without rewriting
+every one of them."""
 
 from __future__ import annotations
 
@@ -72,6 +78,19 @@ def _menu_bar(
     """The `menu_bar` leaf for `app.py`'s own topmost strip. Rebuilt every
     frame (like the now-removed toolbar used to be) since an item's own
     label/`disabled` state depends on live state.
+
+    Stays a raw wire dict rather than the typed `quadraui.app.MenuBar`
+    node the installed build now ships (JDonaghy/quadraui#3091):
+    several tests (`test_menu_bar.py`, `test_icon_grid.py`,
+    `test_gallery_view.py`) call this function directly and index
+    straight into its return value (`label["menu_bar"]["items"]`,
+    `menu["submenu"]`) to check labels/`checked` state without going
+    through a live render -- a `MenuBar(...)` node isn't subscriptable
+    that way, so adopting it here would need every one of those
+    rewritten, which this app-layer node migration (#103) isn't meant
+    to do. `MenuActivated` dispatch for this bar stays in
+    `FileManager._dispatch`'s own `"MenuActivated"` branch for the same
+    reason.
 
     An item's own `key_equivalent` -- rebuilt fresh every frame too, same
     as the rest of this dict -- comes straight from `keymap.key_equivalent`,
@@ -225,10 +244,27 @@ TAB_BAR_ID = "fm:tabs"
 def tab_bar(fm) -> dict:
     """The one-row `tab_bar` leaf: one tab per open browsing location, the
     active one marked, closable once there's more than one. A raw leaf
-    rather than the `tabs` layout node, whose TUI strip reserves two blank
-    rows under the tab labels (JDonaghy/quadraui#2446); only the active
-    tab's own content is ever built (`details.grid_leaf`), which is all
-    either shape paints."""
+    rather than the `Tabs` layout node (a different widget: it owns and
+    renders every tab's own content, and its TUI strip reserves two
+    blank rows under the tab labels, JDonaghy/quadraui#2446) -- only the
+    active tab's own content is ever built (`details.grid_leaf`), which
+    is all either shape paints.
+
+    Not wrapped in a hand-built `quadraui.app.Node` either, even though
+    the installed build's own event-dispatch table now has an
+    `on_activate`/`on_close`/`on_reorder` registration for a `"TabBar"`
+    container (JDonaghy/quadraui#3092): several tests (e.g.
+    `test_icon_grid.py`'s own `test_view_mode_is_remembered_per_tab`)
+    mutate `fm.open` directly (`fm._new_tab`, bypassing `fm.step`'s own
+    render) and then push a raw `{"TabBar": [...]}` event straight away,
+    relying on `FileManager._dispatch`'s own fallback handling it
+    unconditionally -- a registry-based callback only exists once a
+    render with the *current* tab count has actually run and rebuilt it,
+    which a bare `fm._new_tab()` call never does. Moving this bar onto a
+    typed node would silently drop that event instead (no callback
+    registered yet for the stale registry), breaking those tests; see
+    `FileManager._dispatch`'s own `"TabBar"` branch for the handling that
+    stays here as a result."""
     i = fm.active_tab
     closable = len(fm.open) > 1
     return {
@@ -290,13 +326,20 @@ def _search_field_segment(fm, folder) -> dict:
 def address_bar_segments(fm, folder) -> dict:
     """`{"left_segments": [...], "right_segments": [...]}` for one tab's
     address bar: the folder's path as clickable breadcrumbs (Explorer's
-    address bar / Finder's path bar). A `status_bar` because its segments
-    are the one clickable-text-run primitive there is (a real breadcrumbs
-    primitive: JDonaghy/quadraui#2452) -- each crumb's `action_id` comes
-    back as a `SegmentClicked`. Only the active tab's crumbs are live; the
-    others aren't on screen. A search tab shows its scope toggle here
-    instead (#56): Finder's own "Search: This Mac | <folder>" bar, each
-    scope a clickable segment."""
+    address bar / Finder's path bar). A `StatusBar` rather than the real
+    `quadraui.app.Breadcrumbs` primitive (JDonaghy/quadraui#2452/#3093,
+    now installed): this one bar also carries the search-scope toggle
+    and the search field (`_search_field_segment`) inline, which
+    `Breadcrumbs` has no field for, and `tests/test_navigation.py`'s own
+    `test_a_breadcrumb_click_jumps_to_that_ancestor`/
+    `test_the_address_bar_shows_the_path_as_breadcrumbs` assert directly
+    on this `StatusBar`/`SegmentClicked` shape -- switching the plain-
+    folder-chain case alone to `Breadcrumbs` would still need both
+    rewritten, which this app-layer migration (#103) isn't meant to do.
+    Each crumb's `action_id` comes back as a `SegmentClicked`. Only the
+    active tab's crumbs are live; the others aren't on screen. A search
+    tab shows its scope toggle here instead (#56): Finder's own "Search:
+    This Mac | <folder>" bar, each scope a clickable segment."""
     search = _search_of(folder)
     if search is not None:
         scopes = [(SEARCH_SCOPE_FOLDER, f'"{fm._folder_label(search.root)}"')]
@@ -429,8 +472,17 @@ def status_leaf(fm) -> dict:
 def edit_leaf(fm) -> dict:
     """The outer split's bottom pane while the filter/rename box is open: a
     live text_input showing its label and buffer, swapped in for the
-    status bar. A raw `text_input` leaf -- this layer has no typed field
-    builder for a standalone, `Form`-less text input yet."""
+    status bar. A raw `text_input` leaf, not the typed `quadraui.app.
+    TextField` the installed build now ships (JDonaghy/quadraui#3090):
+    adopting it means handing the box real engine focus and letting the
+    widget own typing/cursor/selection itself (`on_change`/`on_submit`/
+    `on_cancel`), a materially different interaction model from
+    `FileManager._handle_edit_key`'s own hand-rolled one documented
+    there -- deliberately never giving this box real focus at all, so a
+    details-table click or type-to-jump can't steal a key out from under
+    it (that method's own doc). Out of scope for this app-layer node
+    migration (#103), which keeps every widget's existing interaction
+    model unchanged."""
     label = "Filter" if fm.edit_mode == "filter" else "Rename"
     text = f"{label}: {fm.edit_text}"
     return {
