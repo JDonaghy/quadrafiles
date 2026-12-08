@@ -3473,10 +3473,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """The `on_event` callback given to `App(...)`: the fallback for
         whatever event no typed node's own callback claimed first (a
         global key, a search/fs-watch wake, a raw `DataTable`/`Tree`/
-        `TabBar`/`menu_bar`/`SplitDividerDragged` event -- none of those
-        widgets are typed nodes with a registered callback, so every one of
-        their events still arrives here, same as before this class used
-        `App` at all). A hot-reload wake never reaches here: `self.app`
+        `TabBar`/`SplitDividerDragged` event, or the one variant a typed
+        `IconGrid` node leaves unregistered -- `SelectionSet`). A
+        hot-reload wake never reaches here: `self.app`
         claims `HOT_RELOAD_WAKE` and calls its own `reload_if_changed()`
         before this fallback would ever run (`App._handle_event`, the
         `quadraui.app.hot_reload` module doc).
@@ -3713,24 +3712,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 # `_row_id_for_idx` translation step to do first.
                 self._on_selection_set(activation["SelectionSet"]["indices"])
         elif "IconGrid" in event:
-            # The active tab's own `icon_grid` (#49, View > as Icons) --
-            # a different widget id from `DataTable`'s own
-            # (`fm:icongrid:<tab>`, not `fm:grid:<tab>` -- `_grid_widget_id`'s
-            # own doc on why), but every handler below is still the
-            # unmodified `DataTable` one above: an `IconGridEvent`'s `idx`
-            # names a row the same flat, `_row_id_for_idx`-resolved way
-            # (`icon_grid_table` builds its `items` from the same
-            # `children` order `details_table` does). No
-            # `HeaderClicked`/`ColumnResized` counterpart -- a tile grid
-            # has no columns to sort or resize.
+            # `SelectionChanged`/`ItemActivated`/`ContextMenuRequested` are
+            # all claimed by `details.icon_grid_table`'s own typed
+            # `IconGrid` node (`on_select`/`on_activate`/`on_context_menu`)
+            # before this method is ever called. `SelectionSet` (#48, a
+            # Ctrl/Cmd or Shift multi-select) is the one `IconGridEvent`
+            # variant with no callback registration on the installed
+            # quadraui build, so it's the one case that still falls
+            # through to here.
             activation = event["IconGrid"][1]
-            if "SelectionChanged" in activation:
-                self._select_detail(self._row_id_for_idx(activation["SelectionChanged"]["idx"]))
-            elif "ItemActivated" in activation:
-                self._activate_detail(self._row_id_for_idx(activation["ItemActivated"]["idx"]))
-            elif "ContextMenuRequested" in activation:
-                self._on_row_context_menu_requested(self._row_id_for_idx(activation["ContextMenuRequested"]["idx"]))
-            elif "SelectionSet" in activation:
+            if "SelectionSet" in activation:
                 self._on_selection_set(activation["SelectionSet"]["indices"])
         elif "Tree" in event:
             # The sidebar tree's own click/toggle/select/activate are all
@@ -3749,6 +3740,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if "RowActivated" in activation:
                 self._on_sidebar_enter()
         elif "TabBar" in event:
+            # `chrome.tab_bar` stays a raw wire dict, not a typed node --
+            # see its own doc on why a registry-based callback here would
+            # silently miss an event synthesized right after a direct
+            # `fm.open` mutation that skipped `fm.step`'s own render.
             activation = event["TabBar"][1]
             if "TabActivated" in activation:
                 index = activation["TabActivated"]["index"]

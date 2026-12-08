@@ -9,10 +9,13 @@ imported (same convention `ops.py`/`theme.py`/`native_chrome.py` already
 use for their own mixins, to avoid a cycle back into `app.py`).
 
 `details_pane`/`preview_header_leaf` use `quadraui.app.Split`/`StatusBar`
-for the splits/bars that need no field those nodes don't cover; the
-`data_table` leaf itself, and both `text_display` leaves below (`preview_leaf`,
-`unreadable_leaf` -- both need `auto_scroll`/`scroll_offset`, which the
-installed `TextDisplay` node builder doesn't expose), stay raw wire dicts."""
+for the splits/bars that need no field those nodes don't cover;
+`grid_leaf`'s own "as Icons" branch (`icon_grid_table`) uses the typed
+`IconGrid`. The `data_table` leaf itself, both `text_display` leaves
+below (`preview_leaf`, `unreadable_leaf` -- both need `auto_scroll`/
+`scroll_offset`, which the installed `TextDisplay` node builder doesn't
+expose), and `preview_leaf`'s own `image` branch (its own doc on why,
+despite the typed `Image` node existing now) stay raw wire dicts."""
 
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import mimetypes
 import sys
 from typing import Callable
 
-from quadraui.app import Column, Split, StatusBar, TreeTable
+from quadraui.app import Column, IconGrid, Split, StatusBar, TreeTable
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
@@ -622,15 +625,21 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview") ->
     own doc) gets a real `image` leaf pointed straight at the file -- a
     no-op on the TUI (`fallback_text` paints instead, worded exactly like
     the binary-file placeholder `preview_lines` already shows for one), but
-    a real decoded picture on every native backend. Everything else gets
-    the existing read-only `text_display` of `preview_lines(node,
-    capacity=capacity)`, pinned to the head of the file (`auto_scroll:
-    False`, `scroll_offset: 0`) rather than its default tail-follow
-    behavior. `id` defaults to the side preview pane's own widget id
-    (`app.py`'s `_refresh_preview`, the only caller before #129); gallery's
-    own large preview (`views/gallery.py`) passes a second, distinct id so
-    both can be painted in the same frame without a duplicate-widget-id
-    collision."""
+    a real decoded picture on every native backend. A raw wire dict, not
+    the typed `quadraui.app.Image` the installed build now ships
+    (JDonaghy/quadraui#3090): `tests/test_preview.py`'s own
+    `test_selecting_a_valid_image_builds_a_real_image_leaf` asserts
+    directly on `fm._preview_leaf["image"]["source"]`/`["fit"]`/
+    `["fallback_text"]`, which an `Image(...)` node (not a dict) can't
+    support without rewriting it -- out of scope for this app-layer
+    node migration (#103). Everything else gets the existing read-only
+    `text_display` of `preview_lines(node, capacity=capacity)`, pinned to
+    the head of the file (`auto_scroll: False`, `scroll_offset: 0`)
+    rather than its default tail-follow behavior. `id` defaults to the
+    side preview pane's own widget id (`app.py`'s `_refresh_preview`, the
+    only caller before #129); gallery's own large preview
+    (`views/gallery.py`) passes a second, distinct id so both can be
+    painted in the same frame without a duplicate-widget-id collision."""
     if node is not None and not node.is_dir and node.path.is_file():
         mime, _encoding = mimetypes.guess_type(node.name)
         if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
@@ -1296,18 +1305,16 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
         # carries that stale state, so `FileManager._focus_grid`/
         # `_set_view_mode` re-`set_focus` onto it instead of reusing the
         # list's.
-        return {
-            "id": f"fm:icongrid:{index}",
-            "icon_grid": icon_grid_table(
-                folder,
-                index,
-                children=children,
-                selected_idx=selected_idx,
-                has_focus=is_active and fm.table_focus and not fm.edit_mode,
-                where_for=where_for,
-                show_extensions=fm.show_extensions,
-            ),
-        }
+        return icon_grid_table(
+            fm,
+            folder,
+            index,
+            children=children,
+            selected_idx=selected_idx,
+            has_focus=is_active and fm.table_focus and not fm.edit_mode,
+            where_for=where_for,
+            show_extensions=fm.show_extensions,
+        )
     if fm.model.view_modes[index] == "outline":
         return _outline_leaf(
             fm, index, folder, children, search=search, where_for=where_for, is_active=is_active
@@ -1362,6 +1369,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
 
 
 def icon_grid_table(
+    fm,
     folder: Node,
     index: int,
     *,
@@ -1370,14 +1378,13 @@ def icon_grid_table(
     has_focus: bool = False,
     where_for: Callable[[Node], str] | None = None,
     show_extensions: bool = True,
-) -> dict:
-    """The `icon_grid` descriptor for one opened folder's contents (#49):
-    one tile per row of `children`, in the same order `grid_leaf`'s own
-    `data_table` paints them in, so an `IconGridEvent`'s flat `idx` maps
-    onto the same row `FileManager._row_id_for_idx` already resolves for
-    a `DataTable` event -- selection/open/context-menu/Get Info/
-    Duplicate/Rename/Move to Trash all reuse those same handlers
-    unchanged, see `FileManager._dispatch`'s own `"IconGrid"` branch.
+):
+    """The typed `quadraui.app.IconGrid` node for one opened folder's
+    contents (#49): one tile per row of `children`, in the same order
+    `grid_leaf`'s own `data_table` paints them in, so an `IconGridEvent`'s
+    flat `idx` maps onto the same row `FileManager._row_id_for_idx`
+    already resolves for a `DataTable` event -- `on_select`/`on_activate`/
+    `on_context_menu` below reuse those same handlers unchanged.
     `FOLDER_ICON`/`FILE_ICON` are the same two codicons (bundled font,
     with an ASCII `fallback` for a backend/terminal with no font asset)
     `views.sidebar` already paints for a place row -- not
@@ -1387,23 +1394,24 @@ def icon_grid_table(
 
     `selected_idx` has no `None` ("nothing selected") on the installed
     quadraui build's own `IconGrid` wire shape, unlike `DataTable`'s --
-    `0` is what an unselected grid paints instead (same fallback the
-    typed `quadraui.app.IconGrid` node builder's own doc describes for an
-    "uncontrolled" selection). Not just cosmetic: the engine's own
+    `0` is what an unselected grid paints instead, the same fallback the
+    typed `IconGrid` node builder's own `selected=` doc describes for an
+    "uncontrolled" selection. Not just cosmetic: the engine's own
     internal cursor treats tile 0 as real, so Enter right after switching
     to icons with nothing selected opens the first tile anyway
     (confirmed, `tests/test_icon_grid.py`'s own
-    `test_enter_with_nothing_selected_opens_the_first_tile_anyway`) --
-    there is no app-side fix available here, this field is required on
-    the wire, not an app choice; tracked as an upstream gap for an
-    optional `selected_idx` on `IconGrid`. `#48`'s multi-selection
-    highlight has a related, purely cosmetic gap,
-    one level further: there is no `selected_indices` field at all here,
-    so only the anchor tile (`selected_idx`) ever paints as selected even
-    while a Ctrl/Cmd or Shift click has grown `fm.selected_files` past
-    one -- the underlying selection itself (what Get Info/Duplicate/Move
-    to Trash all act on) is still exactly right, only the highlight box
-    doesn't show every tile in it."""
+    `test_enter_with_nothing_selected_opens_the_first_tile_anyway`).
+    `#48`'s multi-selection highlight has a related, purely cosmetic gap:
+    there is no `selected_indices` field at all here (nor an `on_select`
+    counterpart carrying more than one index -- `IconGridEvent` has no
+    `SelectionSet` callback registration, only `SelectionChanged`/
+    `ItemActivated`/`ContextMenuRequested`), so only the anchor tile
+    (`selected_idx`) ever paints as selected even while a Ctrl/Cmd or
+    Shift click has grown `fm.selected_files` past one -- the underlying
+    selection itself (what Get Info/Duplicate/Move to Trash all act on)
+    is still exactly right, only the highlight box doesn't show every
+    tile in it. `SelectionSet` still falls through to `FileManager.
+    _dispatch`'s own `"IconGrid"` branch for that reason."""
     items = []
     collisions = _extension_collisions(folder.children or [])
     for child in children:
@@ -1418,12 +1426,28 @@ def icon_grid_table(
         if where_for is not None:
             item["detail"] = _styled_text(where_for(child))
         items.append(item)
-    return {
-        "id": f"fm:icongrid:{index}",
-        "items": items,
-        "selected_idx": selected_idx if selected_idx is not None else 0,
-        "has_focus": has_focus,
-    }
+
+    def on_select(idx: int) -> None:
+        fm._select_detail(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    def on_activate(idx: int) -> None:
+        fm._activate_detail(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    def on_context_menu(idx: int, _position: dict) -> None:
+        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    return IconGrid(
+        items,
+        id=f"fm:icongrid:{index}",
+        selected=selected_idx,
+        has_focus=has_focus,
+        on_select=on_select,
+        on_activate=on_activate,
+        on_context_menu=on_context_menu,
+    )
 
 
 def details_pane(fm) -> dict:
