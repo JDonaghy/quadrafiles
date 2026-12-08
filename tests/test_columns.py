@@ -61,7 +61,8 @@ def test_view_menu_switches_into_and_back_out_of_columns_mode(sample_tree):
 
 def test_columns_menu_item_is_checked_only_while_active(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
-    label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    label = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     columns_item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
     list_item = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)
@@ -69,7 +70,8 @@ def test_columns_menu_item_is_checked_only_while_active(sample_tree):
     assert list_item["checked"] is True and columns_item["checked"] is False
 
     fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
-    label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    label = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     columns_item = next(i for i in items if i["id"] == MENU_VIEW_COLUMNS_ID)
     list_item = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)

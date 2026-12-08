@@ -91,7 +91,8 @@ def test_on_a_simulated_linux_native_host_the_file_menu_shows_ctrl_shift_n(monke
     monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "gtk")
     assert keymap.context() == keymap.WIN_LINUX
 
-    menu = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False)
+    menu = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     file_menu = next(item for item in menu["menu_bar"]["items"] if item["id"] == MENU_FILE_ID)
     new_folder = next(item for item in file_menu["submenu"] if item["id"] == MENU_FILE_NEW_FOLDER_ID)
 

@@ -40,7 +40,8 @@ def test_view_menu_items_paint_as_a_checked_radio_pair(sample_tree, h):
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
 
-    menu = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    menu = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     items = next(m for m in menu["menu_bar"]["items"] if m["id"] == "menu:view")["submenu"]
     as_icons = next(i for i in items if i["id"] == MENU_VIEW_ICONS_ID)
     as_list = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)

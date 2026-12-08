@@ -213,5 +213,5 @@ def gallery_pane(fm) -> dict:
     if len(fm.open) <= 1:
         return Column(address_bar, *body, gap=0.0)
     tab_bar = chrome.tab_bar(fm)
-    tab_bar["size"] = {"Fixed": header_px}
+    tab_bar.layout["size"] = {"Fixed": header_px}
     return Column(tab_bar, address_bar, *body, gap=0.0)

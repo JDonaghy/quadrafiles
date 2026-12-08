@@ -11,11 +11,11 @@ use for their own mixins, to avoid a cycle back into `app.py`).
 `details_pane`/`preview_header_leaf` use `quadraui.app.Split`/`StatusBar`
 for the splits/bars that need no field those nodes don't cover;
 `grid_leaf`'s own "as Icons" branch (`icon_grid_table`) uses the typed
-`IconGrid`. The `data_table` leaf itself, both `text_display` leaves
-below (`preview_leaf`, `unreadable_leaf` -- both need `auto_scroll`/
-`scroll_offset`, which the installed `TextDisplay` node builder doesn't
-expose), and `preview_leaf`'s own `image` branch (its own doc on why,
-despite the typed `Image` node existing now) stay raw wire dicts."""
+`IconGrid`; `preview_leaf`'s own raster-image branch uses the typed
+`Image`. The `data_table` leaf itself and the `text_display` leaf both
+`preview_leaf`'s own non-image branch and `unreadable_leaf` build stay
+raw wire dicts -- both need `auto_scroll`/`scroll_offset`, which the
+installed `TextDisplay` node builder doesn't expose."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import mimetypes
 import sys
 from typing import Callable
 
-from quadraui.app import Column, IconGrid, Split, StatusBar, TreeTable
+from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
@@ -619,40 +619,35 @@ def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
     return rows
 
 
-def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview") -> dict:
+def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     """The layout-tree leaf for the preview pane. A raster image (any
     `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
-    own doc) gets a real `image` leaf pointed straight at the file -- a
-    no-op on the TUI (`fallback_text` paints instead, worded exactly like
-    the binary-file placeholder `preview_lines` already shows for one), but
-    a real decoded picture on every native backend. A raw wire dict, not
-    the typed `quadraui.app.Image` the installed build now ships
-    (JDonaghy/quadraui#3090): `tests/test_preview.py`'s own
-    `test_selecting_a_valid_image_builds_a_real_image_leaf` asserts
-    directly on `fm._preview_leaf["image"]["source"]`/`["fit"]`/
-    `["fallback_text"]`, which an `Image(...)` node (not a dict) can't
-    support without rewriting it -- out of scope for this app-layer
-    node migration (#103). Everything else gets the existing read-only
-    `text_display` of `preview_lines(node, capacity=capacity)`, pinned to
-    the head of the file (`auto_scroll: False`, `scroll_offset: 0`)
-    rather than its default tail-follow behavior. `id` defaults to the
-    side preview pane's own widget id (`app.py`'s `_refresh_preview`, the
-    only caller before #129); gallery's own large preview
-    (`views/gallery.py`) passes a second, distinct id so both can be
-    painted in the same frame without a duplicate-widget-id collision."""
+    own doc) gets a typed `quadraui.app.Image` node pointed straight at
+    the file (JDonaghy/quadraui#3090) -- a no-op on the TUI
+    (`fallback_text` paints instead, worded exactly like the binary-file
+    placeholder `preview_lines` already shows for one), but a real
+    decoded picture on every native backend. `Image` has no events of
+    its own (`quadraui::Image` is `non_interactive!`), so there is no
+    callback to wire here the way `grid_leaf`'s `IconGrid` needs one.
+    Everything else gets the existing read-only raw `text_display` of
+    `preview_lines(node, capacity=capacity)`, pinned to the head of the
+    file (`auto_scroll: False`, `scroll_offset: 0`) rather than its
+    default tail-follow behavior -- `TextDisplay`'s own node builder has
+    no field for either, so that branch stays a dict (this module's own
+    doc). `id` defaults to the side preview pane's own widget id
+    (`app.py`'s `_refresh_preview`, the only caller before #129);
+    gallery's own large preview (`views/gallery.py`) passes a second,
+    distinct id so both can be painted in the same frame without a
+    duplicate-widget-id collision."""
     if node is not None and not node.is_dir and node.path.is_file():
         mime, _encoding = mimetypes.guess_type(node.name)
         if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
-            return {
-                "id": id,
-                "image": {
-                    "id": id,
-                    "source": {"Path": str(node.path)},
-                    "intrinsic_size": None,
-                    "fit": "Contain",
-                    "fallback_text": _size_kind_placeholder(node, mime),
-                },
-            }
+            return Image(
+                str(node.path),
+                id=id,
+                fit="Contain",
+                fallback_text=_size_kind_placeholder(node, mime),
+            )
     return {
         "id": id,
         "text_display": {
@@ -1473,7 +1468,7 @@ def details_pane(fm) -> dict:
     if len(fm.open) <= 1:
         return Column(address_bar, grid, gap=0.0)
     tab_bar = chrome.tab_bar(fm)
-    tab_bar["size"] = {"Fixed": header_px}
+    tab_bar.layout["size"] = {"Fixed": header_px}
     return Column(tab_bar, address_bar, grid, gap=0.0)
 
 
