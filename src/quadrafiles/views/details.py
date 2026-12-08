@@ -209,7 +209,7 @@ def _tree_sort_children(children: list[Node], col: int, reverse: bool) -> list[N
     interleave a directory in among same-magnitude files. `TreeTable`'s
     own `folders_first` flag would otherwise do exactly this, but only as
     part of the engine's own per-level re-sort -- disabled here
-    (`_outline_leaf`'s own `sort_override=True`, needed so Size/Modified sort
+    (`_tree_grid_leaf`'s own `sort_override=True`, needed so Size/Modified sort
     by real value rather than cell text), so this app has to pin it back
     on itself."""
     return _folders_first(_sort_children(children, col, reverse))
@@ -882,7 +882,15 @@ def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
 
 
 def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int, int]:
-    """`(start, count)` of the active tab's own virtualized window (#74):
+    """Currently uncalled: `grid_leaf`'s own "list" branch (#149) always
+    builds `_tree_grid_leaf`'s `TreeTable` now, and that grid has no
+    `items_window` to window at all yet (that function's own doc). Kept,
+    not deleted, against the day `TreeTable()`/`TreeTableControllerDescriptor`
+    grow one -- `FileManager._on_rows_requested`, `Model.grid_window` and
+    this function are the ready-to-reconnect pieces, same shape a flat
+    `data_table` used before this.
+
+    `(start, count)` of the active tab's own virtualized window (#74):
     `fm.model.grid_window`'s own slice if it's still for this exact `key`
     (see `_row_list_key`'s own doc for what invalidates it), else a fresh
     default window from the top. Re-centered on `focus_idx` (the selected
@@ -925,7 +933,7 @@ def _tree_columns(where_for: Callable[[Node], str] | None) -> list[dict]:
     search tab's Where, #56) `details_table` paints, minus its own manual
     ▲/▼ title marker: that marker only exists there because the raw
     `data_table` dict never carries a `sort` field at all (see
-    `details_table`'s own doc) -- `_outline_leaf`'s `TreeTable` call passes
+    `details_table`'s own doc) -- `_tree_grid_leaf`'s `TreeTable` call passes
     `sort=` instead, and the engine paints the header's own sort arrow
     from that directly, so baking a second one into the title here would
     just double it up."""
@@ -996,7 +1004,7 @@ def _tree_table_node(
 ) -> dict:
     """`node` as a `TreeTableControllerNode` (#132), recording it into
     `by_id` -- keyed by `str(node.path)`, the same stable row id
-    `FileManager._row_id` already uses -- so `_outline_leaf`'s own
+    `FileManager._row_id` already uses -- so `_tree_grid_leaf`'s own
     `on_toggle_expand`/`on_children_requested`/`on_select`/`on_activate`
     closures can resolve the id a wire event names straight back to this
     `Node`, at any depth, not just among `folder`'s own direct children
@@ -1010,14 +1018,14 @@ def _tree_table_node(
     `quadraui.app.TreeTable`'s own doc describes -- otherwise its loaded
     children (sorted by `sort_col`/`sort_reverse`, same as a flat
     table's own column click, but only among *this* directory's own
-    entries -- see `_outline_leaf`'s own doc on why the engine's at-every-
+    entries -- see `_tree_grid_leaf`'s own doc on why the engine's at-every-
     level re-sort is overridden instead of relied on) are built
     recursively, regardless of whether `node` itself is currently
     expanded: a loaded subtree costs nothing to keep describing every
     frame once it's been read, and the widget only ever shows a node
     whose own id is listed in `expanded`. Every directory with
     `node.expanded` set contributes its own id to `expanded_ids`
-    (`_outline_leaf` pins the collected list straight onto `TreeTable`'s own
+    (`_tree_grid_leaf` pins the collected list straight onto `TreeTable`'s own
     `expanded`), whether or not it has any children of its own to show."""
     node_id = str(node.path)
     by_id[node_id] = node
@@ -1059,21 +1067,21 @@ def _tree_table_node(
 
 
 def _tree_empty_node(index: int, note: str, column_count: int) -> dict:
-    """The lone placeholder `TreeTableControllerNode` `_outline_leaf` paints
-    in place of `folder`'s own (possibly filtered-to-nothing) children --
-    `note` is `details_table`'s own "(empty folder)"/"(no matches)"/a
-    search's own "(searching…)"/"(no results)". Not a branch (no
-    `has_children`): there is nothing to expand. `id` only has to be
+    """The lone placeholder `TreeTableControllerNode` `_tree_grid_leaf`
+    paints in place of `folder`'s own (possibly filtered-to-nothing)
+    children -- `note` is `details_table`'s own "(empty folder)"/"(no
+    matches)"/a search's own "(searching…)"/"(no results)". Not a branch
+    (no `has_children`): there is nothing to expand. `id` only has to be
     stable for one frame to the next, never resolved back to a `Node` by
-    any of `_outline_leaf`'s own callbacks (`by_id` never holds it)."""
+    any of `_tree_grid_leaf`'s own callbacks (`by_id` never holds it)."""
     blank = _styled_text("")
     return {
-        "id": f"fm:outline:{index}:empty",
+        "id": f"fm:grid:{index}:empty",
         "cells": [_styled_text(note), *[blank] * (column_count - 1)],
     }
 
 
-def _outline_leaf(
+def _tree_grid_leaf(
     fm,
     index: int,
     folder: Node,
@@ -1083,13 +1091,29 @@ def _outline_leaf(
     where_for: Callable[[Node], str] | None,
     is_active: bool,
 ) -> dict:
-    """View > as Outline's own grid for tab `index` (`fm:outline:<index>`):
-    a `quadraui.app.TreeTable` whose directory rows expand in place. A
-    separate view mode from "list" (and a distinct widget id, for the same
-    kind-swap reason `grid_leaf`'s "icons" branch documents) because the
-    installed quadraui build's `TreeTableController` has no multi-selection
-    highlight, zebra striping, column-resize or `items_window` yet -- the
-    flat "list" `data_table` keeps all four."""
+    """"list" view's own grid for tab `index` (`fm:grid:<index>`): a
+    `quadraui.app.TreeTable` whose directory rows expand in place, Finder's
+    own real list view -- disclosure triangles inline, not a separate mode
+    (#149; the opt-in "View > as Outline" mode #144 shipped first is gone,
+    folded into this being the only grid "list" ever paints). Same widget
+    id a flat `data_table` used to paint under -- there is no longer a
+    runtime kind-swap under that id to worry about (`grid_leaf`'s own
+    "icons" branch doc, which still is one, since "icons"/"list" stay two
+    distinct ids): "list" is always a `TreeTableController` now, never
+    anything else.
+
+    No multi-selection highlight, zebra striping, column-resize or
+    `items_window` here yet, even though quadraui 0.16.0's own
+    `TreeTableControllerDescriptor`/`TreeTableControllerWireEvent` wire
+    shapes already carry `selected_ids`/`selection_mode`/`striped`/
+    `items_window` and `ColumnResized`/`ContextMenuRequested`/
+    `SelectionSet` -- quadraui-py's own ergonomic `TreeTable()` node
+    builder and `_CONTAINER_EVENT_MAP` (`quadraui.app.nodes`/`.runtime`)
+    were never updated to expose any of the six, so there is nothing a
+    caller here can pass or register for them yet. A real "list" picking
+    those back up (the flat `data_table`'s own feature set before this)
+    is follow-up work gated on that Python-binding gap, not a wire-format
+    one."""
     # TreeTableController (#132): rows are addressed by id, not position,
     # and a directory row can expand in place -- no raw
     # `tree_table_controller` dict either, every field this grid needs
@@ -1117,11 +1141,9 @@ def _outline_leaf(
     # sort arrow from `sort=` regardless.
     #
     # No multi-selection highlight (#48), zebra striping, column-resize
-    # persistence, or virtualized `items_window` (#74) here -- the
-    # installed quadraui build's own `TreeTableControllerDescriptor` wire
-    # shape has no field for any of the four yet, the same kind of
-    # capability gap `FileManager._on_rows_requested`'s/
-    # `_on_column_resized`'s own doc already calls out.
+    # persistence, or virtualized `items_window` (#74) here -- see this
+    # function's own doc for why that's a quadraui-py binding gap now,
+    # not a missing wire capability.
     by_id: dict[str, Node] = {}
     expanded_ids: list[str] = []
     top_collisions = _extension_collisions(folder.children or [])
@@ -1204,7 +1226,7 @@ def _outline_leaf(
     return TreeTable(
         _tree_columns(where_for),
         nodes,
-        id=f"fm:outline:{index}",
+        id=f"fm:grid:{index}",
         selected_id=selected_id,
         expanded=sorted(expanded_ids),
         folders_first=True,
@@ -1221,55 +1243,37 @@ def _outline_leaf(
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:
-    """The data_table, tree_table_controller or icon_grid (or, for a
-    folder that failed to load, `unreadable_leaf`) subtree for tab
-    `index`'s own folder -- `data_table` (`fm:grid:<index>`) for
-    `fm.model.view_modes[index] == "list"` (every tab, pre-#49), a
-    `TreeTable` (`fm:outline:<index>`, `_outline_leaf`) for `"outline"`
-    (View > as Outline), `icon_grid` (`fm:icongrid:<index>`) for `"icons"`
-    (View > as Icons, #49) -- three distinct ids, see the "icons" branch's
-    own doc for why. All are built from the exact same `children`/
-    `search`/`where_for` computed below, so switching a tab's own view
-    mode keeps the same selection -- `FileManager._set_view_mode`/
-    `_focus_grid` move real engine focus onto the new id."""
+    """The tree_table_controller or icon_grid (or, for a folder that
+    failed to load, `unreadable_leaf`) subtree for tab `index`'s own
+    folder -- a `TreeTable` (`fm:grid:<index>`, `_tree_grid_leaf`) for
+    `fm.model.view_modes[index] == "list"` (every tab, pre-#49; Finder's
+    real list view, disclosure triangles inline, #149 -- there is no
+    separate flat/outline choice left to make), `icon_grid`
+    (`fm:icongrid:<index>`) for `"icons"` (View > as Icons, #49) -- two
+    distinct ids, see the "icons" branch's own doc for why. Both are built
+    from the exact same `children`/`search`/`where_for` computed below, so
+    switching a tab's own view mode keeps the same selection --
+    `FileManager._set_view_mode`/`_focus_grid` move real engine focus onto
+    the new id."""
     if folder.load_error:
         # Same id the mode currently in effect would otherwise paint
         # under (`fm:icongrid:<index>` for "icons", same as the branch
         # below) -- not just `fm:grid:<index>` always -- so a folder that
         # errors out and later recovers never swaps `text_display` in and
         # out from under the *other* mode's own id, only its own.
-        prefix = {"icons": "fm:icongrid", "outline": "fm:outline"}.get(fm.model.view_modes[index], "fm:grid")
+        prefix = "fm:icongrid" if fm.model.view_modes[index] == "icons" else "fm:grid"
         return unreadable_leaf(folder, f"{prefix}:{index}")
     children = fm._visible_children(folder)
     is_active = index == fm.active_tab
-    # The row stays painted as selected while the filter/rename edit box
-    # owns the keyboard -- Finder/Explorer both keep the row highlighted
-    # under an open rename box. Painting `None` here instead bought no
-    # protection against the installed build's own `DataTable` resolving a
-    # plain Enter to `RowActivated`: it keeps its *internal* selection
-    # across frames regardless of what `selected_idx` paints, so an Enter
-    # typed into the rename/filter box right after a real row click still
-    # resolves to that row's `RowActivated` whether this paints its index
-    # or `None` -- the only effect `None` had was the highlight flickering
-    # off and back on around the edit. `has_focus` below stays `False` in
-    # edit mode either way. Real mouse clicks still reach `RowSelected`/
-    # `RowDoubleClicked` regardless of any of this, since those come from
-    # `HitDetail::DataTableRow`, not from the painted descriptor.
+    # Only `icon_grid_table`'s own "icons" branch below still wants a flat
+    # position -- `_tree_grid_leaf`'s own "list" grid addresses rows by id
+    # (`by_id`) instead, computed fresh inside that function. The row
+    # stays painted as selected while the filter/rename edit box owns the
+    # keyboard -- Finder/Explorer both keep the row highlighted under an
+    # open rename box -- so `has_focus` below is what actually drops
+    # while `edit_mode` is open, not this.
     selected_idx = (
         children.index(fm.selected_file) if is_active and fm.selected_file in children else None
-    )
-    # #48's own multi-selection highlight -- `[selected_idx]` for a plain
-    # single selection (`selected_files` is always just `[selected_file]`
-    # then, see that field's own doc), every row a Ctrl/Cmd or Shift click
-    # added once more than one is highlighted. Membership is by identity
-    # (`id(c)` in a set built once), not `Node.__eq__` -- a per-row `in
-    # fm.selected_files` would run the dataclass-generated `__eq__` (which
-    # compares every field, including `parent`/`children`) for every row
-    # against every selected node, an O(rows x selected) blowup that hangs
-    # a Ctrl/Cmd+A on a large folder.
-    selected_ids = {id(c) for c in fm.selected_files} if is_active else None
-    selected_indices = (
-        [i for i, c in enumerate(children) if id(c) in selected_ids] if is_active else None
     )
     search = _search_of(folder)
     where_for = (
@@ -1310,57 +1314,13 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             where_for=where_for,
             show_extensions=fm.show_extensions,
         )
-    if fm.model.view_modes[index] == "outline":
-        return _outline_leaf(
-            fm, index, folder, children, search=search, where_for=where_for, is_active=is_active
-        )
-    total = len(children)
-    # Virtualization (#74) only applies to the active tab's own table --
-    # an inactive tab is never painted this frame (`details_pane` only
-    # ever builds the active tab's own `grid_leaf`), so there is no window
-    # to maintain for one. `total` can be 0 (an empty or fully-filtered
-    # folder); `_grid_window` assumes at least one row exists. And only
-    # when the window would actually leave rows out: `items_window` isn't
-    # a free no-op wire-shape change on a small folder -- the installed
-    # quadraui build's own type-to-jump handling behaves differently once
-    # a `DataTable` carries one at all, even a window that already covers
-    # every row (`tests/test_grid_arrows.py`'s own regression coverage) --
-    # so a folder that already fits in one window skips `items_window`
-    # entirely rather than sending an always-"whole collection" one.
-    window_start = window_total = None
-    windowed_children = children
-    if is_active and total:
-        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text)
-        start, count = _grid_window(fm, key, total, selected_idx)
-        if start > 0 or count < total:
-            windowed_children = children[start : start + count]
-            window_start, window_total = start, total
-    return {
-        "id": f"fm:grid:{index}",
-        "data_table": details_table(
-            folder,
-            index,
-            children=windowed_children,
-            sort_col=fm.sort_col,
-            sort_reverse=fm.sort_reverse,
-            selected_idx=selected_idx,
-            selected_indices=selected_indices,
-            has_focus=is_active and fm.table_focus and not fm.edit_mode,
-            window_start=window_start,
-            window_total=window_total,
-            nerd_fonts_enabled=fm._nerd_fonts_enabled,
-            column_overrides=(
-                fm.column_overrides
-                if search is None
-                else [*fm.column_overrides, getattr(fm, "_where_width", None)]
-            ),
-            tag_color_for=fm._tag_color_for,
-            where_for=where_for,
-            empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
-            modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
-            show_extensions=fm.show_extensions,
-        ),
-    }
+    # "list" (#149): always the `TreeTable` grid now -- no flat
+    # `data_table`/`items_window` virtualization (#74) branch left to pick
+    # between; see `_tree_grid_leaf`'s own doc for why that stays a
+    # follow-up rather than landing in this same change.
+    return _tree_grid_leaf(
+        fm, index, folder, children, search=search, where_for=where_for, is_active=is_active
+    )
 
 
 def icon_grid_table(

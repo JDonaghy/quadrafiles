@@ -39,10 +39,10 @@ class Node:
     have never been read. After loading, `children` is a (possibly empty)
     list. Files always keep `children is None` and are never loaded.
     `expanded` is True only for directories the user has opened in the tree
-    -- `build_root`'s own tab root, and a row expanded in place in View > as
-    Outline (`views.details._outline_leaf`'s `on_toggle_expand`/
-    `on_children_requested` closures write it; the `TreeTable`'s own
-    `expanded` list is rebuilt from it every render).
+    -- `build_root`'s own tab root, and a row expanded in place in the
+    "list" view's own grid (`views.details._tree_grid_leaf`'s
+    `on_toggle_expand`/`on_children_requested` closures write it; the
+    `TreeTable`'s own `expanded` list is rebuilt from it every render).
     """
 
     name: str
