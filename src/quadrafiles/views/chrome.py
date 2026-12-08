@@ -91,9 +91,10 @@ def _menu_bar(
     (`label.build(label.id, {})` gets the exact wire dict a render would
     produce, the same one `quadraui.app.runtime._walk` builds) -- fires
     once an item with no `submenu` of its own is picked; `app.py`'s own
-    `_render` wires it to `FileManager._on_menu_activated`, replacing the
-    `MenuActivated` branch `FileManager._dispatch` used to run for a raw
-    `menu_bar` leaf.
+    `_render` wires it to `FileManager._menu_bar_activate`, which wraps
+    `FileManager._on_menu_activated` with the same `_after_event` call
+    every other dispatch path makes, replacing the `MenuActivated` branch
+    `FileManager._dispatch` used to run for a raw `menu_bar` leaf.
 
     An item's own `key_equivalent` -- rebuilt fresh every frame too, same
     as the rest of this tree -- comes straight from `keymap.key_equivalent`,
@@ -555,11 +556,16 @@ def edit_leaf(fm) -> Node:
     top-level `KeyPressed`/`CharTyped`, never through this node's own
     `on_change`/`on_submit`/`on_cancel` (omitted here -- they would only
     ever fire for a field holding real focus, which this one never
-    does). `selection=(len(text), None)` paints the caret at the end of
-    the buffer, the same place `cursor_col=len(text)` pinned it on the
-    raw leaf. The label and the buffer stay one baked-together `value`
-    (`TextField` takes a single plain string, no separate label slot of
-    its own) -- same as the raw leaf's one-line `lines` list."""
+    does). `selection` is `(cursor, anchor)` in **byte offsets** into
+    `value` (quadraui's own `TextField` doc), not characters, so the
+    caret is pinned with `len(text.encode("utf-8"))` -- the same end-of-
+    buffer place `cursor_col=len(text)` pinned it on the raw leaf, but
+    correct for non-ASCII text too. The label and the buffer stay one
+    baked-together `value` (`TextField` takes a single plain string, no
+    separate label slot of its own) -- same as the raw leaf's one-line
+    `lines` list."""
     label = "Filter" if fm.edit_mode == "filter" else "Rename"
     text = f"{label}: {fm.edit_text}"
-    return TextField(text, id="fm:edit", selection=(len(text), None), has_focus=True)
+    return TextField(
+        text, id="fm:edit", selection=(len(text.encode("utf-8")), None), has_focus=True
+    )

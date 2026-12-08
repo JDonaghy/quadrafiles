@@ -10,6 +10,7 @@ from conftest import find_row as _find_row
 
 from quadrafiles import FileManager
 from quadrafiles.app import DELETE_KEY, ENTER_KEY, UNDO_SUPPORTED, _key_event, ensure_loaded
+from quadrafiles.views import chrome
 
 ESCAPE_KEY = {"Named": "Escape"}
 BACKSPACE_KEY = {"Named": "Backspace"}
@@ -279,6 +280,29 @@ def test_f2_renaming_a_folder_updates_children_paths_too(sample_tree):
     assert gamma.children is not None
     child = gamma.children[0]
     assert child.path == sample_tree / "gamma" / "notes.txt"
+
+
+def test_f2_rename_with_a_non_ascii_name_paints_the_caret_at_the_end(sample_tree):
+    """`TextField.selection` is `(cursor, anchor)` in **byte** offsets, not
+    characters (quadraui's own `TextField` doc) -- a buffer with a non-ASCII
+    character must still pin the caret past its last byte, not its last
+    *character*, or the painted caret lands short of where typing actually
+    appends (`edit_leaf`'s own doc)."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_file(fm, "readme.txt")
+
+    fm.step(_key_event(F2_KEY))
+    for _ in range(len("readme.txt")):
+        fm.step(_key_event(BACKSPACE_KEY))
+    _type(fm, "café")  # "é" is one character, two UTF-8 bytes
+    assert fm.edit_text == "café"
+
+    node = chrome.edit_leaf(fm)
+    wire = node.build(node.id, {})
+    text = f"Rename: {fm.edit_text}"
+    assert wire["text_field"]["cursor"] == len(text.encode("utf-8"))
+    assert wire["text_field"]["cursor"] != len(text)  # the character count is wrong
 
 
 def test_f2_rename_moves_the_row_to_its_new_sorted_position(sample_tree):
