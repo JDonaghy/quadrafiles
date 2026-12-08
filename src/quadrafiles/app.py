@@ -561,7 +561,7 @@ _TOOLTIP_HIDE = "hide"
 # filter/rename/search box (`fm:edit`) bakes its own label text straight
 # into the one editable line `chrome.edit_leaf` paints (no separate label
 # field), so giving *it* real focus would hand the engine's own
-# `text_input` editing the whole "Filter: "/"Rename: "-prefixed string,
+# `TextField` editing the whole "Filter: "/"Rename: "-prefixed string,
 # not just the part after the label. With nothing focused at all instead,
 # every key -- typed characters included -- arrives as a plain
 # `KeyPressed` no widget's own `Interactive::handle` claims first, same as
@@ -627,24 +627,15 @@ def _event_key(event: dict) -> str | None:
 
 def _set_fixed_size(leaf, px: int) -> None:
     """Stamps a `Column` child's `size={"Fixed": px}` sibling key onto
-    `leaf`, whichever of the two shapes `_render`'s chrome bars come in:
-    a typed `Node` (`chrome.status_leaf`, a `StatusBar`), whose own
-    `layout` dict `quadraui.app.runtime._walk` merges onto its built wire
-    dict as sibling keys, or a raw wire dict (`_menu_bar`/
-    `chrome.edit_leaf`), which takes `size` as a literal key the same
-    `_walk` pass leaves untouched. `px` must already be in the nominal
-    wire-pixel unit `_fixed_size_px` converts a row-equivalent into --
-    see that function's own doc for why a bare row count doesn't work
-    here the way it does for a `Split`'s `ratio`/`first_min`. Duck-typed
-    on `layout` rather than `isinstance(leaf, quadraui.app.Node)`: this
-    module's own `Node` name is already `fs.Node` (the filesystem
-    model), so importing the wire one too under the same name isn't an
-    option here."""
-    layout = getattr(leaf, "layout", None)
-    if layout is not None:
-        layout["size"] = {"Fixed": px}
-    else:
-        leaf["size"] = {"Fixed": px}
+    `leaf` -- `_render`'s own menu bar (`_menu_bar`'s `MenuBar`) and
+    bottom bar (`chrome.status_leaf`'s `StatusBar`/`chrome.edit_leaf`'s
+    `TextField`), every one a typed `Node` whose own `layout` dict
+    `quadraui.app.runtime._walk` merges onto its built wire dict as
+    sibling keys. `px` must already be in the nominal wire-pixel unit
+    `_fixed_size_px` converts a row-equivalent into -- see that
+    function's own doc for why a bare row count doesn't work here the
+    way it does for a `Split`'s `ratio`/`first_min`."""
+    leaf.layout["size"] = {"Fixed": px}
 
 
 class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
@@ -1773,6 +1764,29 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)
 
+    def _reorder_tabs(self, from_index: int, to_index: int) -> None:
+        """`chrome.tab_bar`'s own `on_reorder`: a tab drag completed
+        (`TabReordered`). Moves every one of the four parallel per-tab
+        lists (`open`, `back`, `forward`, `model.view_modes`) the same way
+        `_close_tab` keeps them in lockstep, then slides `active_tab`
+        along with whichever tab it was pointing at -- the same index
+        math a plain list element move needs regardless of what the
+        element itself is, so the active tab stays the active tab even
+        though its own index just changed under it."""
+        n = len(self.open)
+        if not (0 <= from_index < n) or not (0 <= to_index < n) or from_index == to_index:
+            return
+        for lst in (self.open, self.back, self.forward, self.model.view_modes):
+            lst.insert(to_index, lst.pop(from_index))
+        active = self.active_tab
+        if active == from_index:
+            active = to_index
+        elif from_index < active <= to_index:
+            active -= 1
+        elif to_index <= active < from_index:
+            active += 1
+        self.active_tab = active
+
     def _next_tab(self) -> None:
         """Ctrl-Tab/Ctrl-PageDown/⌘⇧] (`fm:accel:next_tab`): cycle to the
         next tab, wrapping past the last one. A no-op with one tab open."""
@@ -1995,17 +2009,29 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.column_focus_depth = max(0, min(last, current + delta))
         self.table_focus = True
 
+    def _menu_bar_activate(self, item_id: str) -> None:
+        """`chrome._menu_bar`'s own `on_activate`: the engine's callback
+        registry claims every `MenuActivated` for this bar's items ahead
+        of `_handle`/`_dispatch` (`App._dispatch`'s own registry lookup),
+        so -- like `chrome.address_bar`'s `on_segment_click` -- this is
+        the one place that must run the post-dispatch work `_after_event`
+        does (native-chrome priming, the window-title resync, the quit
+        check) that a claimed-by-registry event never reaches any other
+        way."""
+        self._on_menu_activated(item_id)
+        self._after_event()
+
     def _on_menu_activated(self, item_id: str) -> None:
-        """A `MenuActivated` event: an actual menu-bar item was chosen (not
-        a parent whose own click just opens/closes its submenu -- that
-        never reaches the app at all, see `_menu_bar`'s own doc). Every
-        branch reuses the exact handler the context menu/a plain key
-        already calls for the same action -- the menu bar is one more
-        door to it, never a second implementation. Edit > Copy acts on
+        """An actual menu-bar item was chosen (not a parent whose own
+        click just opens/closes its submenu -- that never reaches
+        `on_activate` at all, see `MenuBar`'s own doc). Every branch
+        reuses the exact handler the context menu/a plain key already
+        calls for the same action -- the menu bar is one more door to it,
+        never a second implementation. Edit > Copy acts on
         `_selection_candidates()` (the full selection, #48), same as the
         context menu's own Copy; Edit > Paste can't fire at all while
-        `_menu_bar` left it `disabled` (an empty clipboard), so this never
-        has to re-check that itself."""
+        `chrome._menu_bar` left it disabled (an empty clipboard), so this
+        never has to re-check that itself."""
         if item_id == MENU_FILE_NEW_FOLDER_ID:
             self._new_folder()
         elif item_id == MENU_FILE_NEW_TAB_ID:
@@ -2497,7 +2523,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     # --- filter box, inline rename -------------------------------------------
     #
-    # Both share one bottom-panel text_input (`edit_mode` says which) and one
+    # Both share one bottom-panel `TextField` (`edit_mode` says which) and one
     # key-handling path (`_handle_edit_key`): typed characters/Backspace edit
     # `edit_text` directly (a filter also mirrors every edit into
     # `filter_text` so the listing narrows live), Enter commits, Escape
@@ -2558,12 +2584,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (e.g. the undo toast's button still works while the filter box is
         open).
 
-        `_edit_leaf`'s `text_input` paints `"has_focus": True`, but that's
-        a paint hint only -- this method never gives it the engine's own
-        keyboard focus (it would need its own typed-field builder first,
-        `edit_leaf`'s own doc on why: the label and the buffer are one
-        baked-together line). The `edit_mode` property setter drops real
-        engine focus to *nothing* for as long as this is reachable at all
+        `chrome.edit_leaf`'s `TextField` paints `has_focus=True`, but
+        that's a paint hint only -- this method never gives it the
+        engine's own keyboard focus (`edit_leaf`'s own doc on why: the
+        label and the buffer are one baked-together `value`, and typing/
+        Escape must still reach this hand-rolled path, not the node's
+        own `on_change`/`on_submit`/`on_cancel`). The `edit_mode`
+        property setter drops real engine focus to *nothing* for as
+        long as this is reachable at all
         (`_NO_FOCUS_ID`'s own doc) instead, which is enough: nothing left
         focused means nothing's own `Interactive::handle` -- `DataTable`'s
         type-to-jump included -- claims a key ahead of this method, click
@@ -3449,14 +3477,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # on the TUI, on top of whatever its two panes get (confirmed by
         # counting the real painted screen, same as `_tree_capacity`'s own
         # doc); a plain `Column` never does. `body` (no `size` of its own)
-        # takes whatever's left between them. The filter/rename text_input
-        # needs 3 *rows* (every backend borders it, even TUI, so this is 3
-        # `line_height`s, not 3 `chrome_line_height`s) while `edit_mode` is
-        # set.
+        # takes whatever's left between them. The filter/rename box
+        # (`chrome.edit_leaf`, a typed `TextField`) is the same one
+        # `chrome_line_height`-tall row the status bar it swaps in for
+        # is -- unlike the raw `text_input` leaf it replaced, which every
+        # backend bordered into 3 real rows even on the TUI.
         boxed = self.edit_mode in ("filter", "rename")  # Find types into the address bar's own field
         bottom_leaf = chrome.edit_leaf(self) if boxed else chrome.status_leaf(self)
-        bottom_rows = 3 * self._line_height if boxed else self._chrome_line_height
-        _set_fixed_size(bottom_leaf, _fixed_size_px(bottom_rows, self._line_height))
+        _set_fixed_size(bottom_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         outer = Column(body, bottom_leaf, gap=0.0)
         menu_leaf = _menu_bar(
             sidebar_visible=self.sidebar_visible,
@@ -3465,6 +3493,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             show_hidden=self.show_hidden,
             show_extensions=self.show_extensions,
             view_mode=self.view_mode,
+            on_activate=self._menu_bar_activate,
         )
         _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         return Column(menu_leaf, outer, gap=0.0)
@@ -3473,9 +3502,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """The `on_event` callback given to `App(...)`: the fallback for
         whatever event no typed node's own callback claimed first (a
         global key, a search/fs-watch wake, a raw `DataTable`/`Tree`/
-        `TabBar`/`SplitDividerDragged` event, or the one variant a typed
-        `IconGrid` node leaves unregistered -- `SelectionSet`). A
-        hot-reload wake never reaches here: `self.app`
+        `SplitDividerDragged` event, a `TabActivated`/`TabClosed` that
+        outran `chrome.tab_bar`'s own registration (that branch's own
+        doc), or the one variant a typed `IconGrid` node leaves
+        unregistered -- `SelectionSet`). A hot-reload wake never reaches
+        here: `self.app`
         claims `HOT_RELOAD_WAKE` and calls its own `reload_if_changed()`
         before this fallback would ever run (`App._handle_event`, the
         `quadraui.app.hot_reload` module doc).
@@ -3673,9 +3704,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if "ContextMenuItemActivated" in event:
             self._on_menu_item(event["ContextMenuItemActivated"])
             return
-        if "MenuActivated" in event:
-            self._on_menu_activated(event["MenuActivated"])
-            return
+        # No "MenuActivated" branch here: `chrome._menu_bar` is a typed
+        # `MenuBar` node now, so `App._dispatch`'s own registry claims
+        # every menu-item activation through its `on_activate`
+        # (`_menu_bar_activate`) before this method is ever called.
         if "ToastActionClicked" in event:
             self._on_toast_action(event["ToastActionClicked"])
             return
@@ -3740,10 +3772,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if "RowActivated" in activation:
                 self._on_sidebar_enter()
         elif "TabBar" in event:
-            # `chrome.tab_bar` stays a raw wire dict, not a typed node --
-            # see its own doc on why a registry-based callback here would
-            # silently miss an event synthesized right after a direct
-            # `fm.open` mutation that skipped `fm.step`'s own render.
+            # `chrome.tab_bar` is a typed `quadraui.app.Node` now, and
+            # `App._dispatch`'s own registry claims a `TabActivated`/
+            # `TabClosed`/`TabReordered` through its own `on_activate`/
+            # `on_close`/`on_reorder` before this method is ever called
+            # -- *once that node has actually been rendered*: the detail
+            # pane's own `grid_leaf` only builds `chrome.tab_bar` at all
+            # once a second tab is open (one tab needs no strip), so a
+            # test that opens that second tab directly (`fm._new_tab`,
+            # bypassing `fm.step`'s own render) and pushes a raw
+            # `{"TabBar": [...]}` event right away still lands here --
+            # the registry from the render *before* that tab opened has
+            # no entry for this bar's id at all yet, so `App._dispatch`
+            # reports it unclaimed. A real `TabReordered` can only ever
+            # follow a render that already painted the strip to drag in
+            # the first place, so it has no fallback here; `TabActivated`/
+            # `TabClosed` keep this one, same as before this bar had a
+            # typed `on_activate`/`on_close` of its own to beat it to.
             activation = event["TabBar"][1]
             if "TabActivated" in activation:
                 index = activation["TabActivated"]["index"]
@@ -3759,14 +3804,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # `_UiEventRowsRequested`'s own wire shape.
             rr = event["RowsRequested"]
             self._on_rows_requested(rr["id"], rr["start"], rr["count"])
-        # No "StatusBar" branch here: the address bar, the preview header
-        # and the plain status bar are all a typed `StatusBar` node now
-        # (`chrome.address_bar`/`details.preview_header_leaf`/
-        # `chrome.status_leaf`), so `App`'s own registry-based dispatch
-        # claims every `SegmentClicked` through each one's own
-        # `on_segment_click` before this method is ever called -- see the
-        # module doc's note on replacing `_dispatch`'s string-`action_id`
-        # branches with a callback built right where the segments are.
+        # No "StatusBar"/"Breadcrumbs" branch here: the preview header
+        # and the plain status bar are a typed `StatusBar` node
+        # (`details.preview_header_leaf`/`chrome.status_leaf`); a plain
+        # folder tab's address bar is a typed `Breadcrumbs` beside a
+        # second, search-field-only `StatusBar` (a search tab's own
+        # address bar stays one `StatusBar`, scope toggle included --
+        # `chrome.address_bar`'s own doc on why). `App`'s own registry-
+        # based dispatch claims every `SegmentClicked`/`CrumbClicked`
+        # through each one's own `on_segment_click`/`on_click` before
+        # this method is ever called -- see the module doc's note on
+        # replacing `_dispatch`'s string-`action_id` branches with a
+        # callback built right where the segments are.
         elif "SplitDividerDragged" in event:
             drag = event["SplitDividerDragged"]
             # Only the two body splits are user-resizable; the menu bar and

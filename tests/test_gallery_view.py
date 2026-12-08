@@ -92,7 +92,8 @@ def test_view_menu_items_are_mutually_exclusive(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
 
-    label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    label = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     checked = {i["id"]: i.get("checked", False) for i in items if i["id"] in (MENU_VIEW_LIST_ID, MENU_VIEW_COLUMNS_ID, MENU_VIEW_GALLERY_ID)}
     assert checked == {MENU_VIEW_LIST_ID: False, MENU_VIEW_COLUMNS_ID: False, MENU_VIEW_GALLERY_ID: True}
@@ -108,7 +109,8 @@ def test_as_icons_has_its_own_menu_item(sample_tree):
     from quadrafiles.views.chrome import MENU_VIEW_ICONS_ID
 
     fm = FileManager(sample_tree, width=120, height=30)
-    label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
+    label = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     ids = {i["id"] for i in items}
     assert MENU_VIEW_ICONS_ID in ids

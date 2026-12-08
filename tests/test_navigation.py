@@ -168,7 +168,7 @@ def test_a_breadcrumb_click_jumps_to_that_ancestor(sample_tree):
     fm = FileManager(sample_tree / "alpha", width=160, height=30)
     depth = len(sample_tree.parts) - 1  # crumb 0 is the filesystem root
 
-    fm.step({"StatusBar": ["fm:addr:0", {"SegmentClicked": {"id": f"fm:crumb:{depth}"}}]})
+    fm.step({"Breadcrumbs": ["fm:addr:0", {"CrumbClicked": {"index": depth}}]})
 
     assert fm.cursor.path == sample_tree
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
@@ -176,8 +176,12 @@ def test_a_breadcrumb_click_jumps_to_that_ancestor(sample_tree):
 
 
 def test_the_address_bar_shows_the_path_as_breadcrumbs(sample_tree):
-    """Asserted on the descriptor: pytest's long temp path doesn't fit the
-    bar, which (no breadcrumb primitive yet) clips instead of eliding."""
+    """Asserted on the descriptor `address_bar_segments` still builds for
+    this (`chrome.address_bar`'s own doc on why -- the real render path
+    is a typed `Breadcrumbs` now, but this helper's `StatusBar`-shaped
+    equivalent is easier to introspect directly): pytest's long temp
+    path doesn't fit the bar, so a screen-text assertion alone couldn't
+    tell a clipped crumb from a missing one."""
     fm = FileManager(sample_tree / "alpha", width=120, height=30)
     segments = chrome.address_bar_segments(fm, fm.cursor)["left_segments"]
     crumbs = [s["text"].strip() for s in segments if s["text"] != "›"]

@@ -88,8 +88,14 @@ def test_selecting_a_valid_image_builds_a_real_image_leaf(sample_tree):
 
     _activate_child(fm, "photo.png")
 
-    assert "image" in fm._preview_leaf, f"expected an image leaf: {fm._preview_leaf}"
-    image = fm._preview_leaf["image"]
+    leaf = fm._preview_leaf
+    # Typed `quadraui.app.Image` node now (JDonaghy/quadraui#3090);
+    # `.build(leaf.id, {})` is the same wire dict a real render would
+    # build from it, so this is the direct-call equivalent of indexing
+    # the old raw `image` dict.
+    wire = leaf.build(leaf.id, {})
+    assert "image" in wire, f"expected an image leaf: {wire}"
+    image = wire["image"]
     assert image["source"] == {"Path": str(png_path)}
     assert image["fit"] == "Contain"
     assert "image/png" in image["fallback_text"]

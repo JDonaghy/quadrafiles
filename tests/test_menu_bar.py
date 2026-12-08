@@ -48,6 +48,15 @@ def _alt(char: str) -> dict:
     }
 
 
+def _menu_bar_wire(**kwargs) -> dict:
+    """`_menu_bar(**kwargs)` is a typed `quadraui.app.MenuBar` node now,
+    not subscriptable -- `node.build(node.id, {})` is the same wire dict
+    `quadraui.app.runtime._walk` would build from it in a real render, so
+    this is the direct-call equivalent of indexing the old raw dict."""
+    node = _menu_bar(**kwargs)
+    return node.build(node.id, {})
+
+
 def _focus_menu_bar(fm: FileManager) -> None:
     """`Tab`, once, from a fresh session -- the installed quadraui build's
     own `MenuBar` is a widget-contract `Interactive` widget now, and its
@@ -109,14 +118,14 @@ def test_file_new_tab_opens_a_second_tab_on_the_same_folder(sample_tree):
 
 def test_edit_paste_is_disabled_with_an_empty_clipboard(sample_tree):
     fm = FileManager(sample_tree)
-    label = _menu_bar(sidebar_visible=fm.sidebar_visible, preview_visible=fm.preview_visible, has_clipboard=False)
+    label = _menu_bar_wire(sidebar_visible=fm.sidebar_visible, preview_visible=fm.preview_visible, has_clipboard=False)
     all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     paste_item = next(i for i in all_items if i["id"] == MENU_EDIT_PASTE_ID)
     assert paste_item["disabled"] is True
 
 
 def test_edit_paste_is_enabled_once_something_is_copied():
-    label = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=True)
+    label = _menu_bar_wire(sidebar_visible=True, preview_visible=False, has_clipboard=True)
     all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
     paste_item = next(i for i in all_items if i["id"] == MENU_EDIT_PASTE_ID)
     assert paste_item.get("disabled", False) is False
@@ -176,7 +185,7 @@ def test_choosing_hide_sidebar_hides_it_and_flips_its_own_label(sample_tree):
     # and misbehave. Irrelevant to a real session (nothing here ever
     # synthesizes `MenuActivated` directly), but real enough in a test to
     # check the built descriptor instead of the live screen for this one.
-    label = _menu_bar(
+    label = _menu_bar_wire(
         sidebar_visible=fm.sidebar_visible,
         preview_visible=fm.preview_visible,
         has_clipboard=bool(fm._clipboard),
