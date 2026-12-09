@@ -12,13 +12,15 @@ license = { text = "MIT" }
 authors = [{ name = "John Donaghy" }]
 keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 
-# quadraui-py is on PyPI as `quadraui`; 0.16.0 picks up the 0.12 through 0.16
-# changes from quadraui's CHANGELOG. Prebuilt wheels: macOS/Windows (native
-# window + TUI) and Linux (native + TUI on x86_64 with glibc 2.39+, per
-# quadraui#3081; other Linux targets are TUI-only until built from source
-# with the `gtk` feature).
+# quadraui-py is on PyPI as `quadraui`; 0.17.0 picks up the 0.12 through 0.17
+# changes from quadraui's CHANGELOG, including TreeTable's selected_ids/
+# selection_mode/striped/items_window + SelectionSet/ContextMenuRequested/
+# ColumnResized app-layer bindings (quadraui#3291/#3295). Prebuilt wheels:
+# macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
+# glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
+# built from source with the `gtk` feature).
 dependencies = [
-    "quadraui==0.16.0",
+    "quadraui==0.17.0",
 ]
 
 [project.optional-dependencies]
