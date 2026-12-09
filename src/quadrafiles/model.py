@@ -101,10 +101,7 @@ class Model:
     # focus_idx)` for the slice of the active tab's own (memoized,
     # filtered+sorted) row list last sent to the engine as
     # `DataTable.items_window`, or `None` before the first one's ever been
-    # built. Currently never written: "list" is always `_tree_grid_leaf`'s
-    # `TreeTable` now (#149), which has no `items_window` to send yet --
-    # see that function's own doc. Left in place, not removed, for whenever
-    # it does. `key` is the same cache key `views.details._row_list` memoizes
+    # built. `key` is the same cache key `views.details._row_list` memoizes
     # against (folder identity, its children list's identity, sort, filter
     # -- compared with `views.details._row_list_key_matches`, never `==`)
     # -- a mismatch means something that changes what index a row sits at
@@ -139,14 +136,12 @@ class Model:
     show_hidden: bool = False
     show_extensions: bool = True
 
-    # Which layout each open tab paints as (#50, #129, #49, #149): "list"
-    # (the sortable details grid, a `TreeTable` whose directory rows
-    # expand in place -- `views.details._tree_grid_leaf`, Finder's own
-    # "as List"), "icons" (a wrapping grid of tiles --
-    # `views.details.icon_grid_table`, Finder's own default "as Icons"),
-    # "columns" (Miller columns -- `views.columns.columns_pane`) or
-    # "gallery" (a large preview over a thumbnail filmstrip --
-    # `views.gallery.gallery_pane`). One entry per
+    # Which layout each open tab paints as (#50, #129, #49): "list" (the
+    # sortable details `data_table`, Finder's "as List"), "icons" (a
+    # wrapping grid of tiles -- `views.details.icon_grid_table`,
+    # Finder's own default "as Icons"), "columns" (Miller columns --
+    # `views.columns.columns_pane`) or "gallery" (a large preview over a
+    # thumbnail filmstrip -- `views.gallery.gallery_pane`). One entry per
     # open tab -- the third parallel list alongside `open`/`back`/
     # `forward` above, same index convention (`_new_tab` inserts "list"
     # at the new tab's own index; `_close_tab` deletes it the same way)
