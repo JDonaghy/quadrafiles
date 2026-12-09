@@ -1,12 +1,11 @@
-"""Black-box coverage for the disclosure-triangle details grid (#132/#144/
-#149): "list" -- the only grid mode left, Finder's real list view -- paints
-the details grid as a `quadraui.app.TreeTable`, so a folder's own row can
-expand in place (▸/▾, Right/Left, a lazy `has_children` hint feeding
-`ChildrenRequested`) with folders-first, per-level sorting -- while Enter
-still navigates into a folder the same way it always has. `fs.Node.expanded`
-is the one piece of state this app keeps of its own across renders;
-everything else (which row holds the engine's own cursor, scroll) lives in
-the widget itself.
+"""Black-box coverage for the disclosure-triangle details grid (#132/#144):
+View > as Outline paints the details grid as a `quadraui.app.TreeTable`,
+so a folder's own row can expand in place (▸/▾, Right/Left, a lazy
+`has_children` hint feeding `ChildrenRequested`) with folders-first, per-
+level sorting -- while Enter still navigates into a folder the same way it
+always has. `fs.Node.expanded` is the one piece of state this app keeps
+of its own across renders; everything else (which row holds the engine's
+own cursor, scroll) lives in the widget itself.
 
 Keyboard-driven, the same convention `tests/test_grid_arrows.py` already
 established: `FileManager.__init__` gives the grid real engine focus from
@@ -17,6 +16,14 @@ from pathlib import Path
 
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, ENTER_KEY, LEFT_KEY, RIGHT_KEY, _key_event
+from quadrafiles.views.chrome import MENU_VIEW_LIST_ID, MENU_VIEW_OUTLINE_ID
+
+
+def _outline(fm: FileManager) -> FileManager:
+    """Switch `fm`'s active tab into View > as Outline through the real
+    menu item, the same path a user takes."""
+    fm.step({"MenuActivated": MENU_VIEW_OUTLINE_ID})
+    return fm
 
 
 def _make_outline_tree(root: Path) -> None:
@@ -35,7 +42,7 @@ def _make_outline_tree(root: Path) -> None:
 
 def test_right_expands_the_selected_folder_with_indented_children_and_a_down_chevron(tmp_path):
     _make_outline_tree(tmp_path)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
 
     fm.step(_key_event(DOWN_KEY))  # folders sort first -- this selects alpha
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
@@ -56,7 +63,7 @@ def test_right_expands_the_selected_folder_with_indented_children_and_a_down_che
 
 def test_left_collapses_an_expanded_folder(tmp_path):
     _make_outline_tree(tmp_path)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
     fm.step(_key_event(DOWN_KEY))
     fm.step(_key_event(RIGHT_KEY))
     assert "inside.txt" in fm.app.screen()
@@ -70,7 +77,7 @@ def test_left_collapses_an_expanded_folder(tmp_path):
 
 def test_enter_still_navigates_into_the_folder_without_needing_to_expand_it_first(tmp_path):
     _make_outline_tree(tmp_path)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
     fm.step(_key_event(DOWN_KEY))  # alpha, never expanded
     assert fm.cursor.subdirs()[0].expanded is False
 
@@ -83,7 +90,7 @@ def test_enter_still_navigates_into_the_folder_without_needing_to_expand_it_firs
 
 def test_children_load_lazily_and_only_once(tmp_path):
     _make_outline_tree(tmp_path)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
     fm.step(_key_event(DOWN_KEY))
     alpha = fm.cursor.subdirs()[0]
     assert alpha.children is None, "a lazy branch starts unread"
@@ -106,7 +113,7 @@ def test_size_sort_reorders_within_the_expanded_level_only_and_keeps_folders_fir
     (tmp_path / "sub" / "big.txt").write_bytes(b"x" * 5000)
     (tmp_path / "aaa_top.txt").write_bytes(b"x")
     (tmp_path / "zzz_top_big.txt").write_bytes(b"x" * 20000)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
     fm.step(_key_event(DOWN_KEY))  # sub (folders sort first)
     fm.step(_key_event(RIGHT_KEY))  # expand it
 
@@ -132,7 +139,7 @@ def test_size_sort_reorders_within_the_expanded_level_only_and_keeps_folders_fir
 
 def test_selecting_a_row_inside_an_expanded_folder_updates_the_preview(tmp_path):
     _make_outline_tree(tmp_path)
-    fm = FileManager(tmp_path, width=100, height=30)
+    fm = _outline(FileManager(tmp_path, width=100, height=30))
     fm.step(_key_event(DOWN_KEY))  # alpha
     fm.step(_key_event(RIGHT_KEY))  # expand it
     fm.step(_key_event(DOWN_KEY))  # move onto alpha's own first child
@@ -143,20 +150,25 @@ def test_selecting_a_row_inside_an_expanded_folder_updates_the_preview(tmp_path)
 
 
 def test_a_truly_empty_folder_paints_the_placeholder_with_no_chevron(tmp_path):
-    fm = FileManager(tmp_path, width=100, height=30)  # tmp_path itself has nothing in it
+    fm = _outline(FileManager(tmp_path, width=100, height=30))  # tmp_path itself has nothing in it
 
     screen = fm.app.screen()
     assert "(empty folder)" in screen
     assert "▸" not in screen and "▾" not in screen
 
 
-def test_list_is_the_only_grid_mode_now_with_no_outline_toggle_left(tmp_path):
-    """#149: "list" is unconditionally the `TreeTable` grid -- there is no
-    opt-in "View > as Outline" mode left to switch into or back out of."""
+def test_list_view_is_still_the_flat_table_and_outline_toggles_back_to_it(tmp_path):
     _make_outline_tree(tmp_path)
     fm = FileManager(tmp_path, width=100, height=30)
+    assert "▸" not in fm.app.screen(), "the default list view has no disclosure chevrons"
 
+    _outline(fm)
+    assert fm.view_mode == "outline"
+    assert "▸ alpha" in fm.app.screen()
+
+    fm.step({"MenuActivated": MENU_VIEW_LIST_ID})
     assert fm.view_mode == "list"
-    assert "▸ alpha" in fm.app.screen(), "the default list view already has disclosure chevrons"
+    screen = fm.app.screen()
+    assert "alpha" in screen and "▸" not in screen
     fm.step(_key_event(DOWN_KEY))
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
