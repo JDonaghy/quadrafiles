@@ -31,13 +31,18 @@ def _config_dir(platform: str | None = None, home: Path | None = None) -> Path:
     `home` parameter pair, so a test can pick either without monkeypatching
     `sys.platform`/`Path.home`/`os.environ` globally."""
     platform = platform or sys.platform
+    # An explicit `home` pins the whole path under it; only the real home
+    # directory defers to the environment's own override (`APPDATA` /
+    # `XDG_CONFIG_HOME`), so a caller-supplied `home` is never silently
+    # replaced by whatever this machine's environment happens to set.
+    use_env = home is None
     home = home or Path.home()
     if platform == "darwin":
         return home / "Library" / "Application Support" / "quadrafiles"
     if platform == "win32":
-        base = os.environ.get("APPDATA")
+        base = os.environ.get("APPDATA") if use_env else None
         return Path(base) / "quadrafiles" if base else home / "AppData" / "Roaming" / "quadrafiles"
-    base = os.environ.get("XDG_CONFIG_HOME")
+    base = os.environ.get("XDG_CONFIG_HOME") if use_env else None
     return Path(base) / "quadrafiles" if base else home / ".config" / "quadrafiles"
 
 
