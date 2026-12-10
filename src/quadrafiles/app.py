@@ -66,9 +66,14 @@ key focus -- the file list (the default), or the sidebar:
   Delete       trash every selected row -- after a Cancel/Delete confirm
                dialog -- and show one toast whose Undo button puts them
                all back
-  Ctrl+Z       undo the last trash (same as the toast's own Undo button) --
-               mac has no programmatic Trash listing to restore from, so
-               this is a no-op there (`UNDO_SUPPORTED`'s own doc)
+  Ctrl+Z       Undo: rename, new folder, duplicate, paste, and move to
+               trash (same stack the toast's own Undo button uses) each
+               push one named step; mac has no programmatic Trash listing
+               to restore from yet, so undoing a trash there shows a
+               "Can't Undo" dialog instead of a silent no-op
+               (`UNDO_SUPPORTED`'s own doc)
+  Ctrl+Y       Redo: re-applies whatever Ctrl+Z (or the toast's own Undo
+               button) just undid
   Menu, Shift+F10   open a context menu (Open / Reveal / Get Info / Rename /
                Duplicate / Copy / New Folder / Paste once something has
                been Copied / Add to Sidebar or Remove from Sidebar on a
@@ -372,6 +377,8 @@ from .views.chrome import (
     MENU_EDIT_COPY_ID,
     MENU_EDIT_ID,
     MENU_EDIT_PASTE_ID,
+    MENU_EDIT_REDO_ID,
+    MENU_EDIT_UNDO_ID,
     MENU_FILE_FIND_ID,
     MENU_FILE_ID,
     MENU_FILE_NEW_FOLDER_ID,
@@ -795,12 +802,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # place (#75). Never true across two different renames: either
         # branch `_commit_edit` takes resets it immediately.
         self._hidden_rename_confirmed = False
-        # The trashed node(s) an `Undo` click may put back, consumed on use:
-        # a second restore of the same path has nothing left to find and fails
-        # inside the event pump, where this app cannot catch it. A `list[Node]`
-        # after a multi-row `_trash_many` (#48), a plain `Node` after a
-        # single-row `_trash`.
-        self._undo_target: Node | list[Node] | None = None
         self._toast_seq = 0  # makes each toast's id unique
         # Tray's `Quit` item (C13), and `_request_quit` (Ctrl-Q/⌘Q,
         # `fm:accel:quit`), can't raise `_Quit` themselves -- that
@@ -1284,6 +1285,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @_clipboard.setter
     def _clipboard(self, value: list[Node]) -> None:
         self.model.clipboard = value
+
+    @property
+    def undo_stack(self) -> list:
+        return self.model.undo_stack
+
+    @property
+    def redo_stack(self) -> list:
+        return self.model.redo_stack
 
     @property
     def show_hidden(self) -> bool:
@@ -2167,6 +2176,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._open()
         elif item_id == MENU_FILE_FIND_ID:
             self._start_search()
+        elif item_id == MENU_EDIT_UNDO_ID:
+            self._undo()
+        elif item_id == MENU_EDIT_REDO_ID:
+            self._redo()
         elif item_id == MENU_EDIT_COPY_ID:
             self._copy_many(self._selection_candidates())
         elif item_id == MENU_EDIT_PASTE_ID:
@@ -3998,6 +4011,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             sidebar_visible=self.sidebar_visible,
             preview_visible=self.preview_visible,
             has_clipboard=bool(self._clipboard),
+            undo_label=self._undo_label(),
+            redo_label=self._redo_label(),
             show_hidden=self.show_hidden,
             show_extensions=self.show_extensions,
             view_mode=self.view_mode,

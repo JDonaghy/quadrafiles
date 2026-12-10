@@ -57,6 +57,8 @@ MENU_FILE_NEW_FOLDER_ID = "file:new_folder"
 MENU_FILE_NEW_TAB_ID = "file:new_tab"
 MENU_FILE_FIND_ID = "file:find"
 MENU_EDIT_ID = "menu:edit"
+MENU_EDIT_UNDO_ID = "edit:undo"
+MENU_EDIT_REDO_ID = "edit:redo"
 MENU_EDIT_COPY_ID = "edit:copy"
 MENU_EDIT_PASTE_ID = "edit:paste"
 MENU_VIEW_ID = "menu:view"
@@ -80,6 +82,8 @@ def _menu_bar(
     sidebar_visible: bool,
     preview_visible: bool,
     has_clipboard: bool,
+    undo_label: str | None = None,
+    redo_label: str | None = None,
     show_hidden: bool = False,
     show_extensions: bool = True,
     view_mode: str = "list",
@@ -106,7 +110,12 @@ def _menu_bar(
     from the chord that actually fires it. `None` where a command has no
     chord in this context (`MenuItem`'s own `key_equivalent` is `Optional`
     -- a bare `None` here paints no hint at all, same as the keyword being
-    omitted). `show_hidden`/`show_extensions` (#75) default to `Model`'s
+    omitted). `undo_label`/`redo_label` (#78) are `fm._undo_label()`/
+    `fm._redo_label()` -- already "Undo <name of the action>"/"Redo <name
+    of the action>" or `None`, so this just picks the fallback text and
+    `enabled` for whichever of those a direct caller leaves unset, the
+    same "nothing to show yet" default a fresh session's empty stacks
+    would give. `show_hidden`/`show_extensions` (#75) default to `Model`'s
     own defaults so a direct caller that doesn't pass them still gets the
     label a fresh session would show; "Show Filename Extensions" has no
     chord of its own to show (unlike "Show Hidden Files", which reuses
@@ -142,6 +151,18 @@ def _menu_bar(
             Menu(
                 "&Edit",
                 [
+                    MenuItem(
+                        _styled_text(undo_label or "Undo"),
+                        id=MENU_EDIT_UNDO_ID,
+                        enabled=undo_label is not None,
+                        key_equivalent=keymap.key_equivalent("fm:accel:undo"),
+                    ),
+                    MenuItem(
+                        _styled_text(redo_label or "Redo"),
+                        id=MENU_EDIT_REDO_ID,
+                        enabled=redo_label is not None,
+                        key_equivalent=keymap.key_equivalent("fm:accel:redo"),
+                    ),
                     MenuItem(
                         _styled_text("Copy"),
                         id=MENU_EDIT_COPY_ID,
