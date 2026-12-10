@@ -62,6 +62,38 @@ def test_browse_step_shows_every_top_level_entry(tmp_path):
         assert name in svg_text, f"{name!r} missing from browse.svg"
 
 
+def test_tour_neither_reads_nor_writes_the_real_settings_file(tmp_path):
+    """The tour's quick-look step opens the preview pane; if that were saved
+    to this machine's own settings file, the next run's browse frame would
+    restore it and lose rows. A pre-seeded settings file under the config
+    home is left byte-for-byte alone, and its layout is not applied."""
+    import os
+
+    config_home = tmp_path / "config"
+    real_settings = config_home / "quadrafiles" / "settings.json"
+    real_settings.parent.mkdir(parents=True)
+    seeded = '{"preview_visible": true, "ratio": 0.6}'
+    real_settings.write_text(seeded)
+    out_dir = tmp_path / "out"
+    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(config_home)}
+
+    for _ in range(2):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--out", str(out_dir)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+
+    assert real_settings.read_text() == seeded
+    svg_text = (out_dir / "browse.svg").read_text()
+    assert "No file selected." not in svg_text  # no restored preview pane
+    for name in (*cs.DEMO_FOLDER_CHILDREN, *cs.DEMO_FILES):
+        assert name in svg_text, f"{name!r} missing from browse.svg"
+
+
 def test_quick_look_step_shows_the_previewed_files_content(tmp_path):
     """The preview pane's whole point: the selected file's own text shows up
     next to the listing, not just its name."""

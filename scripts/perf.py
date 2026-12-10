@@ -73,6 +73,7 @@ def main() -> None:
     args = parser.parse_args()
 
     root = Path(tempfile.mkdtemp(prefix="quadrafiles-perf-"))
+    settings_dir = Path(tempfile.mkdtemp(prefix="quadrafiles-perf-settings-"))
     try:
         print(f"building {args.files} files in {root} ...")
         t0 = time.perf_counter()
@@ -80,7 +81,15 @@ def main() -> None:
         print(f"  tree built in {(time.perf_counter() - t0):.3f}s")
 
         t0 = time.perf_counter()
-        fm = FileManager(root, width=args.width, height=args.height, sections=[])
+        # A settings file outside the synthetic tree (so it isn't counted as
+        # one of its files) and outside this machine's real config.
+        fm = FileManager(
+            root,
+            width=args.width,
+            height=args.height,
+            sections=[],
+            settings_path=settings_dir / "settings.json",
+        )
         construct_s = time.perf_counter() - t0
         print(f"FileManager(...) (load_children) : {construct_s * 1000:.1f} ms")
 
@@ -102,6 +111,7 @@ def main() -> None:
             f"max {max(down_ms):.2f} ms"
         )
     finally:
+        shutil.rmtree(settings_dir, ignore_errors=True)
         if args.keep_tree:
             print(f"left the synthetic tree at {root}")
         else:
