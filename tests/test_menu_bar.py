@@ -1,34 +1,41 @@
-"""Black-box tests for the menu bar (Finder-parity VISION.md backlog item):
-File (New Folder, New Tab), Edit (Copy, Paste), View (Hide/Show Sidebar,
-Hide/Show Preview, each item's own label flipping with the state it
-toggles), and Window (Close Tab) -- every item reusing an action the
-context menu/a plain key already backs, see `app.py`'s "chrome: menu bar"
-section doc for the full rationale. Driven headlessly through
-`FileManager.step`, same as every other feature tranche -- that doc also
-covers how little of the open/close/Alt-mnemonic/arrow-key interaction
-this app actually has to handle itself."""
+"""Black-box tests for the full File/Edit/View/Go/Window/Help menu bar
+(#85), built from the `keymap.COMMANDS` table (#70): every item reuses an
+action the context menu/a plain key already backs, see `views/chrome.py`'s
+"chrome: menu bar" section doc for the full rationale. Driven headlessly
+through `FileManager.step`, same as every other feature tranche -- that
+doc also covers how little of the open/close/Alt-mnemonic/arrow-key/F10
+interaction this app actually has to handle itself."""
 
 from pathlib import Path
 
 from conftest import click as _click
 from conftest import find_row as _find_row
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, keymap
 from quadrafiles.app import (
     ENTER_KEY,
     MENU_EDIT_COPY_ID,
     MENU_EDIT_PASTE_ID,
+    MENU_FILE_CLOSE_TAB_ID,
+    MENU_FILE_DUPLICATE_ID,
+    MENU_FILE_GET_INFO_ID,
     MENU_FILE_NEW_FOLDER_ID,
     MENU_FILE_NEW_TAB_ID,
+    MENU_FILE_RENAME_ID,
+    MENU_FILE_TRASH_ID,
+    MENU_GO_ENCLOSING_FOLDER_ID,
+    MENU_GO_HOME_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
-    MENU_WINDOW_CLOSE_TAB_ID,
+    MENU_WINDOW_NEXT_TAB_ID,
     _key_event,
     _menu_bar,
 )
 
 TAB_KEY = {"Named": "Tab"}
 LEFT_KEY = {"Named": "Left"}
+RIGHT_KEY = {"Named": "Right"}
+F10_KEY = {"Named": {"F": 10}}
 
 
 def _open_root_tab(fm: FileManager) -> None:
@@ -57,6 +64,13 @@ def _menu_bar_wire(**kwargs) -> dict:
     return node.build(node.id, {})
 
 
+def _menu_bar_items(wire: dict) -> list[dict]:
+    """Every item from every top-level menu in `wire`, flattened -- the
+    shared lookup every "is this one item disabled/checked" test below
+    reads from."""
+    return [i for menu in wire["menu_bar"]["items"] for i in menu["submenu"] if i.get("id")]
+
+
 def _focus_menu_bar(fm: FileManager) -> None:
     """`Tab`, once, from a fresh session -- the installed quadraui build's
     own `MenuBar` is a widget-contract `Interactive` widget now, and its
@@ -71,22 +85,35 @@ def _focus_menu_bar(fm: FileManager) -> None:
     fm.step(_key_event(TAB_KEY))
 
 
-def test_the_menu_bar_shows_all_four_labels(sample_tree):
+def test_the_menu_bar_shows_file_edit_view_go_and_help(sample_tree):
+    """Every context gets these five -- Window is the one menu that's
+    conditional (`test_a_simulated_linux_host_has_no_window_menu` below)."""
     fm = FileManager(sample_tree)
     screen = fm.app.screen()
     assert "File" in screen
     assert "Edit" in screen
     assert "View" in screen
-    assert "Window" in screen
+    assert "Go" in screen
+    assert "Help" in screen
 
 
-def test_alt_f_opens_the_file_menu_with_both_items(sample_tree):
+def test_alt_f_opens_the_file_menu_with_every_item(sample_tree):
     fm = FileManager(sample_tree)
     _focus_menu_bar(fm)
     fm.step(_alt("f"))
     screen = fm.app.screen()
-    assert "New Folder" in screen
-    assert "New Tab" in screen
+    for label in (
+        "New Tab",
+        "New Folder",
+        "Open",
+        "Close Tab",
+        "Get Info",
+        "Rename",
+        "Duplicate",
+        "Move to Trash",
+        "Find…",
+    ):
+        assert label in screen
 
 
 def test_file_new_folder_creates_one_in_the_browsed_folder(sample_tree):
@@ -116,18 +143,92 @@ def test_file_new_tab_opens_a_second_tab_on_the_same_folder(sample_tree):
     assert fm.open[1].path == fm.open[0].path
 
 
+def test_file_close_tab_closes_the_active_tab(sample_tree):
+    """Close Tab moved out of the (now macOS-only) Window menu and into
+    File -- Finder's own "Close Window" lives there too."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    fm._open()  # a second tab on the same folder; it becomes active
+    assert len(fm.open) == 2
+
+    fm.step(_alt("f"))
+    fm.step({"MenuActivated": MENU_FILE_CLOSE_TAB_ID})
+
+    assert len(fm.open) == 1
+
+
+def test_file_close_tab_keeps_the_last_tab_open(sample_tree):
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    assert len(fm.open) == 1
+
+    fm.step(_alt("f"))
+    fm.step({"MenuActivated": MENU_FILE_CLOSE_TAB_ID})
+
+    assert len(fm.open) == 1
+    assert "the last tab stays open" in fm.message
+
+
+def test_file_get_info_rename_duplicate_trash_are_disabled_with_nothing_selected(sample_tree):
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    wire = _menu_bar_wire(
+        sidebar_visible=fm.sidebar_visible,
+        preview_visible=fm.preview_visible,
+        has_clipboard=False,
+        fm=fm,
+    )
+    items = _menu_bar_items(wire)
+    for item_id in (MENU_FILE_GET_INFO_ID, MENU_FILE_RENAME_ID, MENU_FILE_DUPLICATE_ID, MENU_FILE_TRASH_ID):
+        item = next(i for i in items if i["id"] == item_id)
+        assert item["disabled"] is True, item_id
+
+
+def test_file_get_info_rename_duplicate_trash_are_enabled_once_a_row_is_selected(sample_tree):
+    (sample_tree / "readme.txt").write_text("hi")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    x, y = _find_row(fm, "readme.txt")
+    _click(fm, x, y)
+
+    wire = _menu_bar_wire(
+        sidebar_visible=fm.sidebar_visible,
+        preview_visible=fm.preview_visible,
+        has_clipboard=False,
+        fm=fm,
+    )
+    items = _menu_bar_items(wire)
+    for item_id in (MENU_FILE_GET_INFO_ID, MENU_FILE_RENAME_ID, MENU_FILE_DUPLICATE_ID, MENU_FILE_TRASH_ID):
+        item = next(i for i in items if i["id"] == item_id)
+        assert item.get("disabled", False) is False, item_id
+
+
+def test_file_trash_moves_the_selected_file_to_trash(sample_tree):
+    (sample_tree / "readme.txt").write_text("hi")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    x, y = _find_row(fm, "readme.txt")
+    _click(fm, x, y)
+
+    fm.step(_alt("f"))
+    fm.step({"MenuActivated": MENU_FILE_TRASH_ID})
+    fm.step(_key_event(ENTER_KEY))  # confirm the trash dialog, same as a real Delete
+
+    assert not (sample_tree / "readme.txt").exists()
+
+
 def test_edit_paste_is_disabled_with_an_empty_clipboard(sample_tree):
     fm = FileManager(sample_tree)
     label = _menu_bar_wire(sidebar_visible=fm.sidebar_visible, preview_visible=fm.preview_visible, has_clipboard=False)
-    all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    paste_item = next(i for i in all_items if i["id"] == MENU_EDIT_PASTE_ID)
+    items = _menu_bar_items(label)
+    paste_item = next(i for i in items if i["id"] == MENU_EDIT_PASTE_ID)
     assert paste_item["disabled"] is True
 
 
 def test_edit_paste_is_enabled_once_something_is_copied():
     label = _menu_bar_wire(sidebar_visible=True, preview_visible=False, has_clipboard=True)
-    all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    paste_item = next(i for i in all_items if i["id"] == MENU_EDIT_PASTE_ID)
+    items = _menu_bar_items(label)
+    paste_item = next(i for i in items if i["id"] == MENU_EDIT_PASTE_ID)
     assert paste_item.get("disabled", False) is False
 
 
@@ -158,6 +259,19 @@ def test_edit_paste_pastes_the_copied_file_into_the_browsed_folder(sample_tree):
     assert (sample_tree / "alpha" / "readme.txt").exists()
 
 
+def test_edit_menu_has_no_cut_select_all_or_copy_as_pathname(sample_tree):
+    """None of the three has landed as a real feature in this app yet
+    (`views/chrome.py`'s own doc) -- the issue's own "items for unlanded
+    features are absent" rule, not a made-up chord."""
+    fm = FileManager(sample_tree)
+    _focus_menu_bar(fm)
+    fm.step(_alt("e"))
+    screen = fm.app.screen()
+    assert "Cut" not in screen
+    assert "Select All" not in screen
+    assert "Copy as Pathname" not in screen
+
+
 def test_alt_v_opens_the_view_menu_with_both_items(sample_tree):
     fm = FileManager(sample_tree)
     _focus_menu_bar(fm)
@@ -165,6 +279,16 @@ def test_alt_v_opens_the_view_menu_with_both_items(sample_tree):
     screen = fm.app.screen()
     assert "Hide Sidebar" in screen
     assert "Show Preview" in screen  # hidden by default; the label says so
+
+
+def test_view_menu_has_a_sort_by_submenu_matching_the_background_context_menu(sample_tree):
+    fm = FileManager(sample_tree)
+    wire = _menu_bar_wire(sidebar_visible=True, preview_visible=False, has_clipboard=False, sort_col=1)
+    view_menu = next(m for m in wire["menu_bar"]["items"] if m["id"] == "menu:view")
+    sort_by = next(i for i in view_menu["submenu"] if i.get("id") == "view:sort_by")
+    sort_items = sort_by["submenu"]
+    assert [i["label"]["spans"][0]["text"] for i in sort_items] == ["Name", "Size", "Modified", "Kind"]
+    assert next(i for i in sort_items if i["id"] == "sort_by:1")["checked"] is True
 
 
 def test_choosing_hide_sidebar_hides_it_and_flips_its_own_label(sample_tree):
@@ -190,8 +314,8 @@ def test_choosing_hide_sidebar_hides_it_and_flips_its_own_label(sample_tree):
         preview_visible=fm.preview_visible,
         has_clipboard=bool(fm._clipboard),
     )
-    all_items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"]]
-    sidebar_item = next(i for i in all_items if i["id"] == MENU_VIEW_SIDEBAR_ID)
+    items = _menu_bar_items(label)
+    sidebar_item = next(i for i in items if i["id"] == MENU_VIEW_SIDEBAR_ID)
     assert sidebar_item["label"]["spans"][0]["text"] == "Show Sidebar"
 
 
@@ -268,25 +392,96 @@ def test_left_at_a_filesystem_root_with_a_hidden_sidebar_still_does_not_move_the
     assert fm.cursor.path == Path(sample_tree.anchor)
 
 
-def test_window_close_tab_closes_the_active_tab(sample_tree):
+# --- Go menu ---------------------------------------------------------------
+
+
+def test_alt_g_opens_the_go_menu_with_every_item(sample_tree):
+    fm = FileManager(sample_tree)
+    _focus_menu_bar(fm)
+    fm.step(_alt("g"))
+    screen = fm.app.screen()
+    for label in ("Back", "Forward", "Enclosing Folder", "Home", "Desktop", "Documents", "Downloads", "Go to Folder…"):
+        assert label in screen
+
+
+def test_f10_opens_file_then_right_reaches_go_which_contains_enclosing_folder(sample_tree):
+    """#85's own acceptance line: `F10` is the keyboard route into the
+    strip (`MenuBar::handle_key`'s own doc) -- it parks the cursor on the
+    leading item without opening it, so `Enter` (Finder/Explorer's own
+    "open the parked item") follows it here, same as a user pressing F10
+    then Enter/Down for real. `Right` then walks the strip one menu at a
+    time, carrying the open state with it once something is open, landing
+    on Go three items after File (File, Edit, View, Go)."""
+    fm = FileManager(sample_tree)
+    _focus_menu_bar(fm)
+
+    fm.step(_key_event(F10_KEY))
+    fm.step(_key_event(ENTER_KEY))
+    assert "New Folder" in fm.app.screen(), "F10 then Enter opens File"
+
+    for _ in range(3):
+        fm.step(_key_event(RIGHT_KEY))
+
+    screen = fm.app.screen()
+    assert "Go" in screen
+    assert "Enclosing Folder" in screen
+
+
+def test_go_enclosing_folder_navigates_up(sample_tree):
+    fm = FileManager(sample_tree)
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_alt("g"))
+    fm.step({"MenuActivated": MENU_GO_ENCLOSING_FOLDER_ID})
+
+    assert fm.cursor.path == sample_tree
+
+
+def test_go_home_navigates_to_the_account_home_directory(sample_tree):
+    fm = FileManager(sample_tree)
+    fm.step(_alt("g"))
+    fm.step({"MenuActivated": MENU_GO_HOME_ID})
+
+    assert fm.cursor.path == Path.home()
+
+
+# --- Window menu (macOS only) -----------------------------------------------
+
+
+def test_a_simulated_linux_host_has_no_window_menu(monkeypatch, sample_tree):
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "gtk")
+    fm = FileManager(sample_tree)
+    assert "Window" not in fm.app.screen()
+
+
+def test_a_tui_only_host_has_no_window_menu(monkeypatch, sample_tree):
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", None)
+    fm = FileManager(sample_tree)
+    assert "Window" not in fm.app.screen()
+
+
+def test_a_simulated_mac_host_shows_the_window_menu_with_tab_cycling(monkeypatch, sample_tree):
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "macos")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
-    fm._open()  # a second tab on the same folder; it becomes active
-    assert len(fm.open) == 2
+    fm._open()
+    fm._open()
+    assert fm.active_tab == 2
 
     fm.step(_alt("w"))
-    fm.step({"MenuActivated": MENU_WINDOW_CLOSE_TAB_ID})
+    fm.step({"MenuActivated": MENU_WINDOW_NEXT_TAB_ID})
 
-    assert len(fm.open) == 1
+    assert fm.active_tab == 0
 
 
-def test_window_close_tab_keeps_the_last_tab_open(sample_tree):
+def test_tui_hints_never_show_a_cmd_glyph(monkeypatch, sample_tree):
+    """A simulated Linux host's own `key_equivalent`s resolve through
+    `keymap.context()` to the `WIN_LINUX` column -- `Ctrl+`/`Alt+` chords,
+    never a `⌘` (Mac-only) glyph anywhere on the painted strip."""
+    monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "gtk")
     fm = FileManager(sample_tree)
-    _open_root_tab(fm)
-    assert len(fm.open) == 1
-
-    fm.step(_alt("w"))
-    fm.step({"MenuActivated": MENU_WINDOW_CLOSE_TAB_ID})
-
-    assert len(fm.open) == 1
-    assert "the last tab stays open" in fm.message
+    _focus_menu_bar(fm)
+    fm.step(_alt("g"))
+    screen = fm.app.screen()
+    assert "⌘" not in screen
+    assert "Alt+Left" in screen or "Ctrl" in screen

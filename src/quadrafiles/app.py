@@ -228,6 +228,8 @@ from quadraui.app import App, Column, Split
 # (tests driving the watcher thread's wake directly) keeps working.
 from quadraui.app.hot_reload import HOT_RELOAD_WAKE
 
+from . import __version__
+
 # The framework-free leaves this module re-exports for backward compat --
 # `fmt.py` (display formatting), `fs.py` (the lazily-scanned model + fs-watch),
 # `search.py` (the search worker), `places.py` (per-OS sidebar places),
@@ -380,10 +382,28 @@ from .views.chrome import (
     MENU_EDIT_PASTE_ID,
     MENU_EDIT_REDO_ID,
     MENU_EDIT_UNDO_ID,
+    MENU_FILE_CLOSE_TAB_ID,
+    MENU_FILE_DUPLICATE_ID,
     MENU_FILE_FIND_ID,
+    MENU_FILE_GET_INFO_ID,
     MENU_FILE_ID,
     MENU_FILE_NEW_FOLDER_ID,
     MENU_FILE_NEW_TAB_ID,
+    MENU_FILE_OPEN_ID,
+    MENU_FILE_RENAME_ID,
+    MENU_FILE_TRASH_ID,
+    MENU_GO_BACK_ID,
+    MENU_GO_DESKTOP_ID,
+    MENU_GO_DOCUMENTS_ID,
+    MENU_GO_DOWNLOADS_ID,
+    MENU_GO_ENCLOSING_FOLDER_ID,
+    MENU_GO_FORWARD_ID,
+    MENU_GO_GOTO_FOLDER_ID,
+    MENU_GO_HOME_ID,
+    MENU_GO_ID,
+    MENU_HELP_ABOUT_ID,
+    MENU_HELP_ID,
+    MENU_HELP_SHORTCUTS_ID,
     MENU_VIEW_COLUMNS_ID,
     MENU_VIEW_EXTENSIONS_ID,
     MENU_VIEW_GALLERY_ID,
@@ -394,7 +414,6 @@ from .views.chrome import (
     MENU_VIEW_OUTLINE_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
-    MENU_WINDOW_CLOSE_TAB_ID,
     MENU_WINDOW_ID,
     MENU_WINDOW_NEXT_TAB_ID,
     MENU_WINDOW_PREV_TAB_ID,
@@ -1534,6 +1553,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._navigate(here.parent, select=here)
         return True
 
+    def _go_to_known_folder(self, path: Path) -> None:
+        """Go > Home/Desktop/Documents/Downloads (#85, `fm:accel:go_home`
+        et al): the exact same `_navigate` any other jump already runs, on
+        one of this account's own well-known folders. Finder/Explorer's Go
+        menu reaches these regardless of whether they're pinned in the
+        sidebar, so this resolves `path` directly rather than searching
+        `self.sections` for a matching `Place`. A no-op (via `_navigate`'s
+        own `is_dir` guard, through `_node_for`'s own `is_dir=False` for a
+        path that doesn't exist) on a machine missing one of these -- same
+        "`keymap.Command.enabled` already greys the menu item out, but a
+        real keyboard chord has no menu to grey out" reasoning `_go_back`/
+        `_go_forward` already have for firing on an empty stack."""
+        self._navigate(self._node_for(path))
+
     def _new_tab(self, node: Node) -> None:
         """Open `node` in a new tab after the active one, and switch to it."""
         ensure_loaded(node, show_hidden=self.show_hidden)
@@ -2049,6 +2082,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             },
         )
 
+    def _show_about(self) -> None:
+        """Help > About quadrafiles (#85): a modal `message_dialog` naming
+        the app and its installed version, the same `_NO_FOCUS_ID`/
+        `show_overlay("message_dialog", ...)` shape `_show_help` already
+        uses -- there's no richer "About box" this app's own issue tracker
+        asks for beyond that."""
+        self.actions.set_focus(_NO_FOCUS_ID)
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": "About quadrafiles",
+                "body": f"quadrafiles {__version__}\nA cross-backend file manager built on quadraui.",
+                "buttons": [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}],
+            },
+        )
+
     def _toggle_preview(self) -> None:
         """The View menu's Hide/Show Preview: show/hide the preview pane
         (its header and content both). `preview_ratio` is left untouched
@@ -2242,6 +2291,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._new_folder()
         elif item_id == MENU_FILE_NEW_TAB_ID:
             self._open()
+        elif item_id == MENU_FILE_OPEN_ID:
+            self._open_table_selection_or_cursor()
+        elif item_id == MENU_FILE_CLOSE_TAB_ID:
+            self._close_tab(self.active_tab)
+        elif item_id == MENU_FILE_GET_INFO_ID:
+            self._request_get_info_many(self._selection_candidates())
+        elif item_id == MENU_FILE_RENAME_ID:
+            self._start_rename(self._delete_candidate())
+        elif item_id == MENU_FILE_DUPLICATE_ID:
+            self._duplicate_many(self._selection_candidates())
+        elif item_id == MENU_FILE_TRASH_ID:
+            self._request_delete_many(self._selection_candidates())
         elif item_id == MENU_FILE_FIND_ID:
             self._start_search()
         elif item_id == MENU_EDIT_UNDO_ID:
@@ -2260,6 +2321,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
             self._toggle_show_extensions()
+        elif item_id.startswith("sort_by:"):
+            # The View menu's own "Sort By" submenu (`chrome._menu_bar`'s
+            # own doc) -- the same column-click resolution the background
+            # context menu's identical submenu already runs through
+            # `_on_menu_item`.
+            self._on_header_clicked(int(item_id[len("sort_by:") :]))
         elif item_id == MENU_VIEW_ICONS_ID:
             self._set_view_mode("icons")
         elif item_id == MENU_VIEW_LIST_ID:
@@ -2270,12 +2337,30 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._set_view_mode("columns")
         elif item_id == MENU_VIEW_GALLERY_ID:
             self._set_view_mode("gallery")
-        elif item_id == MENU_WINDOW_CLOSE_TAB_ID:
-            self._close_tab(self.active_tab)
+        elif item_id == MENU_GO_BACK_ID:
+            self._go_back()
+        elif item_id == MENU_GO_FORWARD_ID:
+            self._go_forward()
+        elif item_id == MENU_GO_ENCLOSING_FOLDER_ID:
+            self._go_up()
+        elif item_id == MENU_GO_HOME_ID:
+            self._go_to_known_folder(Path.home())
+        elif item_id == MENU_GO_DESKTOP_ID:
+            self._go_to_known_folder(Path.home() / "Desktop")
+        elif item_id == MENU_GO_DOCUMENTS_ID:
+            self._go_to_known_folder(Path.home() / "Documents")
+        elif item_id == MENU_GO_DOWNLOADS_ID:
+            self._go_to_known_folder(Path.home() / "Downloads")
+        elif item_id == MENU_GO_GOTO_FOLDER_ID:
+            self._start_goto()
         elif item_id == MENU_WINDOW_NEXT_TAB_ID:
             self._next_tab()
         elif item_id == MENU_WINDOW_PREV_TAB_ID:
             self._prev_tab()
+        elif item_id == MENU_HELP_SHORTCUTS_ID:
+            self._show_help()
+        elif item_id == MENU_HELP_ABOUT_ID:
+            self._show_about()
 
     def _sidebar_entry(self, path: list[int]) -> "PlaceSection | Place | VirtualPlace | None":
         rows, entries = self._sidebar()
@@ -4085,6 +4170,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             show_hidden=self.show_hidden,
             show_extensions=self.show_extensions,
             view_mode=self.view_mode,
+            sort_col=self.sort_col,
+            fm=self,
             on_activate=self._menu_bar_activate,
         )
         _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))

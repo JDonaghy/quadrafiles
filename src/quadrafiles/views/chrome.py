@@ -34,27 +34,40 @@ from __future__ import annotations
 
 import shutil
 
-from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, Node, Row, StatusBar, TextField
+from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, MenuSeparator, Node, Row, StatusBar, TextField
 
 from .. import keymap
 from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..theme import _styled_text
+from .overlays import _SORT_BY_COLUMNS
 
 # --- chrome: menu bar ---------------------------------------------------------
 #
 # Finder has a real menu bar; this app's own `menu_bar` leaf is quadraui's
 # equivalent. Pinned to its own 1-line `first_min` above everything else in
-# the window, including the status bar. Four menus, each wired to an
-# existing action rather than a new one invented to fill a slot -- see
+# the window, including the status bar. File/Edit/View/Go/Window/Help (#85),
+# built from the `keymap.COMMANDS` table (#70) -- every item wired to an
+# existing action rather than a new one invented to fill a slot, see
 # `app.py`'s own "chrome: menu bar" doc for the full rationale (open/close,
 # Alt-mnemonic and arrow-key interaction are all handled internally by the
 # engine's own interaction layer; this app only ever sees `MenuActivated`).
+# Window is macOS-only (`keymap.context() == keymap.MAC`); the other five
+# show in every context. A command whose own feature hasn't landed in this
+# app yet (Cut, Select All, Copy as Pathname, a Status Bar visibility
+# toggle) has no row here at all, same "absent, not a made-up chord" rule
+# `keymap.py`'s own module doc already gives for the command table itself.
 
 MENU_BAR_ID = "fm:menubar"
 MENU_FILE_ID = "menu:file"
 MENU_FILE_NEW_FOLDER_ID = "file:new_folder"
 MENU_FILE_NEW_TAB_ID = "file:new_tab"
+MENU_FILE_OPEN_ID = "file:open"
+MENU_FILE_CLOSE_TAB_ID = "file:close_tab"
+MENU_FILE_GET_INFO_ID = "file:get_info"
+MENU_FILE_RENAME_ID = "file:rename"
+MENU_FILE_DUPLICATE_ID = "file:duplicate"
+MENU_FILE_TRASH_ID = "file:trash"
 MENU_FILE_FIND_ID = "file:find"
 MENU_EDIT_ID = "menu:edit"
 MENU_EDIT_UNDO_ID = "edit:undo"
@@ -71,10 +84,33 @@ MENU_VIEW_LIST_ID = "view:list"
 MENU_VIEW_OUTLINE_ID = "view:outline"
 MENU_VIEW_COLUMNS_ID = "view:columns"
 MENU_VIEW_GALLERY_ID = "view:gallery"
+MENU_GO_ID = "menu:go"
+MENU_GO_BACK_ID = "go:back"
+MENU_GO_FORWARD_ID = "go:forward"
+MENU_GO_ENCLOSING_FOLDER_ID = "go:enclosing_folder"
+MENU_GO_HOME_ID = "go:home"
+MENU_GO_DESKTOP_ID = "go:desktop"
+MENU_GO_DOCUMENTS_ID = "go:documents"
+MENU_GO_DOWNLOADS_ID = "go:downloads"
+MENU_GO_GOTO_FOLDER_ID = "go:goto_folder"
 MENU_WINDOW_ID = "menu:window"
-MENU_WINDOW_CLOSE_TAB_ID = "window:close_tab"
 MENU_WINDOW_NEXT_TAB_ID = "window:next_tab"
 MENU_WINDOW_PREV_TAB_ID = "window:prev_tab"
+MENU_HELP_ID = "menu:help"
+MENU_HELP_SHORTCUTS_ID = "help:shortcuts"
+MENU_HELP_ABOUT_ID = "help:about"
+
+
+def _command_enabled(fm, command_id: str) -> bool:
+    """`keymap.BY_ID[command_id].enabled(fm)` -- `True` when `fm` is `None`,
+    the same "nothing live to ask, assume the fresh-session default"
+    convention `_menu_bar`'s own `undo_label`/`redo_label`/`show_hidden`
+    defaults already follow for a direct caller that only wants the built
+    node's shape, not live state (`tests/test_menu_bar.py`'s own
+    `_menu_bar_wire` helper)."""
+    if fm is None:
+        return True
+    return keymap.BY_ID[command_id].enabled(fm)
 
 
 def _menu_bar(
@@ -87,6 +123,8 @@ def _menu_bar(
     show_hidden: bool = False,
     show_extensions: bool = True,
     view_mode: str = "list",
+    sort_col: int = 0,
+    fm=None,
     on_activate=None,
 ):
     """The typed `quadraui.app.MenuBar` node for `app.py`'s own topmost
@@ -124,121 +162,263 @@ def _menu_bar(
     Columns"/"as Gallery", each `checked` only when it names the active
     tab's own mode, each with its own Cmd/Ctrl-1..4 chord. `view_mode`
     defaults to `Model`'s own default ("list") for the same direct-caller
-    reason `show_hidden`/`show_extensions` do."""
-    return MenuBar(
+    reason `show_hidden`/`show_extensions` do. `sort_col` (#85) feeds the
+    View menu's own "Sort By" submenu, built from the exact same
+    `overlays.sort_by_menu_items` the background context menu already
+    uses, so the two never drift apart. `fm`, unlike every other
+    parameter above, is the live `FileManager` itself rather than one
+    piece of state plucked out of it -- it only ever feeds
+    `_command_enabled`, for the handful of items below whose own
+    `keymap.Command.enabled` this reuses directly rather than threading
+    one more boolean kwarg through for each (Get Info/Rename/Duplicate/
+    Move to Trash/the Go menu's well-known-folder jumps); `None` (a direct
+    caller building the wire dict to inspect its shape, same convention
+    `_menu_bar_wire` in `tests/test_menu_bar.py` relies on) leaves every
+    one of those enabled, the same "nothing to show yet" default
+    `undo_label`/`redo_label` already fall back to."""
+    file_menu = Menu(
+        "&File",
         [
-            Menu(
-                "&File",
-                [
-                    MenuItem(
-                        _styled_text("New Folder"),
-                        id=MENU_FILE_NEW_FOLDER_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:new_folder"),
-                    ),
-                    MenuItem(
-                        _styled_text("New Tab"),
-                        id=MENU_FILE_NEW_TAB_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:new_tab"),
-                    ),
-                    MenuItem(
-                        _styled_text("Find…"),
-                        id=MENU_FILE_FIND_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:search"),
-                    ),
-                ],
-                id=MENU_FILE_ID,
+            MenuItem(
+                _styled_text("New Tab"),
+                id=MENU_FILE_NEW_TAB_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:new_tab"),
             ),
-            Menu(
-                "&Edit",
-                [
-                    MenuItem(
-                        _styled_text(undo_label or "Undo"),
-                        id=MENU_EDIT_UNDO_ID,
-                        enabled=undo_label is not None,
-                        key_equivalent=keymap.key_equivalent("fm:accel:undo"),
-                    ),
-                    MenuItem(
-                        _styled_text(redo_label or "Redo"),
-                        id=MENU_EDIT_REDO_ID,
-                        enabled=redo_label is not None,
-                        key_equivalent=keymap.key_equivalent("fm:accel:redo"),
-                    ),
-                    MenuItem(
-                        _styled_text("Copy"),
-                        id=MENU_EDIT_COPY_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:copy"),
-                    ),
-                    MenuItem(
-                        _styled_text("Paste"),
-                        id=MENU_EDIT_PASTE_ID,
-                        enabled=has_clipboard,
-                        key_equivalent=keymap.key_equivalent("fm:accel:paste"),
-                    ),
-                ],
-                id=MENU_EDIT_ID,
+            MenuItem(
+                _styled_text("New Folder"),
+                id=MENU_FILE_NEW_FOLDER_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:new_folder"),
             ),
-            Menu(
-                "&View",
-                [
-                    MenuItem(
-                        _styled_text("Hide Sidebar" if sidebar_visible else "Show Sidebar"),
-                        id=MENU_VIEW_SIDEBAR_ID,
-                    ),
-                    MenuItem(
-                        _styled_text("Hide Preview" if preview_visible else "Show Preview"),
-                        id=MENU_VIEW_PREVIEW_ID,
-                    ),
-                    MenuItem(
-                        _styled_text("Hide Hidden Files" if show_hidden else "Show Hidden Files"),
-                        id=MENU_VIEW_HIDDEN_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:show_hidden"),
-                    ),
-                    MenuItem(
-                        _styled_text(
-                            "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
-                        ),
-                        id=MENU_VIEW_EXTENSIONS_ID,
-                    ),
-                    MenuItem(
-                        _styled_text("as Icons"),
-                        id=MENU_VIEW_ICONS_ID,
-                        checked=view_mode == "icons",
-                        key_equivalent=keymap.key_equivalent("fm:accel:view_as_icons"),
-                    ),
-                    MenuItem(
-                        _styled_text("as List"),
-                        id=MENU_VIEW_LIST_ID,
-                        checked=view_mode == "list",
-                        key_equivalent=keymap.key_equivalent("fm:accel:view_as_list"),
-                    ),
-                    MenuItem(
-                        _styled_text("as Outline"),
-                        id=MENU_VIEW_OUTLINE_ID,
-                        checked=view_mode == "outline",
-                    ),
-                    MenuItem(
-                        _styled_text("as Columns"),
-                        id=MENU_VIEW_COLUMNS_ID,
-                        checked=view_mode == "columns",
-                        key_equivalent=keymap.key_equivalent("fm:accel:view_as_columns"),
-                    ),
-                    MenuItem(
-                        _styled_text("as Gallery"),
-                        id=MENU_VIEW_GALLERY_ID,
-                        checked=view_mode == "gallery",
-                        key_equivalent=keymap.key_equivalent("fm:accel:view_as_gallery"),
-                    ),
-                ],
-                id=MENU_VIEW_ID,
+            MenuItem(
+                _styled_text("Open"),
+                id=MENU_FILE_OPEN_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:open"),
             ),
+            MenuItem(
+                _styled_text("Close Tab"),
+                id=MENU_FILE_CLOSE_TAB_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:close_tab"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Get Info"),
+                id=MENU_FILE_GET_INFO_ID,
+                enabled=_command_enabled(fm, "fm:accel:get_info"),
+                key_equivalent=keymap.key_equivalent("fm:accel:get_info"),
+            ),
+            MenuItem(
+                _styled_text("Rename"),
+                id=MENU_FILE_RENAME_ID,
+                enabled=_command_enabled(fm, "fm:accel:rename"),
+                key_equivalent=keymap.key_equivalent("fm:accel:rename"),
+            ),
+            MenuItem(
+                _styled_text("Duplicate"),
+                id=MENU_FILE_DUPLICATE_ID,
+                enabled=_command_enabled(fm, "fm:accel:duplicate"),
+                key_equivalent=keymap.key_equivalent("fm:accel:duplicate"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Move to Trash"),
+                id=MENU_FILE_TRASH_ID,
+                enabled=_command_enabled(fm, "fm:accel:trash"),
+                key_equivalent=keymap.key_equivalent("fm:accel:trash"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Find…"),
+                id=MENU_FILE_FIND_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:search"),
+            ),
+        ],
+        id=MENU_FILE_ID,
+    )
+    edit_menu = Menu(
+        "&Edit",
+        [
+            MenuItem(
+                _styled_text(undo_label or "Undo"),
+                id=MENU_EDIT_UNDO_ID,
+                enabled=undo_label is not None,
+                key_equivalent=keymap.key_equivalent("fm:accel:undo"),
+            ),
+            MenuItem(
+                _styled_text(redo_label or "Redo"),
+                id=MENU_EDIT_REDO_ID,
+                enabled=redo_label is not None,
+                key_equivalent=keymap.key_equivalent("fm:accel:redo"),
+            ),
+            MenuSeparator(),
+            # No "Cut" row: this app has no cut-then-move action yet
+            # (`keymap.py`'s own "Commands whose feature has not landed"
+            # doc) -- only Copy/Paste.
+            MenuItem(
+                _styled_text("Copy"),
+                id=MENU_EDIT_COPY_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:copy"),
+            ),
+            MenuItem(
+                _styled_text("Paste"),
+                id=MENU_EDIT_PASTE_ID,
+                enabled=has_clipboard,
+                key_equivalent=keymap.key_equivalent("fm:accel:paste"),
+            ),
+            # No "Select All"/"Copy as Pathname" rows either -- same reason.
+        ],
+        id=MENU_EDIT_ID,
+    )
+    view_menu = Menu(
+        "&View",
+        [
+            MenuItem(
+                _styled_text("Hide Sidebar" if sidebar_visible else "Show Sidebar"),
+                id=MENU_VIEW_SIDEBAR_ID,
+            ),
+            MenuItem(
+                _styled_text("Hide Preview" if preview_visible else "Show Preview"),
+                id=MENU_VIEW_PREVIEW_ID,
+            ),
+            # No "Show/Hide Status Bar" row: the status bar has no
+            # visibility toggle of its own yet (same "absent, not a made-up
+            # chord" rule as Cut/Select All above).
+            MenuItem(
+                _styled_text("Hide Hidden Files" if show_hidden else "Show Hidden Files"),
+                id=MENU_VIEW_HIDDEN_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:show_hidden"),
+            ),
+            MenuItem(
+                _styled_text(
+                    "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
+                ),
+                id=MENU_VIEW_EXTENSIONS_ID,
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Sort By"),
+                id="view:sort_by",
+                # The same `(title, column)` pairs `overlays.
+                # sort_by_menu_items` builds its own "Sort By" submenu
+                # from (the background context menu's), so the two menus'
+                # own column list can never drift apart; `sort_col` (a
+                # plain int, not a live `fm`) is all either one actually
+                # needs to pick `checked`. Typed `MenuItem`s, unlike that
+                # raw-dict sibling -- `MenuBar`'s own `submenu` walker
+                # (`quadraui.app.nodes._menu_item_ids`) reads `.id` off
+                # each entry, which a plain dict doesn't have.
+                submenu=[
+                    MenuItem(_styled_text(title), id=f"sort_by:{col}", checked=sort_col == col)
+                    for title, col in _SORT_BY_COLUMNS
+                ],
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("as Icons"),
+                id=MENU_VIEW_ICONS_ID,
+                checked=view_mode == "icons",
+                key_equivalent=keymap.key_equivalent("fm:accel:view_as_icons"),
+            ),
+            MenuItem(
+                _styled_text("as List"),
+                id=MENU_VIEW_LIST_ID,
+                checked=view_mode == "list",
+                key_equivalent=keymap.key_equivalent("fm:accel:view_as_list"),
+            ),
+            MenuItem(
+                _styled_text("as Outline"),
+                id=MENU_VIEW_OUTLINE_ID,
+                checked=view_mode == "outline",
+            ),
+            MenuItem(
+                _styled_text("as Columns"),
+                id=MENU_VIEW_COLUMNS_ID,
+                checked=view_mode == "columns",
+                key_equivalent=keymap.key_equivalent("fm:accel:view_as_columns"),
+            ),
+            MenuItem(
+                _styled_text("as Gallery"),
+                id=MENU_VIEW_GALLERY_ID,
+                checked=view_mode == "gallery",
+                key_equivalent=keymap.key_equivalent("fm:accel:view_as_gallery"),
+            ),
+        ],
+        id=MENU_VIEW_ID,
+    )
+    go_menu = Menu(
+        "&Go",
+        [
+            MenuItem(
+                _styled_text("Back"),
+                id=MENU_GO_BACK_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:back"),
+            ),
+            MenuItem(
+                _styled_text("Forward"),
+                id=MENU_GO_FORWARD_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:forward"),
+            ),
+            MenuItem(
+                _styled_text("Enclosing Folder"),
+                id=MENU_GO_ENCLOSING_FOLDER_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:enclosing_folder"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Home"),
+                id=MENU_GO_HOME_ID,
+                enabled=_command_enabled(fm, "fm:accel:go_home"),
+                key_equivalent=keymap.key_equivalent("fm:accel:go_home"),
+            ),
+            MenuItem(
+                _styled_text("Desktop"),
+                id=MENU_GO_DESKTOP_ID,
+                enabled=_command_enabled(fm, "fm:accel:go_desktop"),
+                key_equivalent=keymap.key_equivalent("fm:accel:go_desktop"),
+            ),
+            MenuItem(
+                _styled_text("Documents"),
+                id=MENU_GO_DOCUMENTS_ID,
+                enabled=_command_enabled(fm, "fm:accel:go_documents"),
+                key_equivalent=keymap.key_equivalent("fm:accel:go_documents"),
+            ),
+            MenuItem(
+                _styled_text("Downloads"),
+                id=MENU_GO_DOWNLOADS_ID,
+                enabled=_command_enabled(fm, "fm:accel:go_downloads"),
+                key_equivalent=keymap.key_equivalent("fm:accel:go_downloads"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Go to Folder…"),
+                id=MENU_GO_GOTO_FOLDER_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:goto_folder"),
+            ),
+        ],
+        id=MENU_GO_ID,
+    )
+    help_menu = Menu(
+        "&Help",
+        [
+            MenuItem(
+                _styled_text("Keyboard Shortcuts"),
+                id=MENU_HELP_SHORTCUTS_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:help"),
+            ),
+            MenuItem(_styled_text("About quadrafiles"), id=MENU_HELP_ABOUT_ID),
+        ],
+        id=MENU_HELP_ID,
+    )
+    menus = [file_menu, edit_menu, view_menu, go_menu]
+    # Window is macOS only (the issue's own line): Finder's Window menu is
+    # native window management (Minimize/Zoom/tab cycling), which only
+    # means anything once this leaf actually installs into AppKit's own
+    # system menu bar (quadraui#2560) -- WIN_LINUX/TUI never get the row at
+    # all, rather than a Window menu with nothing real behind it.
+    if keymap.context() == keymap.MAC:
+        menus.append(
             Menu(
                 "&Window",
                 [
-                    MenuItem(
-                        _styled_text("Close Tab"),
-                        id=MENU_WINDOW_CLOSE_TAB_ID,
-                        key_equivalent=keymap.key_equivalent("fm:accel:close_tab"),
-                    ),
                     MenuItem(
                         _styled_text("Next Tab"),
                         id=MENU_WINDOW_NEXT_TAB_ID,
@@ -251,11 +431,10 @@ def _menu_bar(
                     ),
                 ],
                 id=MENU_WINDOW_ID,
-            ),
-        ],
-        id=MENU_BAR_ID,
-        on_activate=on_activate,
-    )
+            )
+        )
+    menus.append(help_menu)
+    return MenuBar(menus, id=MENU_BAR_ID, on_activate=on_activate)
 
 
 # --- chrome: tab strip ---------------------------------------------------------

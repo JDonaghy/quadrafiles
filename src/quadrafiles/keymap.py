@@ -96,6 +96,7 @@ letter the same way the rename/filter box would lose it."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -572,6 +573,42 @@ COMMANDS: tuple[Command, ...] = (
         # so it is safe the same way `F2`/`F5`/`F7` already are.
         accelerators=(Accel("fm:accel:help", "F1", (MAC, WIN_LINUX, TUI)),),
         tui=("F1",),
+    ),
+    # The Go menu's own well-known-folder jumps (#85): Finder's real
+    # chords on a mac-native build (Shift-Cmd-H/D/O/L, confirmed against
+    # Finder's own Go menu), nothing on WIN_LINUX/TUI -- Explorer/Nautilus
+    # have no standard-keyboard equivalent the way Ctrl-C/Ctrl-F already
+    # are for Copy/Find, so there's nothing context-specific to give those
+    # two columns (same reasoning `fm:accel:duplicate`'s own mac-only
+    # `cmd+d` already follows). `run`/`enabled` resolve `Path.home()` fresh
+    # on every call rather than once at import time, since `$HOME` can
+    # change between a test's own monkeypatches and a real session's.
+    Command(
+        "fm:accel:go_home",
+        "Home",
+        run=lambda fm: fm._go_to_known_folder(Path.home()),
+        accelerators=(Accel("fm:accel:go_home", "cmd+shift+h", (MAC,)),),
+    ),
+    Command(
+        "fm:accel:go_desktop",
+        "Desktop",
+        run=lambda fm: fm._go_to_known_folder(Path.home() / "Desktop"),
+        enabled=lambda fm: (Path.home() / "Desktop").is_dir(),
+        accelerators=(Accel("fm:accel:go_desktop", "cmd+shift+d", (MAC,)),),
+    ),
+    Command(
+        "fm:accel:go_documents",
+        "Documents",
+        run=lambda fm: fm._go_to_known_folder(Path.home() / "Documents"),
+        enabled=lambda fm: (Path.home() / "Documents").is_dir(),
+        accelerators=(Accel("fm:accel:go_documents", "cmd+shift+o", (MAC,)),),
+    ),
+    Command(
+        "fm:accel:go_downloads",
+        "Downloads",
+        run=lambda fm: fm._go_to_known_folder(Path.home() / "Downloads"),
+        enabled=lambda fm: (Path.home() / "Downloads").is_dir(),
+        accelerators=(Accel("fm:accel:go_downloads", "cmd+alt+l", (MAC,)),),
     ),
     Command(
         "fm:accel:select_tab",
