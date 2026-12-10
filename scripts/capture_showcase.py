@@ -252,7 +252,17 @@ def run_tour(out_dir: Path, *, width: int = 100, height: int = 26) -> list[Path]
     written: list[Path] = []
     try:
         build_demo_tree(demo_dir)
-        fm = FileManager(demo_dir, width=width, height=height, sections=[])
+        # A private settings file beside (not inside) `demo_dir`: the tour
+        # never reads this machine's own persisted tabs/layout, and the
+        # preview pane the quick-look step opens is never restored into the
+        # next run's browse step.
+        fm = FileManager(
+            demo_dir,
+            width=width,
+            height=height,
+            sections=[],
+            settings_path=tmp_parent / "settings.json",
+        )
         h = harness(fm.app)
         try:
             for step in TOUR:
