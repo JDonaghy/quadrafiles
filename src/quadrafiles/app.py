@@ -77,7 +77,11 @@ key focus -- the file list (the default), or the sidebar:
                never on the selection (see `_request_context_menu`'s doc).
                More than one row selected narrows the menu to the actions
                that still make sense for several at once (#48, no Open/
-               Reveal/Rename/New Folder/Paste)
+               Reveal/Rename/New Folder/Paste). Nothing selected opens the
+               background menu instead (New Folder / Paste / Sort By ▸ /
+               View ▸ / Show Hidden / Get Info, all acting on the folder
+               being browsed -- `overlays.background_context_menu_items`'s
+               own doc)
   ⌘⇧N / ^⇧N / F7   new folder in the browsed folder, straight into an inline
                rename, like Finder/Explorer/Nautilus
   ⌘D           duplicate every selected row ("name copy", "name copy 2", ...)
@@ -119,12 +123,16 @@ key focus -- the file list (the default), or the sidebar:
   click a tab / its ×      switch to / close that tab
   click the preview header's × close the preview pane (same as the View
                             menu's own Hide Preview)
-  right-click a details    open its own context menu -- collapses the
-    row                    selection down to just that row first, unless
-                            it's already part of a multi-row selection,
-                            which stays the menu's own target (#48)
-  right-click empty grid   open the context menu for the browsed folder --
-    space                   nothing selected, same menu Menu/Shift+F10 show
+  right-click a details    select it (collapses the selection down to just
+    row                    that row first, unless it's already part of a
+                            multi-row selection, which stays the menu's own
+                            target, #48) and open its own context menu
+                            anchored right at the pointer
+  right-click empty grid   open the background menu (New Folder / Paste /
+    space                   Sort By ▸ / View ▸ / Show Hidden / Get Info for
+                            the folder being browsed) anchored at the
+                            pointer, same menu Menu/Shift+F10 show with
+                            nothing selected
   right-click a pinned     offer "Remove from Sidebar" (#163) -- a no-op
     sidebar row             on a section header or a platform default place
   Alt+F/E/V/W  open the menu bar's File/Edit/View/Window menu (click
@@ -144,11 +152,16 @@ key focus -- the file list (the default), or the sidebar:
 A right-click on a details row resolves into the installed quadraui
 build's own `DataTable/ContextMenuRequested`
 (`_on_row_context_menu_requested`'s own doc): it selects that row and
-opens its context menu, Finder-parity for right-clicking an item. A
-right-click that lands on the grid's own empty space (below/between rows)
-instead reaches `_dispatch` as a bare `MouseUp` (no row to resolve, so no
-`ContextMenuRequested`) and opens the same "nothing selected" menu
-`Menu`/`Shift+F10` do. A right-click on the sidebar tree itself
+opens its context menu right at the pointer's own cell, Finder-parity for
+right-clicking an item. A right-click that lands on the grid's own empty
+space (below/between rows) instead reaches `_dispatch` as a bare
+`MouseUp` (no row to resolve, so no `ContextMenuRequested`) and opens the
+same "nothing selected" background menu `Menu`/`Shift+F10` do, anchored at
+the pointer the same way. SGR mouse reporting carries the right button in
+every modern terminal, so this works the same in the TUI as it does
+native; without mouse reporting, `Menu`/Shift+F10 still fall back to a
+fixed top-left anchor (`_request_context_menu`'s own default). A
+right-click on the sidebar tree itself
 (`views.sidebar.sidebar_leaf`'s own `on_context_menu`, #163) offers
 "Remove from Sidebar" on a pinned favorite row, and nothing on any other
 row -- `_on_sidebar_context_menu`'s own doc.
@@ -2505,7 +2518,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.message = f"opening {child.name} ({human_size(child.size_bytes)})"
             self._open_with_os(child)
 
-    def _on_row_context_menu_requested(self, row_id: str | None) -> None:
+    def _on_row_context_menu_requested(self, row_id: str | None, position: dict) -> None:
         """A details-table `DataTableEvent::ContextMenuRequested` -- a real
         right-click directly on row `row_id` (`DataTable::handle_row_press`'s
         own `RowPress::ContextMenu` branch, resolved from its wire `idx` by
@@ -2517,6 +2530,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         case `_dispatch`'s own `"MouseUp"` branch still handles directly
         (the engine resolves this case into its own `DataTable` event
         instead, with no bare `MouseUp` for this app to see).
+
+        `position` is the pointer's own cell (`{"x": ..., "y": ...}`, the
+        same unit `show_overlay`'s anchor tuple takes elsewhere in this
+        class -- `_on_crumb_menu`'s own doc), not the hardcoded top-left
+        corner the keyboard path (`Menu`/Shift+F10) still falls back to:
+        a real right-click opens its menu right where the pointer landed,
+        Finder/Explorer-style, instead of jumping the menu to a fixed
+        corner of the screen.
 
         Explicit decision for #132: quadraui 0.14.0's
         `TreeTableControllerWireEvent` has no `ContextMenuRequested`
@@ -2537,6 +2558,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         node = self._row_for_id(self.open[self.active_tab], row_id)
         if node is None:
             return
+        anchor = (position.get("x", 0.0), position.get("y", 0.0), 1.0, 1.0)
         # Identity check (`id(node)`), not `node in self.selected_files` --
         # same `Node.__eq__` cost as `grid_leaf`'s highlight and
         # `_selection_candidates`'s own filter, just for one node instead
@@ -2544,10 +2566,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # selection running the dataclass comparison either.
         if len(self.selected_files) > 1 and id(node) in {id(n) for n in self.selected_files}:
             self.table_focus = True
-            self._request_context_menu(list(self.selected_files))
+            self._request_context_menu(list(self.selected_files), anchor=anchor)
         else:
             self._select_detail(row_id)
-            self._request_context_menu([node])
+            self._request_context_menu([node], anchor=anchor)
 
     def _open_table_selection_or_cursor(self) -> None:
         """Enter: the real backends route it straight to `DataTable/
@@ -3343,54 +3365,61 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # does not give.
         self._focus_grid()
 
-    def _request_context_menu(self, nodes: list[Node]) -> None:
-        """Put up a context menu for `nodes` -- the folder being browsed
-        for an empty `nodes` (nothing selected), like a right-click on a
-        listing's empty space (see `_rename`/`_duplicate`/.../`_trash`'s
-        own doc on what each item does). "New Folder" and "Paste" are the
-        two exceptions: they always act on `self.cursor`, not on whatever
-        this menu's own target is, the same way Finder's New Folder/Paste
-        always land in the folder you're looking at, never relative to a
-        selected row -- `_on_menu_item` reaches `_new_folder`/`_paste`
-        themselves for that reason, instead of passing them
-        `self._menu_target`. "Paste" only appears once a `_copy`/
-        `_copy_many` has actually put something in the clipboard, same as
-        Finder graying it out (here: leaving it off) otherwise. Item order
-        keeps "Open"/"Reveal" first, same positions `tests/test_actions.py`
-        already pins down, with the newer items after them and "Move to
-        Trash" still last. "Tags" (#54) is a submenu right after "Get
-        Info", same adjacency real Finder's own context menu has, and only
-        appears at all while `self._tags_supported` -- hidden on
-        Windows/Linux, same "no equivalent metadata" story `_NullTagReader`
-        is for.
+    def _request_context_menu(
+        self, nodes: list[Node], anchor: tuple[float, float, float, float] = (2.0, 2.0, 0.0, 0.0)
+    ) -> None:
+        """Put up a context menu for `nodes` -- Finder's own background
+        menu for an empty `nodes` (nothing selected), like a right-click on
+        a listing's empty space (`overlays.background_context_menu_items`'s
+        own doc). "New Folder" and "Paste" are the two exceptions there:
+        they always act on `self.cursor`, not on whatever this menu's own
+        target is, the same way Finder's New Folder/Paste always land in
+        the folder you're looking at, never relative to a selected row --
+        `_on_menu_item` reaches `_new_folder`/`_paste` themselves for that
+        reason, instead of passing them `self._menu_target`.
+
+        `anchor` is the `(x, y, width, height)` rect `show_overlay`'s own
+        anchor tuple takes -- the real pointer cell for an actual right-
+        click (`_on_row_context_menu_requested`, the `"MouseUp"` empty-
+        space branch in `_dispatch`), or this method's own default, the
+        fixed top-left corner `Menu`/Shift+F10's keyboard path (no pointer
+        to anchor on) still falls back to.
 
         More than one node (#48) is a multi-row selection's own menu
         instead: `overlays.context_menu_items_many`'s narrower set --
         there is no single row left for Open/Reveal/Rename/Tags/New
         Folder/Paste to act on. `overlays.context_menu_items`/
-        `context_menu_items_many` build each `items` list itself; this
-        method only decides *when* to show one and which.
+        `context_menu_items_many`/`overlays.background_context_menu_items`
+        build each `items` list itself; this method only decides *when* to
+        show one and which.
 
-        A single target that's a folder also gets "Add to Sidebar" (#163),
-        appended last -- after "Move to Trash", same "newer item goes after
-        the existing ones" precedent `overlays.context_menu_items`'s own
-        doc already set for Rename/Duplicate/Copy/New Folder/Paste. Already
-        pinned, it reads "Remove from Sidebar" instead (`_favorite_menu_item`),
-        the exact same item id a pinned sidebar row's own context menu
-        (`_on_sidebar_context_menu`) offers -- `_on_menu_item` doesn't care
-        which menu it came from."""
+        A single real target that's a folder also gets "Add to Sidebar"
+        (#163), appended last -- after "Move to Trash", same "newer item
+        goes after the existing ones" precedent `overlays.
+        context_menu_items`'s own doc already set for Rename/Duplicate/
+        Copy/New Folder/Paste. Already pinned, it reads "Remove from
+        Sidebar" instead (`_favorite_menu_item`), the exact same item id a
+        pinned sidebar row's own context menu (`_on_sidebar_context_menu`)
+        offers -- `_on_menu_item` doesn't care which menu it came from."""
         if len(nodes) > 1:
             self._menu_target = list(nodes)
             self.actions.show_overlay(
-                "context_menu", {"items": overlays.context_menu_items_many(self, nodes)}, (2, 2, 0.0, 0.0)
+                "context_menu", {"items": overlays.context_menu_items_many(self, nodes)}, anchor
             )
             return
-        target = nodes[0] if nodes else self._search_root()
+        if not nodes:
+            folder = self._search_root()
+            self._menu_target = folder
+            self.actions.show_overlay(
+                "context_menu", {"items": overlays.background_context_menu_items(self, folder)}, anchor
+            )
+            return
+        target = nodes[0]
         self._menu_target = target
         items = overlays.context_menu_items(self, target)
         if target.is_dir:
             items.append(self._favorite_menu_item(target.path))
-        self.actions.show_overlay("context_menu", {"items": items}, (2, 2, 0.0, 0.0))
+        self.actions.show_overlay("context_menu", {"items": items}, anchor)
 
     def _favorite_menu_item(self, path: Path) -> dict:
         """The "Add to Sidebar" / "Remove from Sidebar" item (#163) for
@@ -3541,6 +3570,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._paste()
         elif item_id == "trash":
             self._request_delete_many(nodes)
+        elif item_id.startswith("sort_by:"):
+            # `overlays.background_context_menu_items`'s own "Sort By"
+            # submenu -- the same column-click resolution `_on_header_
+            # clicked` already runs, reached from a menu pick instead of a
+            # real header click.
+            self._on_header_clicked(int(item_id[len("sort_by:") :]))
+        elif item_id.startswith("view_as:"):
+            self._set_view_mode(item_id[len("view_as:") :])
+        elif item_id == "show_hidden":
+            self._toggle_show_hidden()
         elif item_id.startswith("goto_sibling:"):
             # `_on_crumb_menu`'s own sibling-folder dropdown (#76) -- `nodes`
             # here is the whole sibling list it built, not a single-node
@@ -4144,7 +4183,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 and mouse["widget"].startswith(_GRID_WIDGET_ID_PREFIXES)
                 and hit.get("kind") == "widget_body"
             ):
-                self._request_context_menu([])
+                position = mouse.get("position") or {}
+                anchor = (position.get("x", 0.0), position.get("y", 0.0), 1.0, 1.0)
+                self._request_context_menu([], anchor=anchor)
                 return
 
         if self.edit_mode is not None and self._handle_edit_key(event):

@@ -64,10 +64,14 @@ def tag_menu_items(fm, node: Node) -> list[dict]:
 
 
 def context_menu_items(fm, node: Node) -> list[dict]:
-    """A context menu's items for `node` -- the folder being browsed when
-    nothing is selected, like a right-click on a listing's empty space
+    """A context menu's items for a single real target `node` -- a right-
+    click on a row, or on a row already part of a multi-row selection
     (see `FileManager._rename`/`_duplicate`/.../`_trash`'s own doc on what
-    each item does). Item order keeps "Open"/"Reveal" first, same
+    each item does). `background_context_menu_items` is the counterpart
+    for a right-click that lands on nothing at all (the listing's own
+    empty space) -- `node` there has no real row of its own, so none of
+    this module's single-target actions (Open/Reveal/Rename/Duplicate/
+    Copy/Tags) apply. Item order keeps "Open"/"Reveal" first, same
     positions `tests/test_actions.py` already pins down, with the newer
     items after them and "Move to Trash" still last. "Tags" (#54) is a
     submenu right after "Get Info", same adjacency real Finder's own
@@ -109,3 +113,69 @@ def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
         {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items")},
         {"id": "trash", "label": _styled_text(f"Move {len(nodes)} Items to Trash")},
     ]
+
+
+# Column titles in `views.details`'s own column order (`grid_leaf`'s
+# `columns = [...]`, `_COLUMN_SORT_KEYS`) -- kept here rather than imported
+# so this module's own `__future__`-only, `quadraui`-free import list
+# (this file's own doc) doesn't grow a dependency on `views.details` just
+# for four strings; `tests/test_context_menu.py` is what actually catches
+# the two ever drifting apart.
+_SORT_BY_COLUMNS = (("Name", 0), ("Size", 1), ("Modified", 2), ("Kind", 3))
+
+# View modes in the same order the View menu bar (`views.chrome._menu_bar`)
+# offers them.
+_VIEW_MODES = (
+    ("as Icons", "icons"),
+    ("as List", "list"),
+    ("as Outline", "outline"),
+    ("as Columns", "columns"),
+    ("as Gallery", "gallery"),
+)
+
+
+def sort_by_menu_items(fm) -> list[dict]:
+    """The background context menu's own "Sort By" submenu: one entry per
+    details column, `checked` on whichever is `fm.sort_col` right now --
+    picking one is the same `FileManager._on_header_clicked` a column-
+    header click already runs, reached through `FileManager._on_menu_item`
+    `"sort_by:<col>"` branch instead of a real header click."""
+    return [
+        {"id": f"sort_by:{col}", "label": _styled_text(title), "checked": fm.sort_col == col}
+        for title, col in _SORT_BY_COLUMNS
+    ]
+
+
+def view_menu_items(fm) -> list[dict]:
+    """The background context menu's own "View" submenu: the same five
+    modes the View menu bar offers, `checked` on `fm.view_mode` -- picking
+    one runs `FileManager._set_view_mode` through `_on_menu_item`'s
+    `"view_as:<mode>"` branch, same as the menu bar's own click."""
+    return [
+        {"id": f"view_as:{mode}", "label": _styled_text(title), "checked": fm.view_mode == mode}
+        for title, mode in _VIEW_MODES
+    ]
+
+
+def background_context_menu_items(fm, folder: Node) -> list[dict]:
+    """A right-click that lands on a listing's own empty space with
+    nothing selected -- Finder's background menu, not `context_menu_items`'s
+    single-row actions: no Open/Reveal/Rename/Duplicate/Copy/Tags, since
+    none of those have a one-file target here. "New Folder"/"Paste" always
+    land in `folder` (`FileManager._request_context_menu`'s own doc on why
+    those two never pass through `fm._menu_target` even on the single-row
+    menu either). "Sort By"/"View" are reachable here as submenus for a
+    user who hasn't found the column headers or the menu bar; "Show
+    Hidden" mirrors the View menu's own toggle (`checked` on
+    `fm.show_hidden`). "Get Info" targets `folder` itself, same as the
+    menu bar's own Get Info with nothing selected."""
+    items = [{"id": "new_folder", "label": _styled_text("New Folder")}]
+    if fm._clipboard:
+        items.append({"id": "paste", "label": _styled_text("Paste")})
+    items += [
+        {"id": "sort_by", "label": _styled_text("Sort By"), "submenu": sort_by_menu_items(fm)},
+        {"id": "view", "label": _styled_text("View"), "submenu": view_menu_items(fm)},
+        {"id": "show_hidden", "label": _styled_text("Show Hidden"), "checked": fm.show_hidden},
+        {"id": "get_info", "label": _styled_text("Get Info")},
+    ]
+    return items
