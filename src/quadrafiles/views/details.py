@@ -275,6 +275,41 @@ def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: s
     return rows
 
 
+def typeahead_match(children: list[Node], buffer: str, start: int) -> int | None:
+    """Index into `children` (the details table's own current display
+    order, `_row_list`'s result) of the first name starting with `buffer`,
+    case-insensitively, searching forward from `start` -- inclusive, so a
+    `start` that already matches is returned as-is -- and wrapping past the
+    end back to the beginning. `None` for an empty list or an empty/
+    unmatched `buffer`, same "buffer still updates, caller decides what a
+    miss means" contract `quadraui`'s own
+    `behaviour::typeahead::Typeahead::push` documents.
+
+    Reimplemented here in Python, over `_row_list`'s own full (unwindowed)
+    order, because `DataTable`'s own engine-side `Typeahead` only runs
+    while `items_window` is unset (`primitives::data_table.rs`'s own
+    `Key::Char` arm) -- true for an ordinary folder small enough to fit
+    one window, where the engine's own buffer already claims every
+    unmodified printable key before `_handle` ever sees one (see
+    `tests/test_detail_click.py`'s own module doc). `app._type_select`
+    (this function's one caller) only ever actually runs once a folder is
+    big enough that `grid_leaf` virtualizes it (#74) -- there is currently
+    no way to turn the engine's own native buffer off independently of
+    `items_window` to make this one authoritative for every folder size,
+    nor does the engine's own buffer cycle through same-letter repeats the
+    way this one does (`BLOCKED_ON_UPSTREAM` on #73's own tracking)."""
+    n = len(children)
+    if n == 0 or not buffer:
+        return None
+    start = start % n
+    needle = buffer.lower()
+    for offset in range(n):
+        idx = (start + offset) % n
+        if children[idx].name.lower().startswith(needle):
+            return idx
+    return None
+
+
 # How many rows `grid_leaf` asks for before the engine's own `RowsRequested`
 # (#74) has had a chance to say how many it actually wants -- a first-guess
 # window, not a hard cap: a backend that's already laid out a much taller

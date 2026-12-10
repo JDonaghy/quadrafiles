@@ -97,6 +97,20 @@ class Model:
     edit_text: str = ""  # live buffer for whichever box is open
     rename_target: "Node | None" = None  # node a "rename" edit_mode would commit onto
 
+    # Type-to-select (#73): the details table's own Finder/Explorer-style
+    # "typing a name's first letters jumps to it" buffer -- distinct from
+    # `filter_text`/`edit_text` above, which need the filter box open first.
+    # `typeahead_buffer` is the accumulated (already-lowercased) prefix a
+    # keystroke run has typed so far, reset once `typeahead_time` reads more
+    # than `app._TYPEAHEAD_TIMEOUT_S` stale; `typeahead_time` is a
+    # `time.monotonic()` reading of the keystroke that last touched it --
+    # wall/monotonic rather than a `self.waker.post_after` timer, since
+    # nothing has to *fire* on expiry, only the next keystroke needs to know
+    # whether the previous one is still "recent" (`app._type_select`'s own
+    # doc). Both reset to `""` / `0.0` together; never read independently.
+    typeahead_buffer: str = ""
+    typeahead_time: float = 0.0
+
     # Virtualized details-table window (#74): `(key, start, count,
     # focus_idx)` for the slice of the active tab's own (memoized,
     # filtered+sorted) row list last sent to the engine as
