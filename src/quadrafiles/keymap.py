@@ -49,9 +49,15 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
-Quick Look, Select All, Cut, opening the menu bar itself rather than a
-row's context menu) are simply absent here, not wired to an inert chord --
-see the issue's own "Commands whose feature has not landed yet" rule.
+Select All, Cut, opening the menu bar itself rather than a row's context
+menu) are simply absent here, not wired to an inert chord -- see the
+issue's own "Commands whose feature has not landed yet" rule. "Quick Look"
+(#81) is not on that list, but it has no row here either, and never will:
+it is a bare Space, and this module's own "No row here binds a bare
+letter, digit or space" rule (below) still holds -- `app.py`'s
+`FileManager._type_select` claims it directly instead
+(`FileManager._toggle_quick_look`), the same way type-to-select itself
+already claims every other bare printable key.
 "Redo" is *not* on that list any more either: `fm:accel:redo` below gives
 it the universal `Redo` `KeyBinding` on MAC (Finder's own Cmd-Shift-Z,
 matching `fm:accel:undo`'s own `Undo` there) but a literal `ctrl+y` on

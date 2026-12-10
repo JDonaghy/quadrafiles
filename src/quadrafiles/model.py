@@ -78,6 +78,17 @@ class Model:
     scroll: int = 0  # index of the first painted sidebar row
     collapsed_sections: set[str] = field(default_factory=set)  # sidebar section titles folded shut
 
+    # Quick Look (#81): whether the floating preview overlay is up right
+    # now. The overlay's own content is never cached the way `Model`'s
+    # other "built once, refreshed on change" fields are (`undo_stack`'s
+    # sibling fields aside) -- `FileManager._refresh_quick_look` rebuilds
+    # and repaints it straight from `selected_file` on demand, so this
+    # bool is the only piece of its state that outlives one call. See
+    # `FileManager._toggle_quick_look`'s own doc for the one way this can
+    # go stale (an Escape/outside-click dismiss the engine never reports
+    # back).
+    quick_look_open: bool = False
+
     # Layout ratios/visibility. Sidebar visibility itself isn't a field
     # here: `FileManager.sidebar_visible` is viewport-derived (auto-hide
     # below ~100 columns) until the user actually toggles it, a third

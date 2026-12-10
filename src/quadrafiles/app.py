@@ -371,7 +371,7 @@ from .keymap import _NATIVE_BACKEND
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, columns, details, gallery, overlays, sidebar
+from .views import chrome, columns, details, gallery, overlays, preview, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -1178,6 +1178,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.preview_visible = value
 
     @property
+    def quick_look_open(self) -> bool:
+        return self.model.quick_look_open
+
+    @quick_look_open.setter
+    def quick_look_open(self, value: bool) -> None:
+        self.model.quick_look_open = value
+
+    @property
     def sidebar_visible(self) -> bool:
         """Whether the sidebar paints this frame. Once the user has toggled
         it (`_toggle_sidebar`, View > Hide/Show Sidebar) that choice wins
@@ -1594,6 +1602,63 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         the selection changes, rather than every frame."""
         self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
 
+    def _refresh_quick_look(self) -> None:
+        """Repaints the Quick Look overlay (#81, `views.preview`) from
+        whatever `selected_file` is right now -- a no-op while it isn't
+        open. Called from `_toggle_quick_look` below, from every place
+        `_refresh_preview` already is (`_set_selected_file`/
+        `_set_selection`, so Up/Down/a click/a multi-select extension all
+        keep the overlay in sync the same way they already keep the side
+        pane in sync), and from `_quick_look_cycle`'s own Left/Right."""
+        if not self.quick_look_open:
+            return
+        self.actions.show_overlay(*preview.quick_look_overlay(self))
+
+    def _toggle_quick_look(self) -> None:
+        """Space with the type-ahead buffer empty (#81, `_type_select`'s
+        own doc): opens a large floating preview of `selected_file`, or
+        closes the one already up. No-ops on an empty selection -- nothing
+        to preview, so toggling it open would show no more than the
+        overlay's own "No file selected." placeholder for no reason.
+
+        Built as a non-focusable popover (`views.preview.quick_look_overlay`'s
+        own doc), so real engine focus never leaves the details grid while
+        it's open -- Up/Down keep landing on its own `RowSelected` the
+        whole time, exactly as before this existed.
+
+        The engine dismisses a non-focusable popover on Escape or an
+        outside click by itself, with no event to react to (confirmed
+        empirically against the installed build -- the same "the engine's
+        own modal capture claims it first" story `_on_key`'s own "Escape"
+        branch doc already tells for every other overlay this app opens).
+        `quick_look_open` can go stale `True` after one of those (closed
+        on screen, still "open" here) until the next Space press notices
+        and reopens it instead of actually closing anything -- a known
+        one-extra-press gap, not a crash: nothing reads `quick_look_open`
+        for anything riskier than "should a selection change repaint the
+        overlay"."""
+        if not self.quick_look_open and self.selected_file is None:
+            return
+        self.quick_look_open = not self.quick_look_open
+        if self.quick_look_open:
+            self._refresh_quick_look()
+        else:
+            self.actions.dismiss_overlay("float")
+
+    def _quick_look_cycle(self, delta: int) -> None:
+        """Left (`delta=-1`)/Right (`delta=1`) while Quick Look is open and
+        more than one row is highlighted (#81): step `selected_file`
+        through the existing multi-selection (`selected_files`, in its own
+        order) without touching the highlight itself, wrapping at either
+        end -- Finder's own Quick Look "index sheet" browsing. A single
+        selection has nothing to cycle through, so callers only reach here
+        once `len(selected_files) > 1` (`_on_key`'s own guard)."""
+        files = self.selected_files
+        current = next((i for i, c in enumerate(files) if c is self.selected_file), 0)
+        self.selected_file = files[(current + delta) % len(files)]
+        self._refresh_preview()
+        self._refresh_quick_look()
+
     def _set_selected_file(self, node: Node | None) -> None:
         """The one place a single-row selection is assigned, so the cached
         preview leaf above never goes stale. Also collapses any multi-row
@@ -1605,6 +1670,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.selected_file = node
         self.model.selected_files = [node] if node is not None else []
         self._refresh_preview()
+        self._refresh_quick_look()
 
     def _set_selection(self, nodes: list[Node]) -> None:
         """A `DataTableEvent::SelectionSet` (#48): a Ctrl/Cmd or Shift
@@ -1619,6 +1685,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.selected_file = nodes[-1] if nodes else None
         self.model.selected_files = list(nodes)
         self._refresh_preview()
+        self._refresh_quick_look()
 
     def _on_selection_set(self, indices: list[int]) -> None:
         """`DataTableEvent::SelectionSet` (#48): a Ctrl/Cmd or Shift click,
@@ -2451,12 +2518,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         issue's `BLOCKED_ON_UPSTREAM` note.
 
         A bare space is the one character that does *not* always extend the
-        buffer: Finder/Explorer's own Space is Quick Look, a feature this
-        app hasn't built yet (`keymap.py`'s own "not landed" list), so a
-        space reaching here with nothing buffered is simply dropped rather
-        than starting a buffer of `" "` that could never usefully match a
-        name -- `_typeahead_buffer` continuing a word already in progress
-        ("big data") is the only case a space is still typed into it.
+        buffer: Finder/Explorer's own Space is Quick Look (#81,
+        `_toggle_quick_look`), so a space reaching here with nothing
+        buffered toggles that instead of starting a buffer of `" "` that
+        could never usefully match a name -- `_typeahead_buffer`
+        continuing a word already in progress ("big data") is the only
+        case a space is still typed into it.
 
         Repeating one character cycles through every row it matches
         (Explorer's own behaviour, which plain prefix-accumulation
@@ -2472,7 +2539,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         buffer = "" if stale else self._typeahead_buffer
         lower = char.lower()
         if buffer == "" and lower == " ":
-            return  # reserved for Quick Look once that feature exists
+            self._toggle_quick_look()
+            return
         if not self.open:
             return
         children = self._visible_children(self.open[self.active_tab])
@@ -4429,7 +4497,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # own doc on why it's still keyboard-only without a real
             # click/`Tab`), so only its two keys -- Up/Down, and Right
             # handing focus to the list -- still do.
-            if not self.table_focus:
+            #
+            # Quick Look (#81) claims Left/Right ahead of every branch
+            # below while it's open and more than one row is highlighted:
+            # cycling through that selection takes over the same keys
+            # `_move_column_focus`/`_move_gallery_selection` otherwise use,
+            # for as long as the overlay is up. Only reached at all in the
+            # view modes where Left/Right fall through to a plain
+            # `KeyPressed` in the first place (this same branch's own doc,
+            # just above) -- the list view's own `DataTable` still resolves
+            # them into its internal column cursor before `_handle` ever
+            # sees one, so Quick Look's cycling has no way to claim Left/
+            # Right there yet (same pre-existing gap `_on_key`'s "Escape"
+            # branch doc and #126's own lesson already describe for that
+            # column cursor).
+            if self.quick_look_open and name in ("Left", "Right") and len(self.selected_files) > 1:
+                self._quick_look_cycle(-1 if name == "Left" else 1)
+            elif not self.table_focus:
                 if name == "Down":
                     self._move(1)
                 elif name == "Up":
