@@ -2170,15 +2170,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _row_id_for_idx(self, idx: int) -> str | None:
         """The *one* place a flat wire `idx` (`DataTable`'s own row events,
-        per `_handle`'s dispatch) is turned into a row id: out of range
-        (a stale event, same story `_row_for_id` tells for a stale id)
-        resolves to `None`, which every handler below already treats as
-        "nothing to do" via `_row_for_id`. Once #132 swaps the grid for a
-        `TreeTableController`, its wire events carry an id directly
-        (`TreeTableControllerWireEvent`'s own `RowSelected`/`RowActivated`
-        payloads name `id`, not `idx`) -- `_handle`'s dispatch drops this
-        call entirely at that point; every handler it currently feeds
-        stays unchanged."""
+        as the typed `Table` node's `on_select`/`on_activate`/
+        `on_context_menu` callbacks -- `views.details`'s own
+        `_details_table_node` -- receive them) is turned into a row id:
+        out of range (a stale event, same story `_row_for_id` tells for a
+        stale id) resolves to `None`, which every handler below already
+        treats as "nothing to do" via `_row_for_id`. Once #132 swaps the
+        grid for a `TreeTableController`, its wire events carry an id
+        directly (`TreeTableControllerWireEvent`'s own `RowSelected`/
+        `RowActivated` payloads name `id`, not `idx`) -- that callback
+        drops this call entirely at that point; every handler it currently
+        feeds stays unchanged."""
         if not self.open:
             return None
         children = self._visible_children(self.open[self.active_tab])
@@ -2271,7 +2273,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (see `_set_selected_file`) without opening anything -- a plain
         click only ever reaches here, never `_activate_detail`. `row_id`
         names a row by `_row_id`, not by its position in `_visible_children`
-        -- `_handle`'s `DataTable` dispatch is what still turns the wire
+        -- the typed `Table` node's own `on_select` callback
+        (`views.details._details_table_node`) is what still turns the wire
         event's own flat `idx` into one, via `_row_id_for_idx` (see its own
         doc); a `TreeTableController`'s `RowSelected` would hand this an id
         directly, with no translation step at all."""
@@ -2310,13 +2313,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """A details-table `DataTableEvent::ContextMenuRequested` -- a real
         right-click directly on row `row_id` (`DataTable::handle_row_press`'s
         own `RowPress::ContextMenu` branch, resolved from its wire `idx` by
-        `_handle`'s dispatch, the same `_row_id_for_idx` step `_select_detail`'s
-        own doc describes). Finder-parity: select that row the same way a
-        left click would, then put up its context menu -- the row-level
-        counterpart to the `MouseUp`-on-empty-space case `_dispatch`'s own
-        `"MouseUp"` branch still handles directly (the engine resolves this
-        case into its own `DataTable` event instead, with no bare `MouseUp`
-        for this app to see).
+        the typed `Table` node's own `on_context_menu` callback
+        (`views.details._details_table_node`), the same `_row_id_for_idx`
+        step `_select_detail`'s own doc describes). Finder-parity: select
+        that row the same way a left click would, then put up its context
+        menu -- the row-level counterpart to the `MouseUp`-on-empty-space
+        case `_dispatch`'s own `"MouseUp"` branch still handles directly
+        (the engine resolves this case into its own `DataTable` event
+        instead, with no bare `MouseUp` for this app to see).
 
         Explicit decision for #132: quadraui 0.14.0's
         `TreeTableControllerWireEvent` has no `ContextMenuRequested`
@@ -3501,11 +3505,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
         whatever event no typed node's own callback claimed first (a
-        global key, a search/fs-watch wake, a raw `DataTable`/`Tree`/
+        global key, a search/fs-watch wake, a raw `Tree`/
         `SplitDividerDragged` event, a `TabActivated`/`TabClosed` that
         outran `chrome.tab_bar`'s own registration (that branch's own
         doc), or the one variant a typed `IconGrid` node leaves
-        unregistered -- `SelectionSet`). A hot-reload wake never reaches
+        unregistered -- `SelectionSet` (the details grid's own typed
+        `Table` node does register one, `views.details._details_table_node`'s
+        own doc, so no `DataTable` event of any kind reaches here any
+        more). A hot-reload wake never reaches
         here: `self.app`
         claims `HOT_RELOAD_WAKE` and calls its own `reload_if_changed()`
         before this fallback would ever run (`App._handle_event`, the
@@ -3717,33 +3724,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._on_key(key)
             return
 
-        if "DataTable" in event:
-            # Every row-naming variant below hands its own handler a row
-            # id, not the wire event's own flat `idx` -- `_row_id_for_idx`
-            # is the single translation point (see its own doc); a future
-            # `TreeTableController`'s `RowSelected`/`RowActivated` would
-            # already carry `p["id"]` directly, with this `_row_id_for_idx`
-            # call simply dropped.
-            activation = event["DataTable"][1]
-            if "RowSelected" in activation:
-                self._select_detail(self._row_id_for_idx(activation["RowSelected"]["idx"]))
-            elif "RowDoubleClicked" in activation:
-                self._activate_detail(self._row_id_for_idx(activation["RowDoubleClicked"]["idx"]))
-            elif "RowActivated" in activation:
-                self._activate_detail(self._row_id_for_idx(activation["RowActivated"]["idx"]))
-            elif "HeaderClicked" in activation:
-                self._on_header_clicked(activation["HeaderClicked"]["col"])
-            elif "ColumnResized" in activation:
-                self._on_column_resized(**activation["ColumnResized"])
-            elif "ContextMenuRequested" in activation:
-                self._on_row_context_menu_requested(self._row_id_for_idx(activation["ContextMenuRequested"]["idx"]))
-            elif "SelectionSet" in activation:
-                # #48: a Ctrl/Cmd or Shift multi-select -- the one `DataTable`
-                # event here that already carries absolute indices straight
-                # off the wire rather than naming one row, so there is no
-                # `_row_id_for_idx` translation step to do first.
-                self._on_selection_set(activation["SelectionSet"]["indices"])
-        elif "IconGrid" in event:
+        # No "DataTable" branch here: `views.details._details_table_node`'s
+        # typed `Table` node claims every `RowSelected`/`RowDoubleClicked`/
+        # `RowActivated`/`HeaderClicked`/`ColumnResized`/
+        # `ContextMenuRequested`/`SelectionSet` through its own `on_select`/
+        # `on_activate`/`on_sort`/`on_column_resized`/`on_context_menu`/
+        # `on_selection` before this method is ever called -- see
+        # `App._dispatch`'s own registry lookup.
+        if "IconGrid" in event:
             # `SelectionChanged`/`ItemActivated`/`ContextMenuRequested` are
             # all claimed by `details.icon_grid_table`'s own typed
             # `IconGrid` node (`on_select`/`on_activate`/`on_context_menu`)
@@ -3801,7 +3789,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # A virtualized `DataTable` (#74) asking for more of its own
             # rows -- top-level, not nested under a `"DataTable"` key the
             # way `RowSelected`/`RowActivated`/... are, per
-            # `_UiEventRowsRequested`'s own wire shape.
+            # `_UiEventRowsRequested`'s own wire shape. Usually claimed
+            # ahead of here by the typed `Table` node's own
+            # `on_rows_requested` (`App._dispatch`'s own top-level
+            # `RowsRequested` lookup, keyed by the payload's own `id`) --
+            # this is the same "registry from before a render that hasn't
+            # happened yet" fallback the `TabBar` branch above documents,
+            # for a stale/not-yet-rendered id `App._dispatch`'s own
+            # registry has no entry for. `_on_rows_requested`'s own
+            # active-tab-id guard (see its own doc) is what keeps a truly
+            # stale request a no-op either way.
             rr = event["RowsRequested"]
             self._on_rows_requested(rr["id"], rr["start"], rr["count"])
         # No "StatusBar"/"Breadcrumbs" branch here: the preview header

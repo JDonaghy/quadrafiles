@@ -74,7 +74,10 @@ def test_grid_leaf_only_builds_the_visible_window(huge_tree):
     slowly if virtualization ever gets lost."""
     fm = FileManager(huge_tree, width=120, height=30, sections=[])
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    table = leaf["data_table"]
+    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
+    # dict -- `.build(leaf.id, {})` is the same wire dict a real render
+    # would have produced for it.
+    table = leaf.build(leaf.id, {})["data_table"]
     assert len(table["rows"]) < 200, f"grid_leaf built {len(table['rows'])} rows for {N_FILES} entries"
     assert table["items_window"] == {"start": 0, "total": N_FILES}
 
@@ -148,13 +151,18 @@ def test_rows_requested_updates_the_window_for_the_next_frame(windowed_tree):
     the same way every other top-level event is (`App._handle`), and
     changes what `grid_leaf` sends on the very next frame."""
     fm = FileManager(windowed_tree, width=120, height=30, sections=[])
-    first = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
+    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
+    # dict -- `.build(leaf.id, {})` is the same wire dict a real render
+    # would have produced for it.
+    leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
+    first = leaf.build(leaf.id, {})["data_table"]
     assert first["items_window"] == {"start": 0, "total": _WINDOWED_FILES}
 
     fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 40, "count": 60}})
     fm.app.step()
 
-    second = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
+    leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
+    second = leaf.build(leaf.id, {})["data_table"]
     assert second["items_window"] == {"start": 40, "total": _WINDOWED_FILES}
     assert len(second["rows"]) == 60
 
@@ -178,7 +186,8 @@ def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
     fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 120, "count": 30}})
     fm.app.step()
 
-    after_scroll = _details.grid_leaf(fm, fm.active_tab, fm.cursor)["data_table"]
+    leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
+    after_scroll = leaf.build(leaf.id, {})["data_table"]
     assert after_scroll["items_window"]["start"] == 120, (
         "the requested window should stick instead of snapping back onto the unchanged selection"
     )

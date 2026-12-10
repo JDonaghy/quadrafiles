@@ -12,10 +12,14 @@ use for their own mixins, to avoid a cycle back into `app.py`).
 for the splits/bars that need no field those nodes don't cover;
 `grid_leaf`'s own "as Icons" branch (`icon_grid_table`) uses the typed
 `IconGrid`; `preview_leaf`'s own raster-image branch uses the typed
-`Image`. The `data_table` leaf itself and the `text_display` leaf both
-`preview_leaf`'s own non-image branch and `unreadable_leaf` build stay
-raw wire dicts -- both need `auto_scroll`/`scroll_offset`, which the
-installed `TextDisplay` node builder doesn't expose."""
+`Image`. `grid_leaf`'s own "list" branch (`_details_table_node`) uses the
+typed `Table`, built from `details_table`'s own raw descriptor -- that
+function itself stays a pure dict builder (`--dump` and a handful of
+tests call it directly, with no `fm`/callbacks involved at all). The
+`text_display` leaf both `preview_leaf`'s own non-image branch and
+`unreadable_leaf` build stays a raw wire dict -- it needs
+`auto_scroll`/`scroll_offset`, which the installed `TextDisplay` node
+builder doesn't expose."""
 
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ import mimetypes
 import sys
 from typing import Callable
 
-from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
+from quadraui.app import Column, IconGrid, Image, Split, StatusBar, Table, TreeTable
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
@@ -459,6 +463,83 @@ def details_table(
     if window_start is not None and window_total is not None:
         result["items_window"] = {"start": window_start, "total": window_total}
     return result
+
+
+def _details_table_node(fm, descriptor: dict):
+    """`grid_leaf`'s own "list" branch: wraps `details_table`'s raw
+    descriptor in a typed `quadraui.app.Table` node, with the `fm`-bound
+    callbacks `App._dispatch`'s own registry claims ahead of
+    `FileManager._handle` -- `on_select`/`on_activate` (`RowSelected`/
+    `RowDoubleClicked`/`RowActivated`), `on_sort` (`HeaderClicked`,
+    #48/#74's own manual ▲/▼ title marker stays in `details_table` rather
+    than also passing `sort=` here, which would paint a second, engine-
+    drawn one on top of it), `on_column_resized`, `on_rows_requested` (a
+    top-level `RowsRequested`, not nested under `DataTable` the way the
+    others are) and `on_context_menu`. `on_selection` claims the Ctrl/Cmd-
+    or Shift-grown multi-select `SelectionSet` the same way -- unlike
+    `icon_grid_table`'s own `IconGrid`, the installed quadraui build's
+    `DataTable` *does* have a `SelectionSet` callback registration, so
+    there is no variant here left for `FileManager._dispatch`'s fallback
+    to still claim.
+
+    Every callback below ends with `fm._after_event()`: once a typed
+    node's own callback claims the event, `FileManager._handle` (and the
+    `_after_event()` call at its own tail -- `_prime_native_chrome`,
+    `_sync_window_title`, the queued-quit check) never runs for it; see
+    `FileManager._handle`'s own doc on that. `_row_id_for_idx` is the
+    same translation step `FileManager._handle` used to do before handing
+    a row-naming variant's flat wire `idx` to its own handler -- every
+    handler fed below is unchanged from that era."""
+    table_id = descriptor["id"]
+
+    def on_select(idx: int) -> None:
+        fm._select_detail(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    def on_activate(idx: int) -> None:
+        fm._activate_detail(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    def on_sort(col: int, _ascending: bool) -> None:
+        fm._on_header_clicked(col)
+        fm._after_event()
+
+    def on_column_resized(col: int, width: float) -> None:
+        fm._on_column_resized(col, width)
+        fm._after_event()
+
+    def on_rows_requested(start: int, count: int) -> None:
+        fm._on_rows_requested(table_id, start, count)
+        fm._after_event()
+
+    def on_context_menu(idx: int, _position: dict) -> None:
+        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx))
+        fm._after_event()
+
+    def on_selection(indices: list[int]) -> None:
+        fm._on_selection_set(indices)
+        fm._after_event()
+
+    return Table(
+        descriptor["columns"],
+        descriptor["rows"],
+        id=table_id,
+        selected=descriptor["selected_idx"],
+        selected_indices=descriptor["selected_indices"],
+        has_focus=descriptor["has_focus"],
+        bordered=descriptor.get("bordered"),
+        striped=descriptor.get("striped"),
+        column_overrides=descriptor.get("column_overrides"),
+        window=descriptor.get("items_window"),
+        selection_mode=descriptor.get("selection_mode", "Single"),
+        on_select=on_select,
+        on_activate=on_activate,
+        on_sort=on_sort,
+        on_column_resized=on_column_resized,
+        on_rows_requested=on_rows_requested,
+        on_context_menu=on_context_menu,
+        on_selection=on_selection,
+    )
 
 
 def unreadable_leaf(folder: Node, widget_id: str) -> dict:
@@ -1221,17 +1302,18 @@ def _outline_leaf(
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:
-    """The data_table, tree_table_controller or icon_grid (or, for a
-    folder that failed to load, `unreadable_leaf`) subtree for tab
-    `index`'s own folder -- `data_table` (`fm:grid:<index>`) for
-    `fm.model.view_modes[index] == "list"` (every tab, pre-#49), a
-    `TreeTable` (`fm:outline:<index>`, `_outline_leaf`) for `"outline"`
-    (View > as Outline), `icon_grid` (`fm:icongrid:<index>`) for `"icons"`
-    (View > as Icons, #49) -- three distinct ids, see the "icons" branch's
-    own doc for why. All are built from the exact same `children`/
-    `search`/`where_for` computed below, so switching a tab's own view
-    mode keeps the same selection -- `FileManager._set_view_mode`/
-    `_focus_grid` move real engine focus onto the new id."""
+    """The typed `Table`, `TreeTable` or `IconGrid` node (or, for a folder
+    that failed to load, the raw `unreadable_leaf` dict) subtree for tab
+    `index`'s own folder -- a `Table` (`fm:grid:<index>`, via
+    `_details_table_node`) for `fm.model.view_modes[index] == "list"`
+    (every tab, pre-#49), a `TreeTable` (`fm:outline:<index>`,
+    `_outline_leaf`) for `"outline"` (View > as Outline), an `IconGrid`
+    (`fm:icongrid:<index>`) for `"icons"` (View > as Icons, #49) -- three
+    distinct ids, see the "icons" branch's own doc for why. All are built
+    from the exact same `children`/`search`/`where_for` computed below,
+    so switching a tab's own view mode keeps the same selection --
+    `FileManager._set_view_mode`/`_focus_grid` move real engine focus
+    onto the new id."""
     if folder.load_error:
         # Same id the mode currently in effect would otherwise paint
         # under (`fm:icongrid:<index>` for "icons", same as the branch
@@ -1335,9 +1417,9 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
         if start > 0 or count < total:
             windowed_children = children[start : start + count]
             window_start, window_total = start, total
-    return {
-        "id": f"fm:grid:{index}",
-        "data_table": details_table(
+    return _details_table_node(
+        fm,
+        details_table(
             folder,
             index,
             children=windowed_children,
@@ -1360,7 +1442,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
             show_extensions=fm.show_extensions,
         ),
-    }
+    )
 
 
 def icon_grid_table(

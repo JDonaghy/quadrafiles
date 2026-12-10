@@ -15,7 +15,11 @@ keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 # quadraui-py is on PyPI as `quadraui`; 0.17.0 picks up the 0.12 through 0.17
 # changes from quadraui's CHANGELOG, including TreeTable's selected_ids/
 # selection_mode/striped/items_window + SelectionSet/ContextMenuRequested/
-# ColumnResized app-layer bindings (quadraui#3291/#3295). Prebuilt wheels:
+# ColumnResized app-layer bindings (quadraui#3291/#3295), and the typed
+# `Table` node's own on_select/on_activate/on_sort/on_column_resized/
+# on_rows_requested/on_context_menu bindings (quadraui#3087) the details
+# grid is built from (`views/details.py`'s `_details_table_node`).
+# Prebuilt wheels:
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
 # built from source with the `gtk` feature).

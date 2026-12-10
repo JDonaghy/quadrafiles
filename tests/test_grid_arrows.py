@@ -85,12 +85,16 @@ def test_row_stays_highlighted_while_f2s_edit_box_is_open(sample_tree):
     fm.step(_key_event(F2_KEY))
 
     assert fm.edit_mode == "rename"
+    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
+    # dict -- `.build(leaf.id, {})` is the same wire dict a real render
+    # would have produced for it.
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    assert leaf["data_table"]["selected_idx"] == 0, "the row's own highlight dropped during the rename"
+    table = leaf.build(leaf.id, {})["data_table"]
+    assert table["selected_idx"] == 0, "the row's own highlight dropped during the rename"
     # The real engine focus, not this cosmetic field, is what the hijack
     # risk the old suppression worried about actually turns on -- `has_focus`
     # stays false here regardless, same as before this row kept painting.
-    assert leaf["data_table"]["has_focus"] is False
+    assert table["has_focus"] is False
 
 
 def test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor(sample_tree, h):
