@@ -6,6 +6,15 @@ elsewhere -- decided by the host OS, not the backend, so the TUI on a Mac
 shows Finder's places too. Framework-free -- no `quadraui` import.
 `quadrafiles.app` re-exports every public name here; tests keep
 importing them from there.
+
+`VirtualPlace` (#164) is a sidebar row with no real folder behind it --
+Recents or one of Finder's own tag colors, both `mdfind`-backed and so
+macOS-only (`mdfind` has no non-mac equivalent, the same reasoning
+`tags.py`'s own doc gives for color tags being macOS-only too). A
+`PlaceSection`'s own `places` can mix `Place` and `VirtualPlace` freely --
+every place-shaped consumer (`sidebar.py`'s icon rendering, this module's
+own section-emptiness check) only ever reads the two attributes they share
+(`label`, `codicon`/`fallback`), never `path`.
 """
 
 from __future__ import annotations
@@ -16,6 +25,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+from .tags import TAG_COLORS
 
 
 @dataclass(frozen=True)
@@ -37,17 +48,85 @@ class Place:
 
 
 @dataclass(frozen=True)
+class VirtualPlace:
+    """A sidebar row that opens a virtual (non-filesystem) listing instead
+    of a real folder (#164): Recents, or one Finder tag color. `kind`
+    (`"recents"`/`"tag"`) tells `FileManager._open_virtual_place` which
+    listing to run; `tag` is the Finder tag color name (one of
+    `tags.TAG_COLOR_NAMES`) for a `"tag"` row, else `None`. `color`, unlike
+    `Place`'s own icon, lets a tag row's glyph actually match that tag's
+    own swatch -- Finder paints its Tags sidebar rows the same way --
+    `None` for Recents, which has no color of its own."""
+
+    label: str
+    kind: str
+    codicon: str
+    fallback: str
+    tag: str | None = None
+    color: tuple[int, int, int] | None = None
+
+
+@dataclass(frozen=True)
 class PlaceSection:
-    """A titled, collapsible group of `Place`s."""
+    """A titled, collapsible group of `Place`/`VirtualPlace` rows."""
 
     title: str
-    places: tuple[Place, ...]
+    places: "tuple[Place | VirtualPlace, ...]"
 
 
 def _existing(places: list[Place]) -> tuple[Place, ...]:
     """`places` minus any whose folder doesn't exist on this machine (no
     iCloud, no `~/Music`, an unmounted drive...)."""
     return tuple(p for p in places if p.path.is_dir())
+
+
+# Recents has no color of its own (unlike a tag row) -- "history" and
+# "circle-filled" are both in quadraui's curated codicon subset (see
+# `Place`'s own doc on that gap), the second shared with the per-file
+# colored-dot glyph `tags._tag_dot_span` paints in the details grid.
+_RECENTS_PLACE = VirtualPlace("Recents", "recents", "history", "↻")
+
+
+def _tag_places() -> tuple[VirtualPlace, ...]:
+    """One sidebar row per Finder tag color (#164), in the same order
+    `tags.TAG_COLORS` lists its own picker swatches."""
+    return tuple(
+        VirtualPlace(color.name, "tag", "circle-filled", "●", tag=color.name, color=color.rgb)
+        for color in TAG_COLORS
+    )
+
+
+def drop_unsupported_virtual_places(
+    sections: list[PlaceSection], *, recents_supported: bool, tags_supported: bool
+) -> list[PlaceSection]:
+    """`sections` with every `VirtualPlace` row dropped whose own kind this
+    session can't actually serve -- `recents_supported` is whether a
+    Recents query runner exists at all (mirrors `search.py`'s own "This
+    Mac" scope being hidden when there's no Spotlight runner);
+    `tags_supported` is `FileManager._tags_supported`, tied to the *tag
+    reader*, not the query runner, so a test that injects a
+    `_NullTagReader` to check the per-file tag picker is hidden also sees
+    no "Tags" sidebar section, on any host -- including a real Mac, where
+    a tag query runner exists regardless. A section left with no places at
+    all once its own `VirtualPlace` rows are dropped (e.g. "Tags", whose
+    rows are all `VirtualPlace`) is dropped outright too, the same
+    empty-section rule `_mac_sections`/`_windows_sections`/`_linux_sections`
+    already apply to their own sections. A no-op (same `sections` object)
+    when both are supported, the overwhelmingly common real-Mac case."""
+    if recents_supported and tags_supported:
+        return sections
+    kept: list[PlaceSection] = []
+    for section in sections:
+        places = tuple(
+            p
+            for p in section.places
+            if not isinstance(p, VirtualPlace)
+            or (p.kind == "recents" and recents_supported)
+            or (p.kind == "tag" and tags_supported)
+        )
+        if places:
+            kept.append(PlaceSection(section.title, places))
+    return kept
 
 
 def _mac_volumes() -> list[Place]:
@@ -77,18 +156,26 @@ def _mac_volumes() -> list[Place]:
 
 
 def _mac_sections(home: Path) -> list[PlaceSection]:
-    """Finder's default sidebar (AirDrop/Recents/Tags left out: they are
-    searches and services, not folders)."""
+    """Finder's default sidebar. AirDrop is still left out (a service, not
+    a folder, with nothing this app proxies). Recents and Tags (#164) are
+    `VirtualPlace` rows -- Recents sits first in Favorites, the same spot
+    Finder puts it in, and Tags is its own trailing section -- both
+    unconditionally included here: a real Mac always has `mdfind`, the
+    same assumption `tags.py`'s own `TAG_READER` makes for a real xattr.
+    `FileManager.__init__` is what actually hides either one when this
+    *session* can't serve it (`drop_unsupported_virtual_places`, run after
+    `self.sections` is built) -- not this function, which only knows the
+    host OS, same as every other section here."""
     sections = [
         PlaceSection(
             "Favorites",
-            _existing([
+            (_RECENTS_PLACE, *_existing([
                 Place("Applications", Path("/Applications"), "package", "◆"),
                 Place("Desktop", home / "Desktop", "layout", "▭"),
                 Place("Documents", home / "Documents", "files", "≡"),
                 Place("Downloads", home / "Downloads", "folder", "↓"),
                 Place(home.name, home, "account", "⌂"),
-            ]),
+            ])),
         ),
         PlaceSection(
             "iCloud",
@@ -97,6 +184,7 @@ def _mac_sections(home: Path) -> list[PlaceSection]:
             ]),
         ),
         PlaceSection("Locations", _existing(_mac_volumes())),
+        PlaceSection("Tags", _tag_places()),
     ]
     return [s for s in sections if s.places]
 
@@ -174,9 +262,13 @@ def _windows_sections(home: Path) -> list[PlaceSection]:
     share, a Network locations section for those. ("Home" and "Gallery"
     are Windows 11's own virtual aggregated views -- a live query over
     recent/frequent files and photos, not a folder a `Place` can point at
-    -- so unlike the real pinned folders below, they stay out; the same
-    reasoning the Finder sidebar's own doc uses to leave out AirDrop/
-    Recents/Tags.)"""
+    -- so unlike the real pinned folders below, they stay out. Recents and
+    Tags (#164) get the same `VirtualPlace` treatment Finder's own sidebar
+    does on macOS, but Explorer itself has no Recents/Tags source-list row
+    to anchor one on -- "Home"'s own aggregated view is the closest
+    analogue, and it's explicitly out of scope here too -- so this stays
+    Windows' real pinned folders only, same as before. AirDrop has no
+    Explorer analogue at all.)"""
     sections = [
         PlaceSection(
             "Quick access",

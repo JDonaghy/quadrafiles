@@ -18,7 +18,7 @@ from typing import Any, Dict
 
 from quadraui.app import Node, Tree
 
-from ..places import Place, PlaceSection
+from ..places import Place, PlaceSection, VirtualPlace
 from ..theme import _styled_text
 
 # The sidebar's own widget id. Imported by `app.py`'s `FocusChanged`
@@ -97,14 +97,30 @@ FOLDER_OPEN_ICON = {"codicon": "folder-opened", "fallback": "/", "color": None}
 FILE_ICON = {"codicon": "file", "fallback": " ", "color": None}
 
 
+def _place_icon_color(place: "Place | VirtualPlace") -> dict | None:
+    """A tag `VirtualPlace`'s own swatch color (#164), painted straight onto
+    its sidebar glyph -- Finder's own Tags rows are colored the same way.
+    `None` for a plain `Place` (which has no color of its own, so the
+    theme foreground shows through) and for Recents (a `VirtualPlace` too,
+    but `color is None`)."""
+    color = getattr(place, "color", None)
+    if color is None:
+        return None
+    r, g, b = color
+    return {"r": r, "g": g, "b": b, "a": 255}
+
+
 def sidebar_rows(
     sections: list[PlaceSection], collapsed: set[str]
-) -> tuple[list[dict], list[PlaceSection | Place]]:
+) -> tuple[list[dict], list["PlaceSection | Place | VirtualPlace"]]:
     """Index-aligned `(rows, entries)` for the sidebar tree: each section's
     header row, then -- unless its title is in `collapsed` -- one row per
-    place. Rebuilt each frame (a collapse changes which rows exist)."""
+    place. Rebuilt each frame (a collapse changes which rows exist). A
+    place can be a real `Place` or a virtual (non-filesystem) `VirtualPlace`
+    (#164, Recents/a tag) -- both carry `label`/`codicon`/`fallback`, so
+    the row-building below doesn't need to tell them apart."""
     rows: list[dict] = []
-    entries: list[PlaceSection | Place] = []
+    entries: list["PlaceSection | Place | VirtualPlace"] = []
     for s, section in enumerate(sections):
         expanded = section.title not in collapsed
         rows.append(
@@ -125,7 +141,11 @@ def sidebar_rows(
                 {
                     "path": [s, p],
                     "indent": 1,
-                    "icon": {"codicon": place.codicon, "fallback": place.fallback, "color": None},
+                    "icon": {
+                        "codicon": place.codicon,
+                        "fallback": place.fallback,
+                        "color": _place_icon_color(place),
+                    },
                     "text": _styled_text(place.label),
                     "badge": None,
                     "is_expanded": None,
