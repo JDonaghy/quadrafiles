@@ -1223,19 +1223,20 @@ def _outline_leaf(
     """View > as Outline's own grid for tab `index` (`fm:outline:<index>`):
     a `quadraui.app.TreeTable` whose directory rows expand in place. A
     separate view mode from "list" (and a distinct widget id, for the same
-    kind-swap reason `grid_leaf`'s "icons" branch documents) because the
-    installed quadraui build's `TreeTableController` has no multi-selection
-    highlight, zebra striping, column-resize or `items_window` yet -- the
-    flat "list" `data_table` keeps all four."""
+    kind-swap reason `grid_leaf`'s "icons" branch documents) -- not because
+    `TreeTableController` is missing anything the flat "list" `data_table`
+    has any more (quadraui 0.17.0/#3291 gave it multi-selection, striping,
+    `column_resized`/`rows_requested` and a row-level context menu too, all
+    wired below the same way), just because a directory row expanding in
+    place is a genuinely different widget shape from a flat row list."""
     # TreeTableController (#132): rows are addressed by id, not position,
     # and a directory row can expand in place -- no raw
     # `tree_table_controller` dict either, every field this grid needs
-    # (`columns`, `nodes`, `expanded`, `sort`, the five callbacks below)
-    # is already covered by the typed `quadraui.app.TreeTable` node
-    # builder. `fs.Node.expanded` is the one piece of state this app
-    # keeps of its own across frames -- everything else (scroll, the
-    # engine's own internal cursor) lives in the widget, keyed by the
-    # same id.
+    # (`columns`, `nodes`, `expanded`, `sort`, the callbacks below) is
+    # already covered by the typed `quadraui.app.TreeTable` node builder.
+    # `fs.Node.expanded` is the one piece of state this app keeps of its
+    # own across frames -- everything else (scroll, the engine's own
+    # internal cursor) lives in the widget, keyed by the same id.
     #
     # `sort_override=True`: the widget's own at-every-level re-sort has
     # only each row's *cell text* to compare, which would order Size and
@@ -1253,12 +1254,11 @@ def _outline_leaf(
     # disabled re-sort pass. The engine still paints the header's own
     # sort arrow from `sort=` regardless.
     #
-    # No multi-selection highlight (#48), zebra striping, column-resize
-    # persistence, or virtualized `items_window` (#74) here -- the
-    # installed quadraui build's own `TreeTableControllerDescriptor` wire
-    # shape has no field for any of the four yet, the same kind of
-    # capability gap `FileManager._on_rows_requested`'s/
-    # `_on_column_resized`'s own doc already calls out.
+    # `window`/`on_rows_requested` (#74) virtualize only the *top-level*
+    # row list, the same "real top-level nodes" scope `TreeTable`'s own
+    # `window` doc describes -- an already-loaded, expanded subtree under
+    # a windowed-in top-level row is never itself cut down further; there
+    # is no per-level window, just the one across `nodes`.
     by_id: dict[str, Node] = {}
     expanded_ids: list[str] = []
     top_collisions = _extension_collisions(folder.children or [])
@@ -1267,7 +1267,26 @@ def _outline_leaf(
     # which is all this needs.
     modified_width_chars = _modified_column_width_cells(fm, extra_column=search is not None)
     empty_note = None if search is None else ("(searching…)" if not search.finished else "(no results)")
-    if children:
+    # `fm._visible_children` already applies `fm.sort_col`/`fm.sort_reverse`
+    # (and the live filter) -- `_folders_first` only needs to pin
+    # directories ahead of files on top of that, same as every nested level
+    # (`_tree_sort_children`'s own doc). This is the actual top-level order
+    # `nodes` paints in, so it's also what `window`'s own `start`/`count`
+    # index into (see `_grid_window`, shared with the flat "list" branch's
+    # own window -- same cache key, same recenter-on-selection-change rule).
+    ordered_children = _folders_first(children) if children else []
+    total = len(ordered_children)
+    window_start = window_total = None
+    windowed_children = ordered_children
+    if is_active and total:
+        preserve_order = _virtual_preserves_order(folder, fm.sort_user_set)
+        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text, preserve_order)
+        focus_idx = ordered_children.index(fm.selected_file) if fm.selected_file in ordered_children else None
+        start, count = _grid_window(fm, key, total, focus_idx)
+        if start > 0 or count < total:
+            windowed_children = ordered_children[start : start + count]
+            window_start, window_total = start, total
+    if windowed_children:
         nodes = [
             _tree_table_node(
                 child,
@@ -1282,11 +1301,7 @@ def _outline_leaf(
                 by_id=by_id,
                 expanded_ids=expanded_ids,
             )
-            # `fm._visible_children` already applies `fm.sort_col`/
-            # `fm.sort_reverse` (and the live filter) -- `_folders_first`
-            # only needs to pin directories ahead of files on top of that,
-            # same as every nested level (`_tree_sort_children`'s own doc).
-            for child in _folders_first(children)
+            for child in windowed_children
         ]
     else:
         note = "(no matches)" if folder.children else (empty_note or "(empty folder)")
@@ -1296,11 +1311,16 @@ def _outline_leaf(
     # same "is this row even painted by this table" guard
     # `_row_for_id`'s own flat version makes for a direct child -- a
     # stale selection left over from a different tab/folder paints
-    # nothing instead of misnaming an unrelated row.
+    # nothing instead of misnaming an unrelated row. `selected_ids` (#48)
+    # is the full multi-selection highlight, same scope -- every selected
+    # node under `folder`, at any depth, not just `selected_file` itself.
     selected_id = (
         str(fm.selected_file.path)
         if fm.selected_file is not None and _is_under(fm.selected_file.path, folder.path)
         else None
+    )
+    selected_ids = (
+        [str(n.path) for n in fm.selected_files if _is_under(n.path, folder.path)] if is_active else None
     )
 
     def on_toggle_expand(node_id: str, expand: bool) -> None:
@@ -1341,22 +1361,61 @@ def _outline_leaf(
         fm._on_header_clicked(col)
         fm._after_event()
 
+    def on_column_resized(col: int, width: float) -> None:
+        fm._on_column_resized(col, width)
+        fm._after_event()
+
+    def on_rows_requested(start: int, count: int) -> None:
+        fm._on_rows_requested(f"fm:outline:{index}", start, count)
+        fm._after_event()
+
+    def on_context_menu(node_id: str, position: dict) -> None:
+        fm._on_row_context_menu_requested(node_id, position)
+        fm._after_event()
+
+    def on_selection(ids: list[str]) -> None:
+        # Unlike the flat path's `SelectionSet` (`_on_selection_set`,
+        # absolute `idx`-into-`_visible_children` positions resolved
+        # through `_row_id_for_idx`), `TreeTableController`'s own
+        # `SelectionSet` already carries `ids` directly -- resolved here
+        # through this table's own `by_id`, at any depth, the same way
+        # `on_select`/`on_activate` above do, never through the flat,
+        # top-level-only `_row_id_for_idx`/`_on_selection_set` pair.
+        fm.table_focus = True
+        nodes = [by_id[node_id] for node_id in ids if node_id in by_id]
+        fm._set_selection(nodes)
+        fm._after_event()
+
+    window = (
+        {"start": window_start, "total": window_total}
+        if window_start is not None and window_total is not None
+        else None
+    )
+
     return TreeTable(
         _tree_columns(where_for),
         nodes,
         id=f"fm:outline:{index}",
         selected_id=selected_id,
+        selected_ids=selected_ids,
+        selection_mode="Multi",
         expanded=sorted(expanded_ids),
         folders_first=True,
         sort=(fm.sort_col, not fm.sort_reverse),
         sort_override=True,
         has_focus=is_active and fm.table_focus and not fm.edit_mode,
         bordered=True,
+        striped=True,
+        window=window,
         on_toggle_expand=on_toggle_expand,
         on_children_requested=on_children_requested,
         on_select=on_select,
         on_activate=on_activate,
         on_header_click=on_header_click,
+        on_selection=on_selection,
+        on_context_menu=on_context_menu,
+        on_column_resized=on_column_resized,
+        on_rows_requested=on_rows_requested,
     )
 
 
