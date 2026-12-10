@@ -43,6 +43,7 @@ import sys
 import shutil
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
@@ -127,11 +128,15 @@ def _walk_matches(root: Path, query: str, *, show_hidden: bool = False) -> Itera
                 yield base / name
 
 
-def _mdfind(query: str) -> Iterator[str]:
-    """Spotlight's name search (`mdfind -name`), one path per line as it
-    streams. Closing the generator early kills `mdfind`."""
+def _mdfind_lines(argv: list[str]) -> Iterator[str]:
+    """Runs one `mdfind` invocation (`argv`, the full argument list
+    including `"mdfind"` itself) and yields its stdout one line at a time
+    as it streams. Closing the generator early kills the subprocess.
+    Shared by `_mdfind`/`_mdfind_recents`/`_mdfind_tag` below -- the
+    Popen/iterate/kill shape is identical across all three; only the
+    argument list differs."""
     proc = subprocess.Popen(
-        ["mdfind", "-name", query],
+        argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -143,6 +148,12 @@ def _mdfind(query: str) -> Iterator[str]:
     finally:
         proc.kill()
         proc.wait()
+
+
+def _mdfind(query: str) -> Iterator[str]:
+    """Spotlight's name search (`mdfind -name`), one path per line as it
+    streams."""
+    return _mdfind_lines(["mdfind", "-name", query])
 
 
 def default_spotlight() -> Callable[[str], Iterable[str]] | None:
@@ -153,28 +164,61 @@ def default_spotlight() -> Callable[[str], Iterable[str]] | None:
     return None
 
 
+def _parse_mdfind_date(text: str) -> float | None:
+    """One Spotlight-formatted date value (`"2024-01-02 03:04:05 +0000"`)
+    as Unix epoch seconds, or `None` for `"(null)"` (never used/not
+    indexed) or anything else this doesn't recognize."""
+    text = text.strip()
+    if not text or text == "(null)":
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        return None
+
+
+def _parse_mdfind_attr_lines(lines: Iterable[str], attr: str) -> Iterator[tuple[str, float | None]]:
+    """Parses `mdfind -attr <attr> ...`'s own stdout shape -- one block per
+    result: the path on its own line, then `"<attr> = <value>"`, then a
+    blank line before the next block -- into `(path, epoch_seconds)` pairs.
+    `mdfind -attr` prints the requested attribute right alongside each
+    path in the one call already being made, so there is no need for a
+    second `mdls` subprocess per row to read it precisely."""
+    path: str | None = None
+    for line in lines:
+        if not line.strip():
+            path = None
+            continue
+        if path is None:
+            path = line
+            continue
+        _, _, value = line.partition("=")
+        yield path, _parse_mdfind_date(value)
+        path = None
+
+
 def _mdfind_recents(home: Path) -> Iterator[str]:
     """Finder's own Recents (#164): every file/folder under `home` Spotlight
     has indexed a recent `kMDItemLastUsedDate` for (`-onlyin home`, scoped
-    the same way Finder's own Recents smart folder is), one path per line.
-    `_virtual_listing_worker` sorts the results by each one's own mtime
-    once they're all in -- there's no `mdfind` sort flag to ask for
-    `kMDItemLastUsedDate` order directly, and a per-result `mdls` call to
-    read that attribute precisely would be one extra subprocess per row for
-    a listing that's already capped at `SEARCH_RESULT_CAP`."""
-    proc = subprocess.Popen(
-        ["mdfind", "-onlyin", str(home), "kMDItemLastUsedDate >= $time.today(-30)"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
+    the same way Finder's own Recents smart folder is), most-recently-used
+    first -- the order Finder's own Recents shows, and the order
+    `_virtual_listing_worker` keeps rather than re-sorting (`sort_key=None`
+    for `kind == "recents"`, `FileManager._run_virtual_listing`). Reading
+    `kMDItemLastUsedDate` takes one `-attr` flag on this same `mdfind` call
+    (`_parse_mdfind_attr_lines`), not a second `mdls` call per row."""
+    lines = _mdfind_lines(
+        [
+            "mdfind",
+            "-onlyin",
+            str(home),
+            "-attr",
+            "kMDItemLastUsedDate",
+            "kMDItemLastUsedDate >= $time.today(-30)",
+        ]
     )
-    try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            yield line.rstrip("\n")
-    finally:
-        proc.kill()
-        proc.wait()
+    pairs = sorted(_parse_mdfind_attr_lines(lines, "kMDItemLastUsedDate"), key=lambda pair: -(pair[1] or 0.0))
+    for path, _ in pairs:
+        yield path
 
 
 def _mdfind_tag(tag: str, home: Path) -> Iterator[str]:
@@ -182,26 +226,14 @@ def _mdfind_tag(tag: str, home: Path) -> Iterator[str]:
     `home` carrying `tag` as one of its `kMDItemUserTags` -- one of
     `tags.TAG_COLOR_NAMES`, this app's whole tag vocabulary (see that
     module's own doc on why it stops at Finder's 7 built-in colors)."""
-    proc = subprocess.Popen(
-        ["mdfind", "-onlyin", str(home), f"kMDItemUserTags == '{tag}'"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            yield line.rstrip("\n")
-    finally:
-        proc.kill()
-        proc.wait()
+    return _mdfind_lines(["mdfind", "-onlyin", str(home), f"kMDItemUserTags == '{tag}'"])
 
 
 def default_recents_query() -> Callable[[], Iterable[str]] | None:
     """The sidebar's Recents runner on this host: `mdfind` scoped to the
-    home folder on macOS, `None` (Recents still shows, but reports it has
-    no query to run -- see `FileManager._run_virtual_listing`) anywhere
-    else."""
+    home folder on macOS, `None` anywhere else -- which hides the Recents
+    row entirely (`places.drop_unsupported_virtual_places`), not shown with
+    nothing to run."""
     if sys.platform == "darwin" and shutil.which("mdfind"):
         return lambda: _mdfind_recents(Path.home())
     return None
@@ -298,21 +330,49 @@ def _virtual_of(node: Node | None) -> VirtualListing | None:
     return getattr(node, "virtual", None)
 
 
+def _virtual_preserves_order(node: Node | None, sort_user_set: bool) -> bool:
+    """Whether `views.details._row_list` should skip its own column re-sort
+    for `node` and show `node.children` in the order `_virtual_listing_
+    worker` already put them in (most-recently-used first for Recents, by
+    name for a tag). True for a virtual listing (Recents/a tag, #164) only
+    until the user has actually clicked a details-table header
+    (`FileManager.sort_user_set`, set by `_on_header_clicked`) -- `sort_col`/
+    `sort_reverse` default to plain Name-ascending (0, False), which without
+    this check reads as an explicit "sort by Name" the user asked for and
+    silently throws the listing's own order away (every column re-sort is
+    app-global, so it would hit a virtual tab exactly like a real folder's).
+    Once a header actually is clicked, a virtual tab sorts like any other --
+    Finder's own Recents does the same once you click its "Name" column."""
+    return _virtual_of(node) is not None and not sort_user_set
+
+
 def _virtual_listing_worker(
     state: VirtualListing,
     waker,
     runner: Callable[[], Iterable[str]],
-    sort_key: Callable[["Node"], object],
+    sort_key: Callable[["Node"], object] | None,
 ) -> None:
     """The worker thread behind one virtual listing: run `runner()` once,
     turn each path into a detached result row the same way `_search_worker`
-    does, sort the whole batch by `sort_key` (most-recent-first for
-    Recents, by name for a tag), then hand it all over at once -- there is
-    exactly one bounded `mdfind` call to wait for here, never a stream to
-    post incremental batches from the way a folder walk's own worker does.
-    Keeps the same re-post-until-drained tail `_search_worker` has, for the
-    same reason: a backend that drops or coalesces the one real wake this
-    sends still gets another next tick."""
+    does, sort the whole batch by `sort_key`, then hand it all over at once
+    -- there is exactly one bounded `mdfind` call to wait for here, never a
+    stream to post incremental batches from the way a folder walk's own
+    worker does. `sort_key=None` (Recents, `FileManager._run_virtual_
+    listing`) means `runner()` already returned its paths in the right
+    order -- `_mdfind_recents` sorts by the real `kMDItemLastUsedDate`
+    itself, a signal no `Node` field carries -- so this keeps that order
+    as-is rather than re-deriving a worse one from `Node.mtime`. A tag
+    listing passes a by-name `sort_key` instead, since `Node.name` is a
+    signal every row already carries.
+
+    The whole batch is read and sorted *before* `SEARCH_RESULT_CAP` is
+    applied, not during collection: capping first would keep whichever
+    rows `runner()` happened to yield first and only sort those, which for
+    Recents is `mdfind`'s own unspecified order, not most-recently-used --
+    the actual most-recent rows could easily be the ones a during-collection
+    cap throws away. Keeps the same re-post-until-drained tail
+    `_search_worker` has, for the same reason: a backend that drops or
+    coalesces the one real wake this sends still gets another next tick."""
     source = runner()
     try:
         nodes: list[Node] = []
@@ -326,11 +386,12 @@ def _virtual_listing_worker(
             if node is None:
                 continue
             nodes.append(node)
-            if len(nodes) >= SEARCH_RESULT_CAP:
-                with state.lock:
-                    state.capped = True
-                break
-        nodes.sort(key=sort_key)
+        if sort_key is not None:
+            nodes.sort(key=sort_key)
+        if len(nodes) > SEARCH_RESULT_CAP:
+            nodes = nodes[:SEARCH_RESULT_CAP]
+            with state.lock:
+                state.capped = True
         with state.lock:
             state.pending.extend(nodes)
     except Exception as exc:  # a failed listing reports itself, it doesn't kill the app

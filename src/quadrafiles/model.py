@@ -92,6 +92,10 @@ class Model:
     filter_text: str = ""  # live search query; "" narrows nothing
     sort_col: int = 0  # details column last clicked (0 Name/1 Size/2 Modified)
     sort_reverse: bool = False  # reversed by a second click on the same column
+    sort_user_set: bool = False  # True once a header has actually been clicked (#164: lets a
+    # virtual listing -- Recents/a tag -- keep its own run order under the
+    # default (0, False) sort until then, rather than reading that default
+    # as an explicit "sort by Name" the user asked for)
     column_overrides: list[float | None] = field(default_factory=lambda: [None, None, None, None])
     edit_mode: str | None = None  # None | "filter" | "rename" | "search": which box the bottom panel shows
     edit_text: str = ""  # live buffer for whichever box is open
