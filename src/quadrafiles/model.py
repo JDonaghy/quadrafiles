@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .fs import Node
+    from .ops import UndoEntry
 
 
 # `Model.column_focus_depth`'s own "no pin yet, use whichever column is
@@ -148,6 +149,17 @@ class Model:
     # since #48 (Copy acts on the full selection, and Paste drops every one
     # of them back in) -- empty, not `None`, means nothing's been copied.
     clipboard: list["Node"] = field(default_factory=list)
+
+    # Undo/Redo (#78): every reversible action (rename, new folder,
+    # duplicate, paste, move to trash) pushes one `UndoEntry` onto
+    # `undo_stack` -- `ops._OpsMixin._record_undo`'s own doc -- and clears
+    # `redo_stack`, same as any ordinary editor's redo history dying the
+    # moment a fresh edit lands. `ops._OpsMixin._undo`/`_redo` are the only
+    # code that pops either list; the Edit menu's own "Undo <label>"/"Redo
+    # <label>" text (`views/chrome.py`) and each one's `enabled` just peek
+    # at the top entry without popping it.
+    undo_stack: list["UndoEntry"] = field(default_factory=list)
+    redo_stack: list["UndoEntry"] = field(default_factory=list)
 
     # Finder-style view options (global, not per-tab/folder). `show_hidden`
     # gates every `load_children`/search call this app makes (`fs.py`'s own

@@ -1,6 +1,7 @@
 """File operations the UI queues on `self.actions`: open/reveal with the OS,
-rename, new folder, duplicate, copy/paste, and trash + its undo -- plus
-`_protected`, the one guard every destructive one of them shares.
+rename, new folder, duplicate, copy/paste, and trash -- plus `_protected`,
+the one guard every destructive one of them shares, and `UndoEntry`/the
+shared Undo/Redo stack every reversible one of them pushes onto.
 
 `_OpsMixin` is one of `FileManager`'s base classes (see `app.py`'s own
 class statement); every method here runs with a `self` that is a live
@@ -16,6 +17,8 @@ them from there.
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
+from typing import Callable
 
 from .fs import (
     Node,
@@ -38,6 +41,24 @@ from .search import _search_of, _virtual_of
 # TUI, GTK, AppKit and Win32 on a given machine -- so gating the undo
 # affordance on it keeps one descriptor set running on every backend.
 UNDO_SUPPORTED = sys.platform != "darwin"
+
+
+@dataclass
+class UndoEntry:
+    """One reversible action on `Model.undo_stack`/`.redo_stack` (#78):
+    `label` is the Edit menu's own name for it ("Rename", "New Folder",
+    "Duplicate", "Paste", "Move to Trash"); `undo`/`.redo` are zero-arg
+    closures over whatever state the action needs (the `Node`(s) it
+    touched, the names it swapped), each returning whether it actually
+    happened. A `False` means the closure already found its own
+    precondition gone -- the path renamed/moved/deleted again since --
+    and put up its own "can't" dialog (`_OpsMixin._cant_undo`) rather than
+    silently doing nothing; `_undo`/`_redo` drop the entry either way,
+    never retry it."""
+
+    label: str
+    undo: Callable[[], bool]
+    redo: Callable[[], bool]
 
 
 class _OpsMixin:
@@ -75,6 +96,213 @@ class _OpsMixin:
             for place in section.places
         )
 
+    # --- Undo/Redo (#78) ----------------------------------------------------
+
+    def _record_undo(self, label: str, undo: Callable[[], bool], redo: Callable[[], bool]) -> None:
+        """Push one more `UndoEntry` after an action just succeeded, and
+        drop whatever was left to redo -- a fresh action invalidates it,
+        same as any ordinary editor's redo history dying the moment a new
+        edit lands on top of an undone one."""
+        self.undo_stack.append(UndoEntry(label, undo, redo))
+        self.redo_stack.clear()
+
+    def _cant_undo(self, label: str, reason: str = "It was changed or moved since.") -> None:
+        """The issue's own "an undo whose precondition no longer holds
+        shows a dialog and is dropped" rule -- called from inside an
+        `UndoEntry.undo`/`.redo` closure once it finds its own node(s)
+        gone, renamed again, or (`UNDO_SUPPORTED`, trash on macOS) backed
+        by no restore API yet, rather than failing silently or leaving a
+        stale entry the caller might retry."""
+        self.actions.show_overlay(
+            "message_dialog",
+            {
+                "title": f"Can't Undo {label}",
+                "body": reason,
+                "buttons": [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}],
+            },
+        )
+
+    def _undo(self) -> None:
+        """Edit > Undo / `fm:accel:undo` (Ctrl-Z, Cmd-Z on a mac-native
+        build) / the Move to Trash toast's own Undo button -- all three
+        reach this one method now (the issue's own "the toast's Undo uses
+        the same stack" rule), so a toast click and a keyboard Undo right
+        after a trash do exactly the same thing, including the exact
+        "restored ..." wording the toast always showed. Pops the most
+        recent entry and runs its own `undo` closure, which sets whatever
+        `self.message` fits that specific action (same as every other
+        `_OpsMixin` method already does for itself); a precondition
+        failure (that closure's own `_cant_undo` dialog, `False` back
+        here) just drops the entry -- nothing coherent to redo for an undo
+        that didn't actually happen."""
+        if not self.undo_stack:
+            self.message = "nothing left to undo"
+            return
+        entry = self.undo_stack.pop()
+        if entry.undo():
+            self.redo_stack.append(entry)
+
+    def _redo(self) -> None:
+        """`fm:accel:redo` (Ctrl-Y, Cmd-Shift-Z on a mac-native build) /
+        Edit > Redo -- `_undo`'s own mirror."""
+        if not self.redo_stack:
+            self.message = "nothing left to redo"
+            return
+        entry = self.redo_stack.pop()
+        if entry.redo():
+            self.undo_stack.append(entry)
+
+    def _undo_label(self) -> str | None:
+        """The Edit menu's own "Undo <label>" text (`views/chrome.py`), or
+        `None` while there is nothing to undo -- the menu item's own
+        `enabled` reads the same `None`."""
+        return f"Undo {self.undo_stack[-1].label}" if self.undo_stack else None
+
+    def _redo_label(self) -> str | None:
+        """`_undo_label`'s own mirror for Edit > Redo."""
+        return f"Redo {self.redo_stack[-1].label}" if self.redo_stack else None
+
+    def _undo_create_many(self, nodes: list[Node], label: str) -> bool:
+        """Shared Undo for New Folder/Duplicate/Paste: every node the
+        action created, trashed together as one step -- the real,
+        trash-reversible `move_to_trash` (see the module doc's "Safe
+        operations only" rule), not a hard delete, and still a single
+        combined step even for a multi-node Duplicate/Paste, matching how
+        `_trash_many` already reports one of those as one action. Dropped
+        (with a dialog) if any of them no longer exists where this entry
+        expects it -- renamed, moved, or already gone."""
+        if any(not node.path.exists() for node in nodes):
+            self._cant_undo(label)
+            return False
+        for node in nodes:
+            self.actions.move_to_trash(str(node.path))
+            self._forget(node)
+        if len(nodes) == 1:
+            self.message = f"moved {nodes[0].name} to the Trash"
+        else:
+            self.message = f"moved {len(nodes)} items to the Trash"
+        return True
+
+    def _redo_create_many(self, nodes: list[Node]) -> bool:
+        """`_undo_create_many`'s own mirror: puts every node back from the
+        trash it was just sent to, the same `restore_from_trash` +
+        `_remember` pair `_undo_trash` (and the toast's own Undo) use."""
+        for node in nodes:
+            self.actions.restore_from_trash(str(node.path))
+            self._remember(node)
+        if len(nodes) == 1:
+            self.message = f"restored {nodes[0].name}"
+        else:
+            self.message = f"restored {len(nodes)} items"
+        return True
+
+    def _undo_trash(self, nodes: list[Node]) -> bool:
+        """Undo for Move to Trash: `restore_from_trash` for every node
+        `_trash`/`_trash_many` just sent there. `UNDO_SUPPORTED` gates this
+        the same way it already gated the toast's own Undo button --
+        macOS exposes no programmatic trash listing to restore from yet
+        (the module doc's own note); until that lands, this is the "shows
+        a dialog and is dropped" branch rather than a silent no-op, so
+        choosing Undo (or Ctrl-Z/Cmd-Z) after a mac trash says why nothing
+        happened instead of just not happening."""
+        if not UNDO_SUPPORTED:
+            self._cant_undo(
+                "Move to Trash",
+                "quadraui has no API yet to restore from the Trash on macOS.",
+            )
+            return False
+        for node in nodes:
+            self.actions.restore_from_trash(str(node.path))
+            self._remember(node)
+        if len(nodes) == 1:
+            self.message = f"restored {nodes[0].name}"
+        else:
+            self.message = f"restored {len(nodes)} items"
+        # Fire-and-forget (see `send_notification`'s own doc): the toast's
+        # own Undo button fired this same notification before the stack
+        # existed; a keyboard/menu Undo reaching the same restore now does
+        # too, rather than only the toast path saying anything.
+        body = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
+        self.actions.send_notification(title="Restored from Trash", body=body)
+        return True
+
+    def _redo_trash(self, nodes: list[Node]) -> bool:
+        """`_undo_trash`'s own mirror: trashes every node again."""
+        for node in nodes:
+            self.actions.move_to_trash(str(node.path))
+            self._forget(node)
+        if len(nodes) == 1:
+            self.message = f"moved {nodes[0].name} to the Trash"
+        else:
+            self.message = f"moved {len(nodes)} items to the Trash"
+        return True
+
+    def _perform_rename(self, node: Node, new_name: str) -> bool:
+        """The real `Path.rename` + in-model update `_rename` commits for
+        an already-validated `new_name` -- also the inverse an undo/redo
+        of a Rename calls back onto with the opposite old/new name, since
+        "rename it to something else" is its own exact inverse. Updates
+        name, path, and every loaded descendant's path (so the tree/
+        details listing reflects it without a reload) and recomputes
+        `hidden` the same way `load_children` derives it for a freshly
+        scanned entry, since a rename can cross the hidden/visible line
+        either way. Returns whether it actually happened; a collision or
+        an OS failure reports its own message and returns `False`, same as
+        `_rename` always has."""
+        new_path = node.path.with_name(new_name)
+        if new_path.exists():
+            # A case-only rename (`README.txt` -> `readme.txt`) legitimately
+            # resolves to the same file on a case-insensitive filesystem;
+            # only a genuinely different, already-occupied path is a
+            # collision.
+            try:
+                same_file = new_path.samefile(node.path)
+            except OSError:
+                same_file = False
+            if not same_file:
+                self.message = f'"{new_name}" already exists'
+                return False
+        old_path = node.path
+        try:
+            node.path.rename(new_path)
+        except (OSError, ValueError) as exc:
+            self.message = f"rename failed: {exc}"
+            return False
+        self._search_results_moved(old_path, new_path)
+        node.path = new_path
+        node.name = new_name
+        _reparent_paths(node)
+        parent = node.parent
+        node.hidden = _is_hidden(new_name, new_path, _nautilus_hidden_names(new_path.parent))
+        if parent is not None and parent.children is not None:
+            if node.hidden and not self.show_hidden:
+                # Newly hidden while Show Hidden Files is off: drop it, same
+                # as `load_children` never listing it in the first place.
+                parent.children = [c for c in parent.children if c is not node]
+            else:
+                # A fresh list, not an in-place `.sort()`: `views/details.py`'s
+                # row cache invalidates on `id(folder.children)` changing, the
+                # same way `_add_child`/`_remember`/`_forget` already replace
+                # the list rather than mutate it in place.
+                parent.children = sorted(parent.children, key=_sort_key)
+        return True
+
+    def _undo_rename(self, node: Node, expected_name: str, revert_to: str) -> bool:
+        """One `UndoEntry.undo`/`.redo` for a Rename: `expected_name` is
+        what `node.name` must still be for this to make sense -- it may
+        have been renamed again, or the path removed, since this entry was
+        recorded. `_perform_rename` itself re-validates the filesystem
+        side (a collision, a vanished parent); this adds the "is it still
+        the thing this entry was recorded for" half neither it nor a bare
+        `Path.rename` can see on its own."""
+        if node.name != expected_name or not node.path.exists():
+            self._cant_undo("Rename")
+            return False
+        if not self._perform_rename(node, revert_to):
+            return False
+        self.message = f"renamed to {revert_to}"
+        return True
+
     def _rename(self, node: Node | None, new_name: str) -> None:
         """Commit a pending rename: a real `Path.rename`, then update the
         model in place (name, path, and every loaded descendant's path) so
@@ -88,47 +316,14 @@ class _OpsMixin:
         if invalid is not None:
             self.message = invalid
             return
-        new_path = node.path.with_name(new_name)
-        if new_path.exists():
-            # A case-only rename (`README.txt` -> `readme.txt`) legitimately
-            # resolves to the same file on a case-insensitive filesystem;
-            # only a genuinely different, already-occupied path is a
-            # collision.
-            try:
-                same_file = new_path.samefile(node.path)
-            except OSError:
-                same_file = False
-            if not same_file:
-                self.message = f'"{new_name}" already exists'
-                return
-        old_path = node.path
-        try:
-            node.path.rename(new_path)
-        except (OSError, ValueError) as exc:
-            self.message = f"rename failed: {exc}"
+        old_name = node.name
+        if not self._perform_rename(node, new_name):
             return
-        self._search_results_moved(old_path, new_path)
-        node.path = new_path
-        node.name = new_name
-        _reparent_paths(node)
-        parent = node.parent
-        # A rename can cross the hidden/visible line (`readme.txt` -> `.readme`,
-        # or the reverse) -- recompute it the same way `load_children` derives
-        # it for a freshly scanned entry, rather than leaving the old value
-        # in place to paint (or fail to dim) a row the toggle says shouldn't
-        # look that way.
-        node.hidden = _is_hidden(new_name, new_path, _nautilus_hidden_names(new_path.parent))
-        if parent is not None and parent.children is not None:
-            if node.hidden and not self.show_hidden:
-                # Newly hidden while Show Hidden Files is off: drop it, same
-                # as `load_children` never listing it in the first place.
-                parent.children = [c for c in parent.children if c is not node]
-            else:
-                # A fresh list, not an in-place `.sort()`: `views/details.py`'s
-                # row cache invalidates on `id(folder.children)` changing, the
-                # same way `_add_child`/`_remember`/`_forget` already replace
-                # the list rather than mutate it in place.
-                parent.children = sorted(parent.children, key=_sort_key)
+        self._record_undo(
+            "Rename",
+            undo=lambda: self._undo_rename(node, expected_name=new_name, revert_to=old_name),
+            redo=lambda: self._undo_rename(node, expected_name=old_name, revert_to=new_name),
+        )
         self.message = f"renamed to {new_name}"
 
     def _new_folder(self) -> None:
@@ -160,6 +355,11 @@ class _OpsMixin:
         self._add_child(parent, new_node)
         self._set_selected_file(new_node)
         self._start_rename(new_node)
+        self._record_undo(
+            "New Folder",
+            undo=lambda: self._undo_create_many([new_node], "New Folder"),
+            redo=lambda: self._redo_create_many([new_node]),
+        )
 
     def _duplicate_one(self, node: Node) -> Node | None:
         """The on-disk copy `_duplicate`/`_duplicate_many` (#48) both build
@@ -204,6 +404,11 @@ class _OpsMixin:
             return
         self._set_selected_file(new_node)
         self.message = f"duplicated as {new_node.name}"
+        self._record_undo(
+            "Duplicate",
+            undo=lambda: self._undo_create_many([new_node], "Duplicate"),
+            redo=lambda: self._redo_create_many([new_node]),
+        )
 
     def _duplicate_many(self, nodes: list[Node]) -> None:
         """Duplicate (#48) for a multi-row selection: delegates straight to
@@ -225,6 +430,13 @@ class _OpsMixin:
             self.message = f"duplicated {len(new_nodes)} items"
         else:
             self.message = f"duplicated {len(new_nodes)} of {len(nodes)} items"
+        # One combined Undo for the whole batch -- same "one step, not one
+        # per row" choice `_trash_many`'s own toast already makes.
+        self._record_undo(
+            "Duplicate",
+            undo=lambda: self._undo_create_many(new_nodes, "Duplicate"),
+            redo=lambda: self._redo_create_many(new_nodes),
+        )
 
     def _copy(self, node: Node | None) -> None:
         """Copy: remembers `node` in the in-app clipboard (see `__init__`'s
@@ -300,37 +512,25 @@ class _OpsMixin:
         else:
             self._set_selection(new_nodes)
             self.message = f"pasted {len(new_nodes)} items"
+        # One combined Undo for the whole paste -- same "one step" choice
+        # `_duplicate_many` just made for its own batch.
+        self._record_undo(
+            "Paste",
+            undo=lambda: self._undo_create_many(new_nodes, "Paste"),
+            redo=lambda: self._redo_create_many(new_nodes),
+        )
 
     def _on_toast_action(self, action_id: str) -> None:
-        """An action button on a toast was clicked: `undo` puts the last
-        trashed path(s) back where they came from -- a `list[Node]` after a
-        multi-row `_trash_many` (#48), a plain `Node` after `_trash`."""
-        if action_id != "undo":
-            return
-        target = self._undo_target
-        self._undo_target = None
-        if target is None:
-            self.message = "nothing left to undo"
-            return
-        nodes = target if isinstance(target, list) else [target]
-        for node in nodes:
-            self.actions.restore_from_trash(str(node.path))
-            # Optimistic, exactly as `_trash`/`_trash_many` are: the restore
-            # itself runs when the pump drains the queue, after this
-            # handler returns.
-            self._remember(node)
-        if len(nodes) == 1:
-            self.message = f"restored {nodes[0].name}"
-        else:
-            self.message = f"restored {len(nodes)} items"
-        # Fire-and-forget (see `send_notification`'s own doc): queued right
-        # behind the restore(s), with nothing here to check either landed.
-        body = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
-        self.actions.send_notification(title="Restored from Trash", body=body)
+        """An action button on a toast was clicked: `undo` runs the same
+        `_undo` Edit > Undo / Ctrl-Z does -- the trash this toast was
+        raised for is still the top of `undo_stack` unless something else
+        landed in between."""
+        if action_id == "undo":
+            self._undo()
 
     def _trash(self, node: Node) -> None:
         """Move `node` to the trash, drop it from the model and any open tab,
-        and put up an undo toast."""
+        push its Undo onto the stack, and put up an undo toast."""
         if not node.path.exists():
             self.message = f"{node.name} is no longer there"
             self._forget(node)
@@ -340,7 +540,11 @@ class _OpsMixin:
         # the model is updated now and the toast queued behind the removal.
         self._forget(node)
         self.message = ""
-        self._undo_target = node if UNDO_SUPPORTED else None
+        self._record_undo(
+            "Move to Trash",
+            undo=lambda: self._undo_trash([node]),
+            redo=lambda: self._redo_trash([node]),
+        )
         self._toast_seq += 1
         toast: dict = {
             "id": f"fm:toast:{self._toast_seq}",
@@ -366,8 +570,9 @@ class _OpsMixin:
         every still-existing node is trashed and dropped from the model;
         a vanished one is just dropped, same message `_trash` gives for its
         own single-node case, reported once for the whole batch rather than
-        once per node. One combined undo toast restores every trashed node
-        at once (`_on_toast_action`'s own `isinstance(..., list)` branch)."""
+        once per node. One combined `UndoEntry` (#78) restores every
+        trashed node at once, the same single-step choice `_duplicate_many`/
+        `_paste` make for their own batches."""
         if len(nodes) <= 1:
             if nodes:
                 self._trash(nodes[0])
@@ -386,7 +591,11 @@ class _OpsMixin:
             self.message = "those items are no longer there"
             return
         self.message = f"{missing} items are no longer there" if missing else ""
-        self._undo_target = trashed if UNDO_SUPPORTED else None
+        self._record_undo(
+            "Move to Trash",
+            undo=lambda: self._undo_trash(trashed),
+            redo=lambda: self._redo_trash(trashed),
+        )
         self._toast_seq += 1
         toast: dict = {
             "id": f"fm:toast:{self._toast_seq}",

@@ -36,12 +36,12 @@ inapplicable registration just never fires; `context()` only matters for
 for the one exception called out on `COPY_ACCEL_ID`'s own doc.
 
 Universal `KeyBinding` variants (`quadraui.wire.KeyBinding`'s bare
-`Literal['Copy', 'Paste', 'Find', 'Close', 'Undo', 'Quit', ...]` forms,
-confirmed against the installed build: resolve to `Ctrl+<letter>` off a
-real native backend, the host's own `Cmd`/`Ctrl` convention on one) are
-used wherever one fits the command's own real-world meaning -- `Copy`,
-`Paste`, `Find`, `Close` (for Close Tab), `Undo`, `Quit`. They are not used
-for `New Folder` (Finder/Explorer/Nautilus's own chord there is
+`Literal['Copy', 'Paste', 'Find', 'Close', 'Undo', 'Redo', 'Quit', ...]`
+forms, confirmed against the installed build: resolve to `Ctrl+<letter>`
+off a real native backend, the host's own `Cmd`/`Ctrl` convention on one)
+are used wherever one fits the command's own real-world meaning -- `Copy`,
+`Paste`, `Find`, `Close` (for Close Tab), `Undo`, `Redo`, `Quit`. They are
+not used for `New Folder` (Finder/Explorer/Nautilus's own chord there is
 Cmd/Ctrl-Shift-N, not the plain `New` a universal variant would resolve
 to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 "activate the selected row", not the "show a file-open dialog" a universal
@@ -49,9 +49,13 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
-Quick Look, Select All, Cut, Redo, opening the menu bar itself rather than
-a row's context menu) are simply absent here, not wired to an inert chord
--- see the issue's own "Commands whose feature has not landed yet" rule.
+Quick Look, Select All, Cut, opening the menu bar itself rather than a
+row's context menu) are simply absent here, not wired to an inert chord --
+see the issue's own "Commands whose feature has not landed yet" rule.
+"Redo" is *not* on that list any more either: `fm:accel:redo` below gives
+it the universal `Redo` `KeyBinding`, the same "resolves to the host's own
+convention" promise `fm:accel:undo`'s own `Undo` already keeps -- #78's
+own "Identical; Ctrl-Z / Ctrl-Y on every host OS" TUI-degradation note.
 "Go to Folder" (#76) is *not* on that list any more: `fm:accel:goto_folder`
 below gives it Finder's own Cmd-Shift-G on a mac-native build, Explorer's
 own address-bar chord (Ctrl-L) off it -- the TUI column uses the same
@@ -119,7 +123,7 @@ def context() -> str:
 # The universal `KeyBinding` names this table uses -- see the module doc.
 # Passed to `register_accelerator`/a menu's `key_equivalent` as a bare
 # string rather than wrapped in `{"Literal": ...}`.
-_UNIVERSAL = frozenset({"Copy", "Paste", "Find", "Close", "Undo", "Quit"})
+_UNIVERSAL = frozenset({"Copy", "Paste", "Find", "Close", "Undo", "Redo", "Quit"})
 
 # What the installed quadraui build's own generic (non-native) renderer
 # shows for each universal name -- confirmed empirically against the
@@ -135,6 +139,7 @@ _UNIVERSAL_DISPLAY = {
     "Find": "Ctrl+F",
     "Close": "Ctrl+W",
     "Undo": "Ctrl+Z",
+    "Redo": "Ctrl+Y",
     "Quit": "Ctrl+Q",
 }
 
@@ -445,10 +450,21 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:undo",
         "Undo",
-        run=lambda fm: fm._on_toast_action("undo"),
-        enabled=lambda fm: fm._undo_target is not None,
+        run=lambda fm: fm._undo(),
+        enabled=lambda fm: bool(fm.undo_stack),
         accelerators=(Accel("fm:accel:undo", "Undo", (MAC, WIN_LINUX, TUI)),),
         tui=("Undo",),
+    ),
+    Command(
+        "fm:accel:redo",
+        "Redo",
+        # #78: rename, new folder, duplicate, paste, and move to trash all
+        # push an `UndoEntry`; `fm._redo()` pops the most recent one this
+        # (or the toast's own Undo button) just undid and re-applies it.
+        run=lambda fm: fm._redo(),
+        enabled=lambda fm: bool(fm.redo_stack),
+        accelerators=(Accel("fm:accel:redo", "Redo", (MAC, WIN_LINUX, TUI)),),
+        tui=("Redo",),
     ),
     Command(
         "fm:accel:show_hidden",
