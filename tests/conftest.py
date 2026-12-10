@@ -189,7 +189,7 @@ def h(quadraui_harness):
         def test_x(sample_tree, h):
             fm = FileManager(sample_tree)
             ui = h(fm)
-            ui.find(role="data_table").row("readme.txt").click()
+            ui.find(role="tree_table_controller").row("readme.txt").click()
     """
 
     def build(fm: FileManager) -> Harness:
@@ -225,15 +225,30 @@ def pointer(
 
 
 def activate_child(fm: FileManager, name: str) -> None:
-    """A `DataTable/RowActivated` for the details-table row `name` in the
-    active tab -- the keyboard-Enter-on-a-focused-row semantic (see
-    `app.py`'s own doc on `RowSelected` vs `RowDoubleClicked`/
-    `RowActivated`), used throughout this suite as a convenient shortcut to
-    both select `name` and queue opening it with the OS, without needing a
-    real synthesized click (see `tests/test_detail_click.py` for those).
-    Looks up `name`'s index in the table's *painted* order
-    (`_visible_children`), not raw `folder.children`, so this still points
-    at the right row once a filter/sort is applied."""
+    """A `TreeTableController/RowActivated` for the details-table row
+    `name` in the active tab -- the keyboard-Enter-on-a-focused-row
+    semantic (see `app.py`'s own doc on `RowSelected` vs `RowActivated`),
+    used throughout this suite as a convenient shortcut to both select
+    `name` and queue opening it with the OS, without needing a real
+    synthesized click (see `tests/test_detail_click.py` for those). Names
+    the row by `FileManager._row_id`, the same stable id the list view's
+    own `TreeTableController` (#132/#175) addresses every row by -- not
+    an index, so this still points at the right row regardless of a
+    filter/sort, with no separate lookup into the table's own painted
+    order needed."""
     folder = fm.open[fm.active_tab]
-    idx = [c.name for c in fm._visible_children(folder)].index(name)
-    fm.step({"DataTable": [f"fm:grid:{fm.active_tab}", {"RowActivated": {"idx": idx}}]})
+    node = next(c for c in fm._visible_children(folder) if c.name == name)
+    fm.step({"TreeTableController": [f"fm:grid:{fm.active_tab}", {"RowActivated": {"id": fm._row_id(node)}}]})
+
+
+def row_id(fm: FileManager, name: str, *, tab: int | None = None) -> str:
+    """The list view's own `TreeTableController` node id (`FileManager.
+    _row_id`) for row `name` in `tab`'s own folder (the active tab by
+    default) -- the id a hand-built `{"TreeTableController": [...]}` wire
+    event needs in place of the old flat `DataTable`'s own `idx`, resolved
+    against the table's *painted* order (`_visible_children`) the same way
+    `activate_child` above does."""
+    tab = fm.active_tab if tab is None else tab
+    folder = fm.open[tab]
+    node = next(c for c in fm._visible_children(folder) if c.name == name)
+    return fm._row_id(node)

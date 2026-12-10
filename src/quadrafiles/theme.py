@@ -80,6 +80,17 @@ _STATUS_LIGHT_FG = {"r": 40, "g": 40, "b": 40, "a": 255}
 _STATUS_LIGHT_BG = {"r": 225, "g": 225, "b": 225, "a": 255}
 _STATUS_LIGHT_ACCENT = {"r": 0, "g": 95, "b": 184, "a": 255}
 
+# `TreeTableControllerNode` (the list view's own grid widget, #175) has no
+# row-level `decoration` the way a flat `DataTable` row did -- there is no
+# wire field to ask the engine to mute a whole row's text for us, so a
+# hidden-file row dims itself by stamping this explicit `fg` onto every one
+# of its own cell spans instead (`views.details._tree_row_cells`), matching
+# `_VSCODE_DARK_THEME`/`_VSCODE_LIGHT_THEME`'s own `"muted_fg"` hex (as RGBA,
+# the `StyledSpan.fg` shape needs) rather than `Decoration::Muted`'s resolved
+# color -- picked the same light/dark way `_status_colors` is.
+_MUTED_DARK_FG = {"r": 157, "g": 157, "b": 157, "a": 255}
+_MUTED_LIGHT_FG = {"r": 110, "g": 110, "b": 110, "a": 255}
+
 
 # --- chrome: OS theme palette -------------------------------------------------
 #
@@ -170,6 +181,13 @@ def _status_colors(dark: bool) -> tuple[dict, dict, dict]:
     return _STATUS_LIGHT_FG, _STATUS_LIGHT_BG, _STATUS_LIGHT_ACCENT
 
 
+def _muted_fg_color(dark: bool) -> dict:
+    """The RGBA `fg` a hidden-file row's own cell spans stamp themselves
+    with for `dark` -- see `_MUTED_DARK_FG`'s own doc on why a span-level
+    color stands in for `DataTable`'s old row-level `Decoration::Muted`."""
+    return _MUTED_DARK_FG if dark else _MUTED_LIGHT_FG
+
+
 class _ThemeMixin:
     """`FileManager`'s theme/Nerd-Font methods -- see the module doc above."""
 
@@ -215,6 +233,7 @@ class _ThemeMixin:
         `self.actions.set_theme` instead."""
         self.app.qui.set_theme(_theme_overrides(dark))
         self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
+        self._muted_fg = _muted_fg_color(dark)
 
     def set_nerd_fonts(self, enabled: bool) -> None:
         """Paint codicon glyphs (sidebar places, row markers) instead

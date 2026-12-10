@@ -5,7 +5,7 @@ folder cost ~0.5s per `Down` keystroke on a fast machine, dramatically
 worse on a slow/networked one) -- `views.details._row_list` memoizes the
 sorted/filtered row list per (folder, its children list's own identity,
 sort, filter), and `views.details.grid_leaf` sends the engine only the
-visible window (`DataTable.items_window`), answering `RowsRequested` as
+visible window (`TreeTableControllerDescriptor.items_window`), answering `RowsRequested` as
 it scrolls (`FileManager._on_rows_requested`) instead of painting the
 whole collection every frame.
 
@@ -74,11 +74,11 @@ def test_grid_leaf_only_builds_the_visible_window(huge_tree):
     slowly if virtualization ever gets lost."""
     fm = FileManager(huge_tree, width=120, height=30, sections=[])
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
-    # dict -- `.build(leaf.id, {})` is the same wire dict a real render
+    # `grid_leaf`'s "list" branch is a typed `TreeTable` node now, not a
+    # raw dict -- `.build(leaf.id, {})` is the same wire dict a real render
     # would have produced for it.
-    table = leaf.build(leaf.id, {})["data_table"]
-    assert len(table["rows"]) < 200, f"grid_leaf built {len(table['rows'])} rows for {N_FILES} entries"
+    table = leaf.build(leaf.id, {})["tree_table_controller"]
+    assert len(table["nodes"]) < 200, f"grid_leaf built {len(table['nodes'])} rows for {N_FILES} entries"
     assert table["items_window"] == {"start": 0, "total": N_FILES}
 
 
@@ -151,20 +151,20 @@ def test_rows_requested_updates_the_window_for_the_next_frame(windowed_tree):
     the same way every other top-level event is (`App._handle`), and
     changes what `grid_leaf` sends on the very next frame."""
     fm = FileManager(windowed_tree, width=120, height=30, sections=[])
-    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
-    # dict -- `.build(leaf.id, {})` is the same wire dict a real render
+    # `grid_leaf`'s "list" branch is a typed `TreeTable` node now, not a
+    # raw dict -- `.build(leaf.id, {})` is the same wire dict a real render
     # would have produced for it.
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    first = leaf.build(leaf.id, {})["data_table"]
+    first = leaf.build(leaf.id, {})["tree_table_controller"]
     assert first["items_window"] == {"start": 0, "total": _WINDOWED_FILES}
 
     fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 40, "count": 60}})
     fm.app.step()
 
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    second = leaf.build(leaf.id, {})["data_table"]
+    second = leaf.build(leaf.id, {})["tree_table_controller"]
     assert second["items_window"] == {"start": 40, "total": _WINDOWED_FILES}
-    assert len(second["rows"]) == 60
+    assert len(second["nodes"]) == 60
 
 
 def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
@@ -178,7 +178,8 @@ def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
     fm = FileManager(windowed_tree, width=120, height=30, sections=[])
     _details.grid_leaf(fm, fm.active_tab, fm.cursor)  # seed the default window
 
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 5}}]})
+    node = fm._visible_children(fm.cursor)[5]
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": fm._row_id(node)}}]})
     _details.grid_leaf(fm, fm.active_tab, fm.cursor)  # record focus_idx=5 next to the window
 
     # Scroll far past the selection -- the engine's own ask, independent of
@@ -187,7 +188,7 @@ def test_rows_requested_sticks_even_with_a_row_selected_far_away(windowed_tree):
     fm.app.step()
 
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    after_scroll = leaf.build(leaf.id, {})["data_table"]
+    after_scroll = leaf.build(leaf.id, {})["tree_table_controller"]
     assert after_scroll["items_window"]["start"] == 120, (
         "the requested window should stick instead of snapping back onto the unchanged selection"
     )

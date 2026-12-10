@@ -21,7 +21,8 @@ def _accel(accel_id: str) -> dict:
 
 
 def _select_row(fm: FileManager, idx: int) -> None:
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": idx}}]})
+    node = fm._visible_children(fm.open[0])[idx]
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": fm._row_id(node)}}]})
 
 
 def test_view_as_gallery_switches_the_active_tab_other_tabs_keep_their_mode(sample_tree):

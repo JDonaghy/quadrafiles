@@ -154,8 +154,8 @@ def test_actions_land_without_python_driving_the_flush(sample_tree):
         fm.app.step()
 
     pump(_key_event(ENTER_KEY))  # open the root as a details tab
-    idx = [c.name for c in fm.open[fm.active_tab].children].index("readme.txt")
-    pump({"DataTable": [f"fm:grid:{fm.active_tab}", {"RowActivated": {"idx": idx}}]})
+    node = next(c for c in fm.open[fm.active_tab].children if c.name == "readme.txt")
+    pump({"TreeTableController": [f"fm:grid:{fm.active_tab}", {"RowActivated": {"id": fm._row_id(node)}}]})
 
     pump(_key_event(DELETE_KEY))
     screen = fm.app.screen()

@@ -340,6 +340,7 @@ from .ops import (
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
+    _MUTED_DARK_FG,
     _STATUS_DARK_ACCENT,
     _STATUS_DARK_BG,
     _STATUS_DARK_FG,
@@ -347,6 +348,7 @@ from .theme import (
     _STATUS_LIGHT_BG,
     _STATUS_LIGHT_FG,
     _ThemeMixin,
+    _muted_fg_color,
     _status_colors,
     _styled_text,
     _theme_overrides,
@@ -411,7 +413,6 @@ from .views.chrome import (
     MENU_VIEW_ICONS_ID,
     MENU_VIEW_ID,
     MENU_VIEW_LIST_ID,
-    MENU_VIEW_OUTLINE_ID,
     MENU_VIEW_PREVIEW_ID,
     MENU_VIEW_SIDEBAR_ID,
     MENU_WINDOW_ID,
@@ -643,11 +644,11 @@ _TYPEAHEAD_TIMEOUT_S = 1.0
 _NO_FOCUS_ID = "fm:no-focus"
 
 # The id prefixes `FileManager._grid_widget_id` ever hands out (list/
-# icons/outline, #49) -- every `str.startswith` check against "is this widget one
+# icons, #49) -- every `str.startswith` check against "is this widget one
 # of the active tab's own grids" (`_dispatch`'s `FocusChanged`/`MouseUp`
 # branches) matches against this tuple instead of hard-coding one prefix,
 # so it stays correct for whichever of the two actually painted.
-_GRID_WIDGET_ID_PREFIXES = ("fm:grid:", "fm:icongrid:", "fm:outline:")
+_GRID_WIDGET_ID_PREFIXES = ("fm:grid:", "fm:icongrid:")
 
 UP_KEY = {"Named": "Up"}
 DOWN_KEY = {"Named": "Down"}
@@ -916,6 +917,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._status_fg = _STATUS_DARK_FG
         self._status_bg = _STATUS_DARK_BG
         self._status_accent = _STATUS_DARK_ACCENT
+        # Same placeholder-then-overwrite story, for a hidden-file row's own
+        # dimmed cell spans (`views.details._tree_row_cells` -- see
+        # `theme._MUTED_DARK_FG`'s own doc on why the list view's
+        # `TreeTableController` needs an explicit `fg` per span instead of a
+        # row-level `Decoration::Muted`).
+        self._muted_fg = _MUTED_DARK_FG
         # The preview pane's layout-tree leaf, cached from `self.selected_file`
         # by `_set_selected_file` -- see that method for why `_render` only
         # reads this instead of reading+decoding the file itself every frame.
@@ -1054,24 +1061,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._focus_grid()
 
     def _grid_widget_id(self, tab: int) -> str:
-        """`tab`'s own grid widget id -- `fm:grid:<tab>` for the list view,
-        `fm:icongrid:<tab>` for icons (#49, `views.details.grid_leaf`'s
-        own "icons" branch doc): deliberately two different ids, not one
-        id whose painted *kind* just changes with the view mode, because
-        the installed quadraui build's per-id interactive/focus state
-        does not survive a widget kind change under one id that already
-        held real engine focus (confirmed empirically -- see that same
-        doc). Every caller that needs "whichever grid tab `tab` is
-        showing right now" goes through this rather than hard-coding
-        either prefix. `fm:outline:<tab>` for "outline" (View > as
-        Outline), distinct for the same reason. Only ever called for
-        "list"/"icons"/"outline" -- "columns"/"gallery" each resolve their
-        own focus target in `_focus_grid` below without reaching this."""
-        mode = self.model.view_modes[tab]
-        if mode == "icons":
+        """`tab`'s own grid widget id -- `fm:grid:<tab>` for the list view
+        (a `TreeTable`, #132/#175), `fm:icongrid:<tab>` for icons (#49,
+        `views.details.grid_leaf`'s own "icons" branch doc): deliberately
+        two different ids, not one id whose painted *kind* just changes
+        with the view mode, because the installed quadraui build's per-id
+        interactive/focus state does not survive a widget kind change
+        under one id that already held real engine focus (confirmed
+        empirically -- see that same doc). Every caller that needs
+        "whichever grid tab `tab` is showing right now" goes through this
+        rather than hard-coding either prefix. Only ever called for
+        "list"/"icons" -- "columns"/"gallery" each resolve their own focus
+        target in `_focus_grid` below without reaching this."""
+        if self.model.view_modes[tab] == "icons":
             return f"fm:icongrid:{tab}"
-        if mode == "outline":
-            return f"fm:outline:{tab}"
         return f"fm:grid:{tab}"
 
     def _focus_grid(self) -> None:
@@ -2332,8 +2335,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._set_view_mode("icons")
         elif item_id == MENU_VIEW_LIST_ID:
             self._set_view_mode("list")
-        elif item_id == MENU_VIEW_OUTLINE_ID:
-            self._set_view_mode("outline")
         elif item_id == MENU_VIEW_COLUMNS_ID:
             self._set_view_mode("columns")
         elif item_id == MENU_VIEW_GALLERY_ID:
@@ -2420,14 +2421,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `folder.children` -- a freshly loaded folder is already sorted that
         way -- so a row's `idx` keeps mapping straight back to it. Still a
         flat, one-level list: `folder`'s own direct children, never an
-        expanded subfolder's -- the shape the real `DataTable` widget this
-        app still paints (`views.details.grid_leaf`) needs. `_row_id`/
+        expanded subfolder's -- the active tab's own *top-level* rows, the
+        scope `views.details._list_leaf` builds `nodes`/`window` from
+        before recursing into each directory's own already-loaded children
+        separately (`views.details._tree_table_node`). `_row_id`/
         `_row_for_id` below are what let every selection/activation handler
         work from a row's own id instead of this list's position, so only
-        this function (and `_row_id_for_idx`, the one place that still
-        turns a wire `idx` into a row) has to know rows are flat at all --
-        see #132 for making this itself depth-aware once the widget
-        becomes a `TreeTableController`.
+        this function (and `icon_grid_table`'s own `_row_id_for_idx`, the
+        one place that still turns a wire `idx` into a row) has to know
+        rows are flat at all.
 
         Memoized per `folder` (`views.details._row_list`, #74): calling
         this twice in a row for the same folder/sort/filter -- as a single
@@ -2476,18 +2478,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return None
 
     def _row_id_for_idx(self, idx: int) -> str | None:
-        """The *one* place a flat wire `idx` (`DataTable`'s own row events,
-        as the typed `Table` node's `on_select`/`on_activate`/
-        `on_context_menu` callbacks -- `views.details`'s own
-        `_details_table_node` -- receive them) is turned into a row id:
-        out of range (a stale event, same story `_row_for_id` tells for a
-        stale id) resolves to `None`, which every handler below already
-        treats as "nothing to do" via `_row_for_id`. Once #132 swaps the
-        grid for a `TreeTableController`, its wire events carry an id
-        directly (`TreeTableControllerWireEvent`'s own `RowSelected`/
-        `RowActivated` payloads name `id`, not `idx`) -- that callback
-        drops this call entirely at that point; every handler it currently
-        feeds stays unchanged."""
+        """The *one* place a flat wire `idx` (`IconGrid`'s own row events,
+        as the typed `IconGrid` node's `on_select`/`on_activate`/
+        `on_context_menu` callbacks -- `views.details.icon_grid_table` --
+        receive them) is turned into a row id: out of range (a stale
+        event, same story `_row_for_id` tells for a stale id) resolves to
+        `None`, which every handler below already treats as "nothing to
+        do" via `_row_for_id`. The list view's own `TreeTableController`
+        (`views.details._list_leaf`) never needs this: its wire events
+        already carry an id directly (`TreeTableControllerWireEvent`'s
+        own `RowSelected`/`RowActivated` payloads name `id`, not `idx`)."""
         if not self.open:
             return None
         children = self._visible_children(self.open[self.active_tab])
@@ -2496,52 +2496,42 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return self._row_id(children[idx])
 
     def _on_rows_requested(self, widget_id: str, start: int, count: int) -> None:
-        """A virtualized grid's own `RowsRequested` (#74): the engine
-        scrolled, or moved its keyboard cursor, outside the rows this app
-        last loaded into it, and wants `count` more starting at `start` --
-        both absolute indices into the full (filtered+sorted) row list, per
-        `DataTable.items_window`'s own doc -- shared by `TreeTable`'s own
-        `window`, which virtualizes the same way over its own top-level row
-        list (quadraui 0.17.0/#3291). Only the active tab's own grid is
-        ever virtualized (`views.details.grid_leaf`'s own doc), so a
-        request for any other id is stale -- a tab switch, or a view-mode
-        switch between the flat "list" `fm:grid:<tab>` and "outline"
-        `fm:outline:<tab>` ids, landed between the engine noticing it
+        """The list view's own `TreeTable`'s `RowsRequested` (#74): the
+        engine scrolled, or moved its keyboard cursor, outside the rows
+        this app last loaded into it, and wants `count` more starting at
+        `start` -- both absolute indices into the full (filtered+sorted)
+        top-level row list, per `TreeTable.window`'s own doc (quadraui
+        0.17.0/#3291). Only the active tab's own grid is ever virtualized
+        (`views.details.grid_leaf`'s own doc), and only the list view has
+        a window at all (icons has none, `views.details.icon_grid_table`'s
+        own doc) -- a request for any other id is stale -- a tab switch,
+        or a view-mode switch, landed between the engine noticing it
         needed more rows and this event reaching here -- and ignored; the
         newly active tab/view gets its own fresh default window on its very
         next render regardless. Recording the request under the exact same
         cache key `grid_leaf` builds its window from
         (`views.details._row_list_key`) is what makes the next render
-        actually use it instead of silently recomputing a default -- shared
-        across both view modes' own windows, so switching between them
-        mid-scroll keeps the same loaded slice rather than snapping back to
-        the top. The stored `focus_idx` is the *current* selection, not
-        `None`: this request came from the engine's own scroll/cursor, not
-        from the selection moving, so `views.details._grid_window` must see
-        the same `focus_idx` next render that it would compute now, or it
+        actually use it instead of silently recomputing a default. The
+        stored `focus_idx` is the *current* selection, not `None`: this
+        request came from the engine's own scroll/cursor, not from the
+        selection moving, so `views.details._grid_window` must see the
+        same `focus_idx` next render that it would compute now, or it
         would read this as "the selection just changed" and snap the window
         straight back onto it.
 
-        `focus_idx` is resolved against whichever top-level row order the
-        requesting widget actually painted: the flat list's own
-        `_visible_children` order for `fm:grid:<tab>`, or that same order
-        with `_folders_first` pinned on top for `fm:outline:<tab>` -- the
-        same reordering `views.details._outline_leaf` applies before
-        building its own `nodes` and windowing them, so a position `start`
-        names here lines up with the position the engine itself reported."""
+        `focus_idx` is resolved against the same `_folders_first`-pinned
+        top-level order `views.details._list_leaf` applies before building
+        its own `nodes` and windowing them, so a position `start` names
+        here lines up with the position the engine itself reported."""
         if not self.open:
             return
         index = self.active_tab
-        outline = self.model.view_modes[index] == "outline"
-        expected_id = f"fm:outline:{index}" if outline else f"fm:grid:{index}"
-        if widget_id != expected_id:
+        if widget_id != f"fm:grid:{index}":
             return
         folder = self.cursor
         preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
         key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text, preserve_order)
-        children = self._visible_children(folder)
-        if outline:
-            children = _folders_first(children)
+        children = _folders_first(self._visible_children(folder))
         focus_idx = children.index(self.selected_file) if self.selected_file in children else None
         self.model.grid_window = (key, start, count, focus_idx)
 
@@ -2577,11 +2567,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
         Column-indexed, not row-indexed -- there is no node id to resolve
         here, so this is untouched by `_select_detail`/`_activate_detail`'s
-        own idx-to-id move. Shared by both grid widgets: the flat "list"
-        `Table` (`views.details._details_table_node`) and the "outline"
-        `TreeTable` (`views.details._outline_leaf`, quadraui 0.17.0/#3291's
-        own `ColumnResized` binding) both call this the same way, so a
-        resize made in either view mode is pinned for both."""
+        own idx-to-id move. Called from the list view's own `TreeTable`
+        (`views.details._list_leaf`, quadraui 0.17.0/#3291's own
+        `ColumnResized` binding)."""
         if 0 <= col < len(self.column_overrides):
             self.column_overrides[col] = width
         elif col == len(self.column_overrides):
@@ -2659,11 +2647,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (see `_set_selected_file`) without opening anything -- a plain
         click only ever reaches here, never `_activate_detail`. `row_id`
         names a row by `_row_id`, not by its position in `_visible_children`
-        -- the typed `Table` node's own `on_select` callback
-        (`views.details._details_table_node`) is what still turns the wire
-        event's own flat `idx` into one, via `_row_id_for_idx` (see its own
-        doc); a `TreeTableController`'s `RowSelected` would hand this an id
-        directly, with no translation step at all."""
+        -- the list view's own `TreeTableController`'s `RowSelected` hands
+        this an id directly, with no translation step at all; the typed
+        `IconGrid` node's own `on_select` callback
+        (`views.details.icon_grid_table`) is what still turns the wire
+        event's own flat `idx` into one first, via `_row_id_for_idx` (see
+        its own doc)."""
         if not self.open:
             return
         folder = self.open[self.active_tab]
@@ -2696,21 +2685,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._open_with_os(child)
 
     def _on_row_context_menu_requested(self, row_id: str | None, position: dict) -> None:
-        """A details-table `DataTableEvent::ContextMenuRequested` -- a real
-        right-click directly on row `row_id` (`DataTable::handle_row_press`'s
-        own `RowPress::ContextMenu` branch, resolved from its wire `idx` by
-        the typed `Table` node's own `on_context_menu` callback
-        (`views.details._details_table_node`), the same `_row_id_for_idx`
-        step `_select_detail`'s own doc describes) -- or `TreeTableController`'s
-        own `ContextMenuRequested` (quadraui 0.17.0/#3291), which already
-        carries `id` rather than a flat `idx`, so `views.details._outline_leaf`'s
-        own `on_context_menu` calls straight through to this with no
-        translation step at all. Finder-parity: select that row the same
-        way a left click would, then put up its context menu -- the
-        row-level counterpart to the `MouseUp`-on-empty-space case
-        `_dispatch`'s own `"MouseUp"` branch still handles directly (the
-        engine resolves this case into its own `DataTable` event instead,
-        with no bare `MouseUp` for this app to see).
+        """The list view's own `TreeTableController`'s `ContextMenuRequested`
+        (quadraui 0.17.0/#3291) -- a real right-click directly on row
+        `row_id`, which already carries the row's own stable id, so
+        `views.details._list_leaf`'s own `on_context_menu` calls straight
+        through to this with no translation step at all. Finder-parity:
+        select that row the same way a left click would, then put up its
+        context menu -- the row-level counterpart to the `MouseUp`-on-
+        empty-space case `_dispatch`'s own `"MouseUp"` branch still handles
+        directly (the engine resolves this case into its own grid event
+        instead, with no bare `MouseUp` for this app to see).
 
         `position` is the pointer's own cell (`{"x": ..., "y": ...}`, the
         same unit `show_overlay`'s anchor tuple takes elsewhere in this
@@ -2723,10 +2707,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `row_id` is resolved through `_row_for_id`, same as `_select_detail`
         -- still scoped to the active tab's own *direct* children (that
         method's own doc), regardless of which grid widget the event came
-        from. A right-click on a row nested inside an expanded "outline"
-        branch does not yet resolve here -- the same depth limit
-        `_row_for_id` already has for everything else, not something new
-        this callback adds.
+        from. A right-click on a row nested inside an expanded folder does
+        not yet resolve here -- the same depth limit `_row_for_id` already
+        has for everything else, not something new this callback adds.
 
         Finder-parity for #48 too: a right-click on a row already part of
         a multi-row highlight keeps the whole highlight as the menu's own
@@ -4197,10 +4180,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `SplitDividerDragged` event, a `TabActivated`/`TabClosed` that
         outran `chrome.tab_bar`'s own registration (that branch's own
         doc), or the one variant a typed `IconGrid` node leaves
-        unregistered -- `SelectionSet` (the details grid's own typed
-        `Table` node does register one, `views.details._details_table_node`'s
-        own doc, so no `DataTable` event of any kind reaches here any
-        more). A hot-reload wake never reaches
+        unregistered -- `SelectionSet` (the list view's own typed
+        `TreeTable` node does register one, `views.details._list_leaf`'s
+        own doc, so no `TreeTableController` event of any kind reaches
+        here any more). A hot-reload wake never reaches
         here: `self.app`
         claims `HOT_RELOAD_WAKE` and calls its own `reload_if_changed()`
         before this fallback would ever run (`App._handle_event`, the
@@ -4285,6 +4268,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             dark = event["SystemThemeChanged"]["dark"]
             self.actions.set_theme(_theme_overrides(dark))
             self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
+            self._muted_fg = _muted_fg_color(dark)
             return
 
         if self._dragging and "SplitDividerDragged" not in event:
@@ -4415,11 +4399,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._on_key(key)
             return
 
-        # No "DataTable" branch here: `views.details._details_table_node`'s
-        # typed `Table` node claims every `RowSelected`/`RowDoubleClicked`/
-        # `RowActivated`/`HeaderClicked`/`ColumnResized`/
+        # No "TreeTableController" branch here: `views.details._list_leaf`'s
+        # typed `TreeTable` node claims every `RowSelected`/`RowActivated`/
+        # `ToggleExpand`/`ChildrenRequested`/`SortChanged`/`ColumnResized`/
         # `ContextMenuRequested`/`SelectionSet` through its own `on_select`/
-        # `on_activate`/`on_sort`/`on_column_resized`/`on_context_menu`/
+        # `on_activate`/`on_toggle_expand`/`on_children_requested`/
+        # `on_header_click`/`on_column_resized`/`on_context_menu`/
         # `on_selection` before this method is ever called -- see
         # `App._dispatch`'s own registry lookup.
         if "IconGrid" in event:

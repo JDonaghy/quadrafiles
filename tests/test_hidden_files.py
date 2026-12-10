@@ -154,11 +154,15 @@ def test_renaming_to_a_dotfile_warns_then_renames_on_confirm(dotfile_tree, h):
     assert (dotfile_tree / ".readme").exists()
     # Show Hidden Files is still off -- the renamed entry must drop out of
     # the listing along with it, not linger at full brightness until a
-    # manual refresh. Scoped to the details table, not the whole screen:
-    # the status bar's own "renamed to .readme" message legitimately
-    # names it too.
+    # manual refresh. Scoped to the grid's own *painted rows*, not its
+    # whole descriptor or the whole screen: the status bar's own "renamed
+    # to .readme" message legitimately names it too, and `selected_id`/
+    # `selected_ids` (the list view's own `TreeTableController`, #175)
+    # would too -- `.text` walks every string-bearing list field in the
+    # wire descriptor, selection ids included, not just what's actually
+    # drawn (`quadraui.testing`'s own `_collect_text`).
     assert fm.show_hidden is False
-    assert ui.find(role="data_table").find_all(text=".readme") == []
+    assert ui.find(role="tree_table_controller").row_texts == ["(empty folder)"]
 
 
 def test_renaming_a_hidden_entry_to_a_visible_name_un_dims_it(dotfile_tree):
@@ -168,7 +172,8 @@ def test_renaming_a_hidden_entry_to_a_visible_name_un_dims_it(dotfile_tree):
     assert fm.show_hidden is True
 
     # Directories sort first, so ".config" is row 0 with Show Hidden on.
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})
+    node = fm._visible_children(fm.open[0])[0]
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": fm._row_id(node)}}]})
     fm.step(_key_event(F2_KEY))
     for _ in range(len(".config")):
         fm.step(_key_event(BACKSPACE_KEY))

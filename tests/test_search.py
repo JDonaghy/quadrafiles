@@ -271,8 +271,8 @@ def test_new_folder_is_refused_in_search_results(search_tree):
 def test_renaming_a_result_renames_it_on_disk_and_in_the_results(search_tree):
     fm = _fm(search_tree)
     _search(fm, "report")
-    idx = _results(fm).index("report.txt")
-    fm.step({"DataTable": ["fm:grid:1", {"RowSelected": {"idx": idx}}]})
+    node = next(c for c in fm._visible_children(fm.cursor) if c.name == "report.txt")
+    fm.step({"TreeTableController": ["fm:grid:1", {"RowSelected": {"id": fm._row_id(node)}}]})
 
     fm.step(_key_event({"Named": {"F": 2}}))
     for _ in "report.txt":

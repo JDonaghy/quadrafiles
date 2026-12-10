@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import activate_child, double_click, find_row
+from conftest import activate_child, double_click, find_row, row_id
 from quadrafiles import FileManager, keymap
 from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
 from quadrafiles.views import chrome
@@ -116,7 +116,7 @@ def test_super_backspace_trashes_on_a_simulated_macos_host(sample_tree, monkeypa
     build, simulated the same way the Cmd-Up/Cmd-[ test above is."""
     monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "macos")
     fm = FileManager(sample_tree, width=160, height=30)
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # select alpha
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # select alpha
 
     fm.step(_meta_key({"Named": "Backspace"}))
 
@@ -192,7 +192,7 @@ def test_the_address_bar_shows_the_path_as_breadcrumbs(sample_tree):
 
 def test_ctrl_t_opens_a_tab_ctrl_w_closes_it_and_the_last_tab_stays(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # select alpha
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # select alpha
 
     fm.step(_accel("fm:accel:new_tab"))
     assert [n.name for n in fm.open] == [sample_tree.name, "alpha"]
@@ -216,10 +216,10 @@ def _open_three_tabs(sample_tree) -> FileManager:
     tab right after whichever one is active, so the resulting order/active
     index is an implementation detail the tests below don't rely on."""
     fm = FileManager(sample_tree, width=120, height=30)
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # alpha
     fm.step(_accel("fm:accel:new_tab"))
     fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 1}}]})  # beta
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "beta")}}]})  # beta
     fm.step(_accel("fm:accel:new_tab"))
     assert len(fm.open) == 3
     return fm
@@ -283,10 +283,10 @@ def test_delete_with_nothing_selected_does_nothing(sample_tree):
 
 def test_trashing_a_folder_a_tab_shows_moves_that_tab_to_its_parent(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # alpha
     fm.step(_accel("fm:accel:new_tab"))  # alpha in a second tab
     fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})
-    fm.step({"DataTable": ["fm:grid:0", {"RowSelected": {"idx": 0}}]})  # alpha again
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # alpha again
 
     fm.step(_key_event(DELETE_KEY))
     fm.step({"MessageDialogResolved": "delete"})

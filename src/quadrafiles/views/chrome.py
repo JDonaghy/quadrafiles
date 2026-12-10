@@ -81,7 +81,6 @@ MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
 MENU_VIEW_ICONS_ID = "view:icons"
 MENU_VIEW_LIST_ID = "view:list"
-MENU_VIEW_OUTLINE_ID = "view:outline"
 MENU_VIEW_COLUMNS_ID = "view:columns"
 MENU_VIEW_GALLERY_ID = "view:gallery"
 MENU_GO_ID = "menu:go"
@@ -323,11 +322,6 @@ def _menu_bar(
                 id=MENU_VIEW_LIST_ID,
                 checked=view_mode == "list",
                 key_equivalent=keymap.key_equivalent("fm:accel:view_as_list"),
-            ),
-            MenuItem(
-                _styled_text("as Outline"),
-                id=MENU_VIEW_OUTLINE_ID,
-                checked=view_mode == "outline",
             ),
             MenuItem(
                 _styled_text("as Columns"),

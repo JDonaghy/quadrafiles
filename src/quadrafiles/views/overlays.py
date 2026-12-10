@@ -128,7 +128,6 @@ _SORT_BY_COLUMNS = (("Name", 0), ("Size", 1), ("Modified", 2), ("Kind", 3))
 _VIEW_MODES = (
     ("as Icons", "icons"),
     ("as List", "list"),
-    ("as Outline", "outline"),
     ("as Columns", "columns"),
     ("as Gallery", "gallery"),
 )
