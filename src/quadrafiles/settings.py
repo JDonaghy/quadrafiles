@@ -56,6 +56,15 @@ class FolderView:
     sort_col: int = 0
     sort_reverse: bool = False
     view_mode: str = "list"
+    # Whether the user actually set `sort_col`/`sort_reverse` on this folder
+    # by clicking a header (`FileManager.sort_user_set`, #164), rather than
+    # just inheriting whatever sort was active when this entry was last
+    # saved (`_sync_settings_snapshot` saves one on every real navigation,
+    # not just a header click). Restoring this instead of always forcing
+    # `True` is what lets a Recents/tag listing keep preserving its own
+    # order (`search._virtual_preserves_order`) after visiting an ordinary
+    # folder that never had its sort touched by hand.
+    sort_user_set: bool = False
 
 
 @dataclass
@@ -105,20 +114,23 @@ def load_settings(path: Path | None = None) -> tuple[Settings, str | None]:
         if not isinstance(raw, dict):
             raise ValueError("not a JSON object")
         settings = _settings_from_dict(raw)
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return Settings(), f"Ignored corrupt settings file ({path}): {exc}"
     return settings, None
 
 
 def _settings_from_dict(raw: dict) -> Settings:
     folders: dict[str, FolderView] = {}
-    for key, value in (raw.get("folders") or {}).items():
-        if isinstance(key, str) and isinstance(value, dict):
-            folders[key] = FolderView(
-                sort_col=int(value.get("sort_col", 0)),
-                sort_reverse=bool(value.get("sort_reverse", False)),
-                view_mode=str(value.get("view_mode", "list")),
-            )
+    raw_folders = raw.get("folders")
+    if isinstance(raw_folders, dict):
+        for key, value in raw_folders.items():
+            if isinstance(key, str) and isinstance(value, dict):
+                folders[key] = FolderView(
+                    sort_col=int(value.get("sort_col", 0)),
+                    sort_reverse=bool(value.get("sort_reverse", False)),
+                    view_mode=str(value.get("view_mode", "list")),
+                    sort_user_set=bool(value.get("sort_user_set", False)),
+                )
     sidebar_visible = raw.get("sidebar_visible")
     return Settings(
         tabs=[str(t) for t in raw.get("tabs", []) if isinstance(t, str)],
@@ -142,6 +154,7 @@ def _settings_to_dict(settings: Settings) -> dict:
                 "sort_col": view.sort_col,
                 "sort_reverse": view.sort_reverse,
                 "view_mode": view.view_mode,
+                "sort_user_set": view.sort_user_set,
             }
             for path, view in settings.folders.items()
         },
