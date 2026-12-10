@@ -419,6 +419,7 @@ from .views.details import (
     _ellipsize,
     _filter_children,
     _fixed_size_px,
+    _folders_first,
     _grid_pane_width_cells,
     _modified_column_width_cells,
     _preview_header_parts,
@@ -2410,42 +2411,52 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return self._row_id(children[idx])
 
     def _on_rows_requested(self, widget_id: str, start: int, count: int) -> None:
-        """A virtualized `DataTable`'s own `RowsRequested` (#74): the engine
+        """A virtualized grid's own `RowsRequested` (#74): the engine
         scrolled, or moved its keyboard cursor, outside the rows this app
         last loaded into it, and wants `count` more starting at `start` --
         both absolute indices into the full (filtered+sorted) row list, per
-        `DataTable.items_window`'s own doc. Only the active tab's own grid
-        is ever virtualized (`views.details.grid_leaf`'s own doc), so a
-        request for any other id is stale -- a tab switch landed between
-        the engine noticing it needed more rows and this event reaching
-        here -- and ignored; the newly active tab gets its own fresh
-        default window on its very next render regardless. Recording the
-        request under the exact same cache key `grid_leaf` builds its
-        window from (`views.details._row_list_key`) is what makes the next
-        render actually use it instead of silently recomputing a default.
-        The stored `focus_idx` is the *current* selection, not `None`: this
-        request came from the engine's own scroll/cursor, not from the
-        selection moving, so `views.details._grid_window` must see the same
-        `focus_idx` next render that it would compute now, or it would read
-        this as "the selection just changed" and snap the window straight
-        back onto it.
+        `DataTable.items_window`'s own doc -- shared by `TreeTable`'s own
+        `window`, which virtualizes the same way over its own top-level row
+        list (quadraui 0.17.0/#3291). Only the active tab's own grid is
+        ever virtualized (`views.details.grid_leaf`'s own doc), so a
+        request for any other id is stale -- a tab switch, or a view-mode
+        switch between the flat "list" `fm:grid:<tab>` and "outline"
+        `fm:outline:<tab>` ids, landed between the engine noticing it
+        needed more rows and this event reaching here -- and ignored; the
+        newly active tab/view gets its own fresh default window on its very
+        next render regardless. Recording the request under the exact same
+        cache key `grid_leaf` builds its window from
+        (`views.details._row_list_key`) is what makes the next render
+        actually use it instead of silently recomputing a default -- shared
+        across both view modes' own windows, so switching between them
+        mid-scroll keeps the same loaded slice rather than snapping back to
+        the top. The stored `focus_idx` is the *current* selection, not
+        `None`: this request came from the engine's own scroll/cursor, not
+        from the selection moving, so `views.details._grid_window` must see
+        the same `focus_idx` next render that it would compute now, or it
+        would read this as "the selection just changed" and snap the window
+        straight back onto it.
 
-        Explicit decision for #132: this stays index-based rather than
-        growing an id-aware cousin. `RowsRequested` names a *window* of
-        positions, not one row's identity (unlike every other handler in
-        this section), and quadraui 0.14.0's `TreeTableControllerWireEvent`
-        has no event of its own to carry one at all -- no
-        `items_window`-equivalent exists for a `TreeTableController` yet.
-        #132 ships without virtualization (#74) once the grid becomes one:
-        every row loads up front, same as before #74 existed, until
-        quadraui grows the real primitive this app would reach for
-        instead."""
-        if not self.open or widget_id != f"fm:grid:{self.active_tab}":
+        `focus_idx` is resolved against whichever top-level row order the
+        requesting widget actually painted: the flat list's own
+        `_visible_children` order for `fm:grid:<tab>`, or that same order
+        with `_folders_first` pinned on top for `fm:outline:<tab>` -- the
+        same reordering `views.details._outline_leaf` applies before
+        building its own `nodes` and windowing them, so a position `start`
+        names here lines up with the position the engine itself reported."""
+        if not self.open:
+            return
+        index = self.active_tab
+        outline = self.model.view_modes[index] == "outline"
+        expected_id = f"fm:outline:{index}" if outline else f"fm:grid:{index}"
+        if widget_id != expected_id:
             return
         folder = self.cursor
         preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
         key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text, preserve_order)
         children = self._visible_children(folder)
+        if outline:
+            children = _folders_first(children)
         focus_idx = children.index(self.selected_file) if self.selected_file in children else None
         self.model.grid_window = (key, start, count, focus_idx)
 
@@ -2481,12 +2492,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
         Column-indexed, not row-indexed -- there is no node id to resolve
         here, so this is untouched by `_select_detail`/`_activate_detail`'s
-        own idx-to-id move. Explicit decision for #132: quadraui 0.14.0's
-        `TreeTableControllerWireEvent` has no `ColumnResized` variant at
-        all, so a column-width drag ships without effect once the grid
-        becomes a `TreeTableController` -- `column_overrides` stays in
-        `Model` either way (nothing here reads it back out), ready to wire
-        up again the day quadraui grows the real event."""
+        own idx-to-id move. Shared by both grid widgets: the flat "list"
+        `Table` (`views.details._details_table_node`) and the "outline"
+        `TreeTable` (`views.details._outline_leaf`, quadraui 0.17.0/#3291's
+        own `ColumnResized` binding) both call this the same way, so a
+        resize made in either view mode is pinned for both."""
         if 0 <= col < len(self.column_overrides):
             self.column_overrides[col] = width
         elif col == len(self.column_overrides):
@@ -2606,12 +2616,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own `RowPress::ContextMenu` branch, resolved from its wire `idx` by
         the typed `Table` node's own `on_context_menu` callback
         (`views.details._details_table_node`), the same `_row_id_for_idx`
-        step `_select_detail`'s own doc describes). Finder-parity: select
-        that row the same way a left click would, then put up its context
-        menu -- the row-level counterpart to the `MouseUp`-on-empty-space
-        case `_dispatch`'s own `"MouseUp"` branch still handles directly
-        (the engine resolves this case into its own `DataTable` event
-        instead, with no bare `MouseUp` for this app to see).
+        step `_select_detail`'s own doc describes) -- or `TreeTableController`'s
+        own `ContextMenuRequested` (quadraui 0.17.0/#3291), which already
+        carries `id` rather than a flat `idx`, so `views.details._outline_leaf`'s
+        own `on_context_menu` calls straight through to this with no
+        translation step at all. Finder-parity: select that row the same
+        way a left click would, then put up its context menu -- the
+        row-level counterpart to the `MouseUp`-on-empty-space case
+        `_dispatch`'s own `"MouseUp"` branch still handles directly (the
+        engine resolves this case into its own `DataTable` event instead,
+        with no bare `MouseUp` for this app to see).
 
         `position` is the pointer's own cell (`{"x": ..., "y": ...}`, the
         same unit `show_overlay`'s anchor tuple takes elsewhere in this
@@ -2621,14 +2635,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         Finder/Explorer-style, instead of jumping the menu to a fixed
         corner of the screen.
 
-        Explicit decision for #132: quadraui 0.14.0's
-        `TreeTableControllerWireEvent` has no `ContextMenuRequested`
-        variant, so a right-click on a row ships with no context menu of
-        its own once the grid becomes a `TreeTableController` -- same as
-        today's `Tree`/sidebar rows, which already have no row-level
-        context menu either (only `Menu`/Shift+F10's keyboard path, via
-        `_selection_candidates`, reaches one for a selected row with no
-        real click at all).
+        `row_id` is resolved through `_row_for_id`, same as `_select_detail`
+        -- still scoped to the active tab's own *direct* children (that
+        method's own doc), regardless of which grid widget the event came
+        from. A right-click on a row nested inside an expanded "outline"
+        branch does not yet resolve here -- the same depth limit
+        `_row_for_id` already has for everything else, not something new
+        this callback adds.
 
         Finder-parity for #48 too: a right-click on a row already part of
         a multi-row highlight keeps the whole highlight as the menu's own
