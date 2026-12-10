@@ -167,6 +167,26 @@ def test_proc_mounts_skips_pseudo_filesystems_and_system_prefixes(tmp_path, monk
     assert [p.path for p in mounts] == [real]
 
 
+def test_proc_mounts_skips_home_btrfs_subvolume(monkeypatch):
+    # Fedora Workstation's default layout: btrfs mounts `/home` as its own
+    # subvolume. That shouldn't surface as a "Devices" entry next to
+    # "Computer" the way GIO's own sidebar-feeding filter agrees.
+    fake_proc_mounts = "\n".join([
+        "/dev/sda1 / btrfs rw 0 0",
+        "/dev/sda1 /home btrfs rw 0 0",
+        "/dev/sda1 /var btrfs rw 0 0",
+        "/dev/sda1 /var/log btrfs rw 0 0",
+        "/dev/sda1 /usr/local btrfs rw 0 0",
+        "tank/opt /opt zfs rw 0 0",
+        "tank/srv /srv zfs rw 0 0",
+        "tank/tmp /tmp zfs rw 0 0",
+    ])
+    monkeypatch.setattr(Path, "read_text", lambda self, **kw: fake_proc_mounts if str(self) == "/proc/mounts" else (_ for _ in ()).throw(OSError()))
+
+    mounts = _proc_mounts()
+    assert mounts == []
+
+
 def test_default_sections_dispatches_linux_on_a_non_mac_non_windows_platform(tmp_path, monkeypatch):
     home = _home(tmp_path)
     monkeypatch.setattr(places, "_proc_mounts", lambda: [])

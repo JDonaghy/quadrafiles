@@ -249,10 +249,24 @@ _PSEUDO_FSTYPES = {
 
 # Mount points under these roots are either already covered elsewhere
 # (`/media`/`/run/media`, by the per-user directory scan below) or are
-# never a real volume a user would navigate to from a file manager.
+# never a real volume a user would navigate to from a file manager. This
+# mirrors GIO's `g_unix_mount_is_system_internal` path prefix list, so a
+# separate `/var` or `/usr` dataset -- common on Ubuntu-on-ZFS, which
+# mounts dozens of datasets like `/var/log` and `/usr/local` -- is skipped
+# too, not just an exact `/var` or `/usr` mount.
 _SKIP_MOUNT_PREFIXES = (
-    "/proc", "/sys", "/dev", "/run", "/snap", "/var/lib", "/boot", "/media",
+    "/proc", "/sys", "/dev", "/run", "/snap", "/var", "/usr", "/boot", "/media",
 )
+
+# Exact mount points GIO's `g_unix_mount_is_system_internal` also treats as
+# system-internal. These are single system directories, not trees that get
+# separate sub-mounts the way `/var` and `/usr` do (a ZFS/btrfs install
+# mounting a subvolume at e.g. `/home` -- the default on Fedora Workstation
+# -- shouldn't turn into a "Devices" entry next to "Computer"), so they're
+# matched exactly rather than as prefixes.
+_SKIP_MOUNT_PATHS = frozenset({
+    "/home", "/opt", "/srv", "/tmp", "/efi", "/root",
+})
 
 _MOUNT_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
 
@@ -287,6 +301,8 @@ def _proc_mounts() -> list[Place]:
             continue
         mount_point = _unescape_mount_field(raw_mount_point)
         if mount_point == "/" or mount_point in seen:
+            continue
+        if mount_point in _SKIP_MOUNT_PATHS:
             continue
         if any(mount_point == p or mount_point.startswith(p + "/") for p in _SKIP_MOUNT_PREFIXES):
             continue
