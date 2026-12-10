@@ -97,6 +97,22 @@ def test_a_missing_path_shows_an_inline_error_and_stays_open(tmp_path, h):
     assert fm.edit_error is not None
     assert fm.cursor.path == tmp_path  # never navigated
     assert fm.edit_error in ui.screen()
+    assert "can't find" in fm.edit_error
+
+
+def test_a_path_that_resolves_to_a_file_shows_a_not_a_folder_error(tmp_path, h):
+    (tmp_path / "readme.txt").write_text("hello")
+    fm = FileManager(tmp_path, width=120, height=30)
+    ui = h(fm)
+
+    ui.press("l", ctrl=True)
+    fm.edit_text = str(tmp_path / "readme.txt")
+    ui.press("Enter")
+
+    assert fm.edit_mode == "goto"  # still open -- Enter on a file doesn't close it
+    assert fm.edit_error is not None
+    assert "not a folder" in fm.edit_error
+    assert fm.cursor.path == tmp_path  # never navigated
 
 
 def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_path, h):
@@ -111,3 +127,32 @@ def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_pat
 
     assert fm.edit_mode == "goto"
     assert fm.edit_text == str(tmp_path)
+
+
+def test_a_click_on_the_crumbs_empty_space_is_dropped_while_renaming(tmp_path, h):
+    """`chrome.address_bar`'s `on_edit_request` is a node callback
+    `App._dispatch` runs ahead of `_handle` (the module doc's own note), so
+    it never gets `_handle`'s "drop it while `edit_mode` is set" guard for
+    free -- it has to check `edit_mode` itself, the same way
+    `on_search_click` already does a few lines above it. F2 opens the
+    rename box first; the crumbs are still on screen underneath it (the
+    rename box is a bottom panel, not a swap of the address bar), so a
+    click on their own empty trailing space must not steal `edit_mode`
+    into "goto" out from under the rename in progress."""
+    (tmp_path / "alpha").mkdir()
+    fm = FileManager(tmp_path, width=120, height=30)
+    ui = h(fm)
+
+    ui.press("Down")  # cursor onto "alpha"
+    ui.press("F2")
+    assert fm.edit_mode == "rename"
+    renaming = fm.rename_target
+    assert renaming is not None and renaming.name == "alpha"
+
+    line = ui.screen().splitlines()[1]
+    search_x = line.find("⌕")
+    assert search_x > 0
+    ui.click_at(float(search_x - 5), 1.0)
+
+    assert fm.edit_mode == "rename"
+    assert fm.rename_target is renaming
