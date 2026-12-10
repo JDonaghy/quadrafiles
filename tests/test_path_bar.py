@@ -1,0 +1,113 @@
+"""#76 black-box coverage: the address bar is a `Breadcrumbs` primitive that
+collapses from the left and never elides the current folder, plus "Go to
+Folder" (Ctrl-L, or a click on the crumbs' own empty trailing space) --
+the crumbs swap for a one-row path field, Tab completes a folder name,
+Enter navigates, Escape restores the crumbs, and a path that doesn't
+resolve to a real folder shows an inline error instead of closing."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from quadrafiles import FileManager
+
+
+@pytest.fixture
+def deep_tree(tmp_path: Path) -> Path:
+    """Six nested folders under `tmp_path`, long enough names that an
+    80-column bar can't show every crumb -- the issue's own "6 levels
+    deep at 80 columns" acceptance case."""
+    folder = tmp_path
+    for name in ("documents", "pictures", "downloads", "archive", "projects", "deep-tree"):
+        folder = folder / name
+        folder.mkdir()
+    return folder
+
+
+def _crumbs_text(ui) -> str:
+    """The address row's own `Breadcrumbs` half, with the always-visible
+    search field (pinned to the bar's own right edge, `chrome.address_bar`'s
+    own doc) cut off -- trailing whitespace from the crumbs' own padding
+    is otherwise indistinguishable from the gap before that field."""
+    line = ui.screen().splitlines()[1]
+    return line[: line.index("⌕")].rstrip()
+
+
+def test_deep_path_at_80_columns_ends_with_the_current_folder(deep_tree, h):
+    fm = FileManager(deep_tree, width=80, height=30)
+    ui = h(fm)
+    crumbs = _crumbs_text(ui)
+    assert crumbs.endswith("deep-tree")
+    # Something had to collapse for six levels of these names to fit 80
+    # columns at all -- the overflow token, not a silently dropped crumb.
+    assert "…" in crumbs
+
+
+def test_clicking_the_second_to_last_crumb_goes_up_one_level(deep_tree, h):
+    fm = FileManager(deep_tree, width=80, height=30)
+    ui = h(fm)
+    ui.click_text("projects")
+    assert fm.cursor.path == deep_tree.parent
+    assert fm.cursor.name == "projects"
+
+
+def test_ctrl_l_tab_completes_a_folder_name_and_enter_navigates(tmp_path, h):
+    (tmp_path / "alpha").mkdir()
+    fm = FileManager(tmp_path, width=120, height=30)
+    ui = h(fm)
+
+    ui.press("l", ctrl=True)
+    assert fm.edit_mode == "goto"
+    assert fm.edit_text == str(tmp_path)
+    fm.edit_text = ""  # start the field fresh for this test's own completion
+
+    ui.type(f"{tmp_path}{os.sep}al")
+    ui.press("Tab")
+    assert fm.edit_text == f"{tmp_path}{os.sep}alpha{os.sep}"
+
+    ui.press("Enter")
+    assert fm.edit_mode is None
+    assert fm.cursor.path == tmp_path / "alpha"
+
+
+def test_escape_restores_the_crumbs_without_navigating(deep_tree, h):
+    fm = FileManager(deep_tree, width=80, height=30)
+    ui = h(fm)
+    before = fm.cursor.path
+
+    ui.press("l", ctrl=True)
+    ui.type("/nowhere/useful")
+    ui.press("Escape")
+
+    assert fm.edit_mode is None
+    assert fm.cursor.path == before
+    assert _crumbs_text(ui).endswith("deep-tree")
+
+
+def test_a_missing_path_shows_an_inline_error_and_stays_open(tmp_path, h):
+    fm = FileManager(tmp_path, width=120, height=30)
+    ui = h(fm)
+
+    ui.press("l", ctrl=True)
+    fm.edit_text = str(tmp_path / "does-not-exist")
+    ui.press("Enter")
+
+    assert fm.edit_mode == "goto"  # still open -- Enter on a bad path doesn't close it
+    assert fm.edit_error is not None
+    assert fm.cursor.path == tmp_path  # never navigated
+    assert fm.edit_error in ui.screen()
+
+
+def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_path, h):
+    (tmp_path / "alpha").mkdir()
+    fm = FileManager(tmp_path, width=120, height=30)
+    ui = h(fm)
+    line = ui.screen().splitlines()[1]
+    search_x = line.find("⌕")
+    assert search_x > 0
+
+    ui.click_at(float(search_x - 5), 1.0)
+
+    assert fm.edit_mode == "goto"
+    assert fm.edit_text == str(tmp_path)

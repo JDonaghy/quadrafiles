@@ -49,11 +49,17 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
-Quick Look, Select All, Cut, Redo, Go to Folder, opening the menu bar
-itself rather than a row's context menu) are simply absent here, not
-wired to an inert chord -- see the issue's own "Commands whose feature
-has not landed yet" rule. "Show hidden" (#75) is *not* on that list any
-more: `fm:accel:show_hidden` below gives it Alt-. in every context,
+Quick Look, Select All, Cut, Redo, opening the menu bar itself rather than
+a row's context menu) are simply absent here, not wired to an inert chord
+-- see the issue's own "Commands whose feature has not landed yet" rule.
+"Go to Folder" (#76) is *not* on that list any more: `fm:accel:goto_folder`
+below gives it Finder's own Cmd-Shift-G on a mac-native build, Explorer's
+own address-bar chord (Ctrl-L) off it -- the TUI column uses the same
+Ctrl-L rather than a Cmd-chord no real terminal keyboard sends, per the
+module's own "TUI degradation" convention the issue this table implements
+spells out for this exact command. "Show hidden" (#75) is *not* on that
+list any more either: `fm:accel:show_hidden` below gives it Alt-. in every
+context,
 rather than Finder's own Cmd-Shift-. -- a terminal's Ctrl-H is Backspace
 on most of them, so this app doesn't use it either. Next/Prev tab is *not*
 on that list: tab switching already exists (`app.py`'s own `TabActivated`
@@ -390,6 +396,24 @@ COMMANDS: tuple[Command, ...] = (
             Accel("fm:accel:search_cmd", "Find", (MAC, WIN_LINUX, TUI)),
         ),
         tui=("Find",),
+    ),
+    Command(
+        "fm:accel:goto_folder",
+        "Go to Folder",
+        # #76: swap the active tab's crumbs for a one-row path field --
+        # `FileManager._start_goto`'s own doc.
+        run=lambda fm: fm._start_goto(),
+        accelerators=(
+            # Finder's own "Go to Folder…" chord on a mac-native build;
+            # Explorer/every browser's own address-bar chord off it, which
+            # doubles as the TUI column too -- no terminal keyboard sends a
+            # Cmd-anything, same reasoning the module doc's "TUI
+            # degradation" note already gives for every other mac-only row
+            # in this table.
+            Accel("fm:accel:goto_folder_mac", "cmd+shift+g", (MAC,)),
+            Accel("fm:accel:goto_folder", "ctrl+l", (WIN_LINUX, TUI)),
+        ),
+        tui=("ctrl+l",),
     ),
     Command(
         "fm:accel:copy",

@@ -97,9 +97,14 @@ class Model:
     # default (0, False) sort until then, rather than reading that default
     # as an explicit "sort by Name" the user asked for)
     column_overrides: list[float | None] = field(default_factory=lambda: [None, None, None, None])
-    edit_mode: str | None = None  # None | "filter" | "rename" | "search": which box the bottom panel shows
+    # None | "filter" | "rename" | "search" | "goto": which box is open --
+    # the bottom panel for the first three, the address bar's own crumbs
+    # swapped for a one-row path field for "goto" (#76's "Go to Folder",
+    # `FileManager._start_goto`).
+    edit_mode: str | None = None
     edit_text: str = ""  # live buffer for whichever box is open
     rename_target: "Node | None" = None  # node a "rename" edit_mode would commit onto
+    edit_error: str | None = None  # "goto"'s own inline error (a missing/non-folder path); unused by the other three
 
     # Type-to-select (#73): the details table's own Finder/Explorer-style
     # "typing a name's first letters jumps to it" buffer -- distinct from

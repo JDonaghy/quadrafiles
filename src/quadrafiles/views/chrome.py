@@ -13,9 +13,11 @@ prefix branch `app.py`'s old `_dispatch` used to run after the fact with
 a closure built right where the segments themselves are. `_menu_bar` is
 a `MenuBar`, `on_activate` replacing the old `MenuActivated` branch the
 same way. `address_bar` is a `Breadcrumbs` beside a single-segment
-`StatusBar` (the search field) for a plain folder tab, or one `StatusBar`
-alone (scope toggle included) for a search tab -- its own doc has the
-full split. `edit_leaf` is a `TextField`, `has_focus=True` a paint hint
+`StatusBar` (the search field) for a plain folder tab, one `StatusBar`
+alone (scope toggle included) for a search tab, or -- while #76's "Go to
+Folder" is open for the active tab -- `_goto_field_leaf`'s own one-row
+`TextField` instead of either; `address_bar`'s own doc has the full
+split. `edit_leaf` is a `TextField`, `has_focus=True` a paint hint
 only (its own doc). `tab_bar` stays a hand-built `quadraui.app.Node`
 rather than the off-the-shelf `quadraui.app.Tabs` constructor -- see its
 own doc for why: `Tabs` is a different widget, one that owns and renders
@@ -430,21 +432,63 @@ def address_bar_segments(fm, folder) -> dict:
     return {"left_segments": segments, "right_segments": [_search_field_segment(fm, folder)]}
 
 
+def _goto_field_leaf(fm, index: int) -> Node:
+    """#76's "Go to Folder" row: the crumbs swapped for a one-row
+    `TextField` holding `fm.edit_text` (`FileManager._start_goto`'s own
+    doc), with `fm.edit_error` -- set once an Enter doesn't resolve to a
+    real folder -- painted as a trailing status segment rather than a
+    second row, since the address bar only ever gets one chrome row
+    (`details.details_pane`'s own doc). `has_focus=True` is the same
+    paint-hint-only convention `chrome.edit_leaf` already uses: real
+    engine focus stays on nothing while `edit_mode` is open
+    (`FileManager.edit_mode`'s own setter), so typed characters/Tab/Enter/
+    Escape all still reach `FileManager._handle_edit_key`'s own
+    hand-rolled path, never this node's own (omitted) `on_change`/
+    `on_submit`/`on_cancel`."""
+    text = fm.edit_text
+    field = TextField(
+        text,
+        id=f"fm:goto:{index}",
+        selection=(len(text.encode("utf-8")), None),
+        has_focus=True,
+        size="1fr",
+    )
+    if not fm.edit_error:
+        return field
+    return Row(
+        field,
+        StatusBar(
+            [],
+            [_segment(fm, f" {fm.edit_error} ", accent=True, bold=True)],
+            id=f"fm:goto:{index}:error",
+            size="content",
+        ),
+    )
+
+
 def address_bar(fm, index: int, folder) -> Node:
-    """Tab `index`'s own address bar. A search tab (#56) is a typed
-    `StatusBar`, its scope toggle/search field both `SegmentClicked`
-    through one `on_segment_click` -- `Breadcrumbs` has no field for
-    either (`address_bar_segments`'s own doc). A plain folder tab is a
-    typed `Breadcrumbs` for the path (`on_click`, a `CrumbClicked`) in a
-    `Row` beside a second, single-segment `StatusBar` carrying just the
-    search field (`_search_field_segment`) pinned to the bar's own right
-    edge (`size="content"`) while `Breadcrumbs` takes the rest
-    (`size="1fr"`). Either way, `App._dispatch` claims the click before
-    `fm._handle` ever runs (the module doc's own note on replacing
-    `_dispatch`'s old string-`action_id` branches with on-node
-    callbacks), so each callback here -- not `_handle` -- is what must
-    run the post-dispatch work `_after_event` does (native-chrome
-    priming, the window-title resync, the quit check)."""
+    """Tab `index`'s own address bar. While "Go to Folder" (#76) is open
+    for the active tab, this is just `_goto_field_leaf` -- a one-row path
+    field, no crumbs or search field at all. Otherwise: a search tab
+    (#56) is a typed `StatusBar`, its scope toggle/search field both
+    `SegmentClicked` through one `on_segment_click` -- `Breadcrumbs` has
+    no field for either (`address_bar_segments`'s own doc). A plain
+    folder tab is a typed `Breadcrumbs` for the path (`on_click`, a
+    `CrumbClicked`; `on_edit_request`, a click on the crumbs' own empty
+    trailing space, opens the same "Go to Folder" field; `on_crumb_menu`,
+    a crumb right-click, opens its sibling-folder dropdown --
+    `FileManager._start_goto`/`_on_crumb_menu`'s own docs) in a `Row`
+    beside a second, single-segment `StatusBar` carrying just the search
+    field (`_search_field_segment`) pinned to the bar's own right edge
+    (`size="content"`) while `Breadcrumbs` takes the rest (`size="1fr"`).
+    Either way, `App._dispatch` claims the click before `fm._handle` ever
+    runs (the module doc's own note on replacing `_dispatch`'s old
+    string-`action_id` branches with on-node callbacks), so each callback
+    here -- not `_handle` -- is what must run the post-dispatch work
+    `_after_event` does (native-chrome priming, the window-title resync,
+    the quit check)."""
+    if fm.edit_mode == "goto":
+        return _goto_field_leaf(fm, index)
     search = _search_of(folder)
     if search is not None:
         segments = address_bar_segments(fm, folder)
@@ -468,13 +512,28 @@ def address_bar(fm, index: int, folder) -> Node:
         fm._on_crumb(crumb_index)
         fm._after_event()
 
+    def on_edit_request() -> None:
+        fm._start_goto()
+        fm._after_event()
+
+    def on_crumb_menu(crumb_index: int, position: dict) -> None:
+        fm._on_crumb_menu(crumb_index, position)
+        fm._after_event()
+
     def on_search_click(clicked_id: str) -> None:
         if clicked_id == SEARCH_FIELD_ACTION and fm.edit_mode is None:
             fm._start_search()
         fm._after_event()
 
     return Row(
-        Breadcrumbs(_breadcrumb_crumbs(fm, folder), id=f"fm:addr:{index}", on_click=on_crumb_click, size="1fr"),
+        Breadcrumbs(
+            _breadcrumb_crumbs(fm, folder),
+            id=f"fm:addr:{index}",
+            on_click=on_crumb_click,
+            on_edit_request=on_edit_request,
+            on_crumb_menu=on_crumb_menu,
+            size="1fr",
+        ),
         StatusBar(
             [],
             [_search_field_segment(fm, folder)],
