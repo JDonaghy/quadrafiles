@@ -106,17 +106,21 @@ class _OpsMixin:
         self.undo_stack.append(UndoEntry(label, undo, redo))
         self.redo_stack.clear()
 
-    def _cant_undo(self, label: str, reason: str = "It was changed or moved since.") -> None:
+    def _cant_undo(self, label: str, reason: str = "It was changed or moved since.", verb: str = "Undo") -> None:
         """The issue's own "an undo whose precondition no longer holds
         shows a dialog and is dropped" rule -- called from inside an
         `UndoEntry.undo`/`.redo` closure once it finds its own node(s)
         gone, renamed again, or (`UNDO_SUPPORTED`, trash on macOS) backed
         by no restore API yet, rather than failing silently or leaving a
-        stale entry the caller might retry."""
+        stale entry the caller might retry. `verb` is "Undo" or "Redo",
+        matching which closure is calling -- `_undo_rename`/
+        `_undo_create_many` double as both an entry's `undo` and its
+        `redo` (the exact inverse of a rename/restore is another rename/
+        trash), so the caller passes whichever one actually ran."""
         self.actions.show_overlay(
             "message_dialog",
             {
-                "title": f"Can't Undo {label}",
+                "title": f"Can't {verb} {label}",
                 "body": reason,
                 "buttons": [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}],
             },
@@ -162,6 +166,14 @@ class _OpsMixin:
         """`_undo_label`'s own mirror for Edit > Redo."""
         return f"Redo {self.redo_stack[-1].label}" if self.redo_stack else None
 
+    def _report_batch(self, nodes: list[Node], one: str, many: str) -> str:
+        """The "restored <name>"/"restored <count> items" (and "moved ... to
+        the Trash") wording every trash-backed undo/redo step below reports
+        for its own batch -- written once rather than four times. `one`/
+        `many` are `str.format` templates taking `name=`/`count=`
+        respectively."""
+        return one.format(name=nodes[0].name) if len(nodes) == 1 else many.format(count=len(nodes))
+
     def _undo_create_many(self, nodes: list[Node], label: str) -> bool:
         """Shared Undo for New Folder/Duplicate/Paste: every node the
         action created, trashed together as one step -- the real,
@@ -177,23 +189,32 @@ class _OpsMixin:
         for node in nodes:
             self.actions.move_to_trash(str(node.path))
             self._forget(node)
-        if len(nodes) == 1:
-            self.message = f"moved {nodes[0].name} to the Trash"
-        else:
-            self.message = f"moved {len(nodes)} items to the Trash"
+        self.message = self._report_batch(nodes, "moved {name} to the Trash", "moved {count} items to the Trash")
         return True
 
-    def _redo_create_many(self, nodes: list[Node]) -> bool:
+    def _redo_create_many(self, nodes: list[Node], label: str) -> bool:
         """`_undo_create_many`'s own mirror: puts every node back from the
         trash it was just sent to, the same `restore_from_trash` +
-        `_remember` pair `_undo_trash` (and the toast's own Undo) use."""
+        `_remember` pair `_undo_trash` (and the toast's own Undo) use.
+        Gated on `UNDO_SUPPORTED` exactly like `_undo_trash` -- it calls the
+        same `restore_from_trash`, which raises on macOS (the module doc's
+        own note) -- and dropped (with a dialog) if something now occupies
+        any node's original path, the same "changed or moved externally"
+        check `_undo_create_many` makes for its own precondition."""
+        if not UNDO_SUPPORTED:
+            self._cant_undo(
+                label,
+                "quadraui has no API yet to restore from the Trash on macOS.",
+                verb="Redo",
+            )
+            return False
+        if any(node.path.exists() for node in nodes):
+            self._cant_undo(label, verb="Redo")
+            return False
         for node in nodes:
             self.actions.restore_from_trash(str(node.path))
             self._remember(node)
-        if len(nodes) == 1:
-            self.message = f"restored {nodes[0].name}"
-        else:
-            self.message = f"restored {len(nodes)} items"
+        self.message = self._report_batch(nodes, "restored {name}", "restored {count} items")
         return True
 
     def _undo_trash(self, nodes: list[Node]) -> bool:
@@ -204,20 +225,25 @@ class _OpsMixin:
         (the module doc's own note); until that lands, this is the "shows
         a dialog and is dropped" branch rather than a silent no-op, so
         choosing Undo (or Ctrl-Z/Cmd-Z) after a mac trash says why nothing
-        happened instead of just not happening."""
+        happened instead of just not happening. Also dropped if something
+        now occupies any node's original path -- restoring onto an
+        occupied path is the "fails inside the event pump, where this app
+        cannot catch it" case the module doc warns about, and a new file
+        or folder landing at that path externally since the trash is
+        exactly a precondition "changed or moved since"."""
         if not UNDO_SUPPORTED:
             self._cant_undo(
                 "Move to Trash",
                 "quadraui has no API yet to restore from the Trash on macOS.",
             )
             return False
+        if any(node.path.exists() for node in nodes):
+            self._cant_undo("Move to Trash")
+            return False
         for node in nodes:
             self.actions.restore_from_trash(str(node.path))
             self._remember(node)
-        if len(nodes) == 1:
-            self.message = f"restored {nodes[0].name}"
-        else:
-            self.message = f"restored {len(nodes)} items"
+        self.message = self._report_batch(nodes, "restored {name}", "restored {count} items")
         # Fire-and-forget (see `send_notification`'s own doc): the toast's
         # own Undo button fired this same notification before the stack
         # existed; a keyboard/menu Undo reaching the same restore now does
@@ -227,14 +253,18 @@ class _OpsMixin:
         return True
 
     def _redo_trash(self, nodes: list[Node]) -> bool:
-        """`_undo_trash`'s own mirror: trashes every node again."""
+        """`_undo_trash`'s own mirror: trashes every node again. Dropped
+        (with a dialog) if any node is no longer at the path it was
+        restored to -- renamed, moved, or already deleted since -- the
+        same existence check `_trash`/`_trash_many` already make before
+        trashing a node for the first time."""
+        if any(not node.path.exists() for node in nodes):
+            self._cant_undo("Move to Trash", verb="Redo")
+            return False
         for node in nodes:
             self.actions.move_to_trash(str(node.path))
             self._forget(node)
-        if len(nodes) == 1:
-            self.message = f"moved {nodes[0].name} to the Trash"
-        else:
-            self.message = f"moved {len(nodes)} items to the Trash"
+        self.message = self._report_batch(nodes, "moved {name} to the Trash", "moved {count} items to the Trash")
         return True
 
     def _perform_rename(self, node: Node, new_name: str) -> bool:
@@ -287,16 +317,19 @@ class _OpsMixin:
                 parent.children = sorted(parent.children, key=_sort_key)
         return True
 
-    def _undo_rename(self, node: Node, expected_name: str, revert_to: str) -> bool:
+    def _undo_rename(self, node: Node, expected_name: str, revert_to: str, verb: str = "Undo") -> bool:
         """One `UndoEntry.undo`/`.redo` for a Rename: `expected_name` is
         what `node.name` must still be for this to make sense -- it may
         have been renamed again, or the path removed, since this entry was
         recorded. `_perform_rename` itself re-validates the filesystem
         side (a collision, a vanished parent); this adds the "is it still
         the thing this entry was recorded for" half neither it nor a bare
-        `Path.rename` can see on its own."""
+        `Path.rename` can see on its own. A rename's exact inverse is
+        another rename, so this one closure serves as both an entry's
+        `undo` and its `redo`; `verb` says which, for `_cant_undo`'s own
+        dialog title."""
         if node.name != expected_name or not node.path.exists():
-            self._cant_undo("Rename")
+            self._cant_undo("Rename", verb=verb)
             return False
         if not self._perform_rename(node, revert_to):
             return False
@@ -322,7 +355,7 @@ class _OpsMixin:
         self._record_undo(
             "Rename",
             undo=lambda: self._undo_rename(node, expected_name=new_name, revert_to=old_name),
-            redo=lambda: self._undo_rename(node, expected_name=old_name, revert_to=new_name),
+            redo=lambda: self._undo_rename(node, expected_name=old_name, revert_to=new_name, verb="Redo"),
         )
         self.message = f"renamed to {new_name}"
 
@@ -358,7 +391,7 @@ class _OpsMixin:
         self._record_undo(
             "New Folder",
             undo=lambda: self._undo_create_many([new_node], "New Folder"),
-            redo=lambda: self._redo_create_many([new_node]),
+            redo=lambda: self._redo_create_many([new_node], "New Folder"),
         )
 
     def _duplicate_one(self, node: Node) -> Node | None:
@@ -407,7 +440,7 @@ class _OpsMixin:
         self._record_undo(
             "Duplicate",
             undo=lambda: self._undo_create_many([new_node], "Duplicate"),
-            redo=lambda: self._redo_create_many([new_node]),
+            redo=lambda: self._redo_create_many([new_node], "Duplicate"),
         )
 
     def _duplicate_many(self, nodes: list[Node]) -> None:
@@ -435,7 +468,7 @@ class _OpsMixin:
         self._record_undo(
             "Duplicate",
             undo=lambda: self._undo_create_many(new_nodes, "Duplicate"),
-            redo=lambda: self._redo_create_many(new_nodes),
+            redo=lambda: self._redo_create_many(new_nodes, "Duplicate"),
         )
 
     def _copy(self, node: Node | None) -> None:
@@ -517,7 +550,7 @@ class _OpsMixin:
         self._record_undo(
             "Paste",
             undo=lambda: self._undo_create_many(new_nodes, "Paste"),
-            redo=lambda: self._redo_create_many(new_nodes),
+            redo=lambda: self._redo_create_many(new_nodes, "Paste"),
         )
 
     def _on_toast_action(self, action_id: str) -> None:
