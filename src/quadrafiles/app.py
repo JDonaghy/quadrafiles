@@ -1249,6 +1249,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.edit_text = value
 
     @property
+    def edit_error(self) -> str | None:
+        return self.model.edit_error
+
+    @edit_error.setter
+    def edit_error(self, value: str | None) -> None:
+        self.model.edit_error = value
+
+    @property
     def rename_target(self) -> Node | None:
         return self.model.rename_target
 
@@ -2842,12 +2850,58 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.native_window_chrome:
             self.actions.set_document_edited(True)
 
+    def _start_goto(self) -> None:
+        """#76 "Go to Folder" (the keymap's Ctrl-L/Cmd-Shift-G chord, or a
+        click on the address bar's own empty trailing space --
+        `Breadcrumbs`' `EditRequested`, `chrome.address_bar`'s own
+        `on_edit_request`): swap the active tab's crumbs for a one-row
+        path field seeded with its current folder, same bottom-panel-free
+        pattern `_start_filter`/`_start_rename` use for their own boxes."""
+        self.edit_mode = "goto"
+        self.edit_text = str(self.cursor.path)
+        self.edit_error = None
+
+    def _goto_complete(self) -> None:
+        """Tab, while the "Go to Folder" field is open: extend `edit_text`
+        as far as the folder names under its own directory-so-far agree --
+        a single match completes the whole name (plus a trailing
+        separator, so a second Tab can complete *into* it), several only
+        extend to their longest common prefix, same shell convention
+        `os.path.commonprefix` already gives a login shell's own Tab key.
+        `~` expands first (`os.path.expanduser`), so completing from
+        `~/Doc...` walks the real home directory, not a literal `~`
+        folder. A dotfile only joins the candidates once the typed prefix
+        itself already starts with `.` -- `show_hidden` has no bearing on
+        a path typed by hand. Silently does nothing it can't resolve (no
+        such directory, nothing matches, nothing left to add) -- there's
+        no error to show for a key that just didn't complete anything."""
+        text = os.path.expanduser(self.edit_text)
+        dir_part, prefix = os.path.split(text)
+        if not dir_part:
+            return  # no directory-so-far to list candidates from
+        try:
+            names = sorted(entry.name for entry in Path(dir_part).iterdir() if entry.is_dir())
+        except OSError:
+            return
+        if not prefix.startswith("."):
+            names = [name for name in names if not name.startswith(".")]
+        matches = [name for name in names if name.startswith(prefix)]
+        if not matches:
+            return
+        completed = matches[0] if len(matches) == 1 else os.path.commonprefix(matches)
+        if completed == prefix:
+            return  # already as far as the candidates agree
+        self.edit_text = os.path.join(dir_part, completed) + (os.sep if len(matches) == 1 else "")
+        self.edit_error = None
+
     def _edit_insert(self, text: str) -> None:
         self.edit_text += text
         if self.edit_mode == "filter":
             self.filter_text = self.edit_text
         elif self.edit_mode == "search":
             self._search_live(self.edit_text)
+        elif self.edit_mode == "goto":
+            self.edit_error = None
 
     def _edit_backspace(self) -> None:
         self.edit_text = self.edit_text[:-1]
@@ -2855,6 +2909,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.filter_text = self.edit_text
         elif self.edit_mode == "search":
             self._search_live(self.edit_text)
+        elif self.edit_mode == "goto":
+            self.edit_error = None
 
     def _handle_edit_key(self, event: dict) -> bool:
         """Key events while the filter/rename box is open go through here
@@ -2911,9 +2967,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._commit_edit()
         elif key == "Escape":
             self._cancel_edit()
+        elif key == "Tab" and self.edit_mode == "goto":
+            self._goto_complete()
         elif len(key) == 1:
             self._edit_insert(key)
-        # else: a non-printable named key (Up/Down/Tab/F2/...) -- ignore.
+        # else: a non-printable named key (Up/Down/Tab outside "goto"/F2/...)
+        # -- ignore.
         return True
 
     def _commit_edit(self) -> None:
@@ -2926,7 +2985,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         open, same as if Enter had never been pressed. `_hidden_rename_
         confirmed` is that warning's own "Use '.'" bypassing straight back
         into this method a second time, which is when the rename actually
-        commits."""
+        commits. "Go to Folder" (#76) is its own early branch: a path that
+        doesn't resolve to a real folder (`self._node_for` still returns a
+        node for one that doesn't exist -- `is_dir` is just `False` on it)
+        sets `edit_error` and returns with the field still open instead of
+        falling through to the common close below, the same "stay open on
+        a bad name" shape the hidden-rename confirm just above uses."""
+        if self.edit_mode == "goto":
+            target = os.path.expanduser(self.edit_text.strip()) or str(self.cursor.path)
+            node = self._node_for(Path(target))
+            if not node.is_dir:
+                self.edit_error = f"can't find “{self.edit_text.strip()}”"
+                return
+            self._navigate(node)
+            self.edit_mode = None
+            self.edit_text = ""
+            self.edit_error = None
+            return
         if self.edit_mode == "rename" and not self._hidden_rename_confirmed:
             new_name = self.edit_text.strip()
             target = self.rename_target
@@ -2952,8 +3027,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _cancel_edit(self) -> None:
         """Escape: discard the rename (or clear the filter query) and close
-        the box. Same dirty-dot clear as `_commit_edit` when the box being
-        cancelled was a rename, not a filter."""
+        the box -- or, for "Go to Folder" (#76), just restore the crumbs,
+        same as the field never having opened. Same dirty-dot clear as
+        `_commit_edit` when the box being cancelled was a rename, not a
+        filter."""
         was_renaming = self.edit_mode == "rename"
         if self.edit_mode == "filter":
             self.filter_text = ""
@@ -2962,6 +3039,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.edit_mode = None
         self.rename_target = None
         self.edit_text = ""
+        self.edit_error = None
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
 
@@ -3406,14 +3484,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         this app's.
 
         `self._menu_target` is a `list[Node]` after #48's own multi-row
-        branch (`_request_context_menu`); every id that menu actually
-        offers (`overlays.context_menu_items_many`) reads the whole list
-        -- the rest only ever see a single-node target and keep reading
-        `nodes[0]`, unchanged from before #48. It's a bare `Path` instead
-        of a `Node` (#163) when this came from a pinned sidebar row's own
-        "Remove from Sidebar" (`_on_sidebar_context_menu`) -- `add_to_sidebar`/
-        `remove_from_sidebar` below read `node` as whichever of the two it
-        is."""
+        branch (`_request_context_menu`) or #76's own `_on_crumb_menu`
+        sibling dropdown; every id either of those menus actually offers
+        (`overlays.context_menu_items_many`, `goto_sibling:<index>`) reads
+        the whole list -- the rest only ever see a single-node target and
+        keep reading `nodes[0]`, unchanged from before #48. It's a bare
+        `Path` instead of a `Node` (#163) when this came from a pinned
+        sidebar row's own "Remove from Sidebar" (`_on_sidebar_context_menu`)
+        -- `add_to_sidebar`/`remove_from_sidebar` below read `node` as
+        whichever of the two it is."""
         if item_id == TRAY_MENU_OPEN_HOME_ID:
             self.actions.open_path(str(Path.home()))
             return
@@ -3458,6 +3537,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._paste()
         elif item_id == "trash":
             self._request_delete_many(nodes)
+        elif item_id.startswith("goto_sibling:"):
+            # `_on_crumb_menu`'s own sibling-folder dropdown (#76) -- `nodes`
+            # here is the whole sibling list it built, not a single-node
+            # target, so this reads the clicked index out of it instead of
+            # `nodes[0]` the way every branch above does.
+            index = int(item_id[len("goto_sibling:") :])
+            if 0 <= index < len(nodes):
+                self._navigate(nodes[index])
 
     # `_on_toast_action`/`_trash`/`_forget`/`_remember` are `ops.py`'s own.
 
@@ -4218,6 +4305,40 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         chain = self._crumbs()
         if 0 <= depth < len(chain) - 1:
             self._navigate(chain[depth], select=chain[depth + 1])
+
+    def _on_crumb_menu(self, depth: int, position: dict) -> None:
+        """A crumb right-click (#76; `Breadcrumbs`' own `CrumbMenuRequested`,
+        JDonaghy/quadraui#2452) -- Explorer's sibling-folder dropdown: every
+        other subfolder of the clicked ancestor's own parent, so picking one
+        jumps straight there instead of walking down through the crumb
+        chain already on screen. A no-op for the filesystem root (no parent
+        to list siblings from) or a parent with no subfolders at all --
+        same "nothing to show" silence `_on_sidebar_context_menu` gives an
+        unpinned row. Reuses the ordinary `context_menu` overlay/
+        `self._menu_target` plumbing `_request_context_menu` already
+        drives -- `_on_menu_item`'s own `goto_sibling:<index>` branch is
+        the other half -- anchored at the click's own `position`
+        (`{"x": ..., "y": ...}`, the same pixel-ish unit `show_overlay`'s
+        anchor tuple already takes elsewhere in this class) rather than a
+        row/column guess, since the primitive hands it over directly."""
+        chain = self._crumbs()
+        if not (0 <= depth < len(chain)):
+            return
+        parent = chain[depth].parent
+        if parent is None:
+            return
+        ensure_loaded(parent, show_hidden=self.show_hidden)
+        siblings = [child for child in parent.children or () if child.is_dir]
+        if not siblings:
+            return
+        self._menu_target = siblings
+        items = [
+            {"id": f"goto_sibling:{i}", "label": _styled_text(self._folder_label(sibling))}
+            for i, sibling in enumerate(siblings)
+        ]
+        self.actions.show_overlay(
+            "context_menu", {"items": items}, (position.get("x", 0.0), position.get("y", 0.0), 0.0, 0.0)
+        )
 
     def _on_key(self, name: str) -> None:
         self.message = ""
