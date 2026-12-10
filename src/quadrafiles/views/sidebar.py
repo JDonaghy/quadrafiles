@@ -2,9 +2,10 @@
 under them, as a single typed `Tree` node -- `selection_mode`, `on_select`,
 `on_activate`, `on_toggle_expand` cover the row click, keyboard-selection,
 double-click and chevron cases `app.py`'s old `_dispatch` used to decode by
-hand off a raw `"Tree"` event. quadraui has no source-list primitive yet
-(JDonaghy/quadraui#2451), so this stays a two-level tree: section rows are
-selectable like any other row.
+hand off a raw `"Tree"` event; `on_context_menu` (#163) covers a right-click,
+offering "Remove from Sidebar" on a pinned favorite row. quadraui has no
+source-list primitive yet (JDonaghy/quadraui#2451), so this stays a
+two-level tree: section rows are selectable like any other row.
 
 `fm` is a live `FileManager` instance, duck-typed rather than imported --
 same convention `chrome.py`/`details.py`/`ops.py`/`theme.py`/
@@ -145,10 +146,13 @@ def sidebar_leaf(
     `on_activate` -- `RowDoubleClicked`, same "open this row" semantic
     `Table`/`List`'s own `on_activate` already carry -- runs the same
     resolution as a click, there being nothing else left to do with a
-    double-click here. `RowActivated` (Enter while the tree has engine
-    focus) has no `Tree` callback of its own on the installed quadraui
-    build -- `app.py`'s own `_dispatch` still has to catch that one raw
-    event, same as every other event no typed node claims.
+    double-click here. `on_context_menu` -- `ContextMenuRequested`, a
+    right-click (#163) -- offers "Remove from Sidebar" on a pinned
+    favorite row and nothing on any other (`FileManager._on_sidebar_context_menu`
+    decides which). `RowActivated` (Enter while the tree has engine focus)
+    has no `Tree` callback of its own on the installed quadraui build --
+    `app.py`'s own `_dispatch` still has to catch that one raw event, same
+    as every other event no typed node claims.
 
     `has_focus` keeps arrow keys routed here on the real backends --
     `fm.table_focus` is this app's single source of truth for which of the
@@ -177,6 +181,9 @@ def sidebar_leaf(
     def on_activate(path: list[int]) -> None:
         fm._on_row_click(path)
 
+    def on_context_menu(path: list[int], _position: dict) -> None:
+        fm._on_sidebar_context_menu(path)
+
     node = Tree(
         rows,
         id=SIDEBAR_TREE_ID,
@@ -188,6 +195,7 @@ def sidebar_leaf(
         on_toggle_expand=on_toggle_expand,
         on_select=on_select,
         on_activate=on_activate,
+        on_context_menu=on_context_menu,
     )
     build_without_scroll = node.build
 

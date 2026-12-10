@@ -71,7 +71,8 @@ key focus -- the file list (the default), or the sidebar:
                this is a no-op there (`UNDO_SUPPORTED`'s own doc)
   Menu, Shift+F10   open a context menu (Open / Reveal / Get Info / Rename /
                Duplicate / Copy / New Folder / Paste once something has
-               been Copied / Move to Trash) for the selection -- New
+               been Copied / Add to Sidebar or Remove from Sidebar on a
+               folder (#163) / Move to Trash) for the selection -- New
                Folder and Paste always act on the folder being browsed,
                never on the selection (see `_request_context_menu`'s doc).
                More than one row selected narrows the menu to the actions
@@ -124,6 +125,8 @@ key focus -- the file list (the default), or the sidebar:
                             which stays the menu's own target (#48)
   right-click empty grid   open the context menu for the browsed folder --
     space                   nothing selected, same menu Menu/Shift+F10 show
+  right-click a pinned     offer "Remove from Sidebar" (#163) -- a no-op
+    sidebar row             on a section header or a platform default place
   Alt+F/E/V/W  open the menu bar's File/Edit/View/Window menu (click
                works too); arrows move within it, Enter activates, Esc
                closes -- every item reuses an existing action (File:
@@ -145,11 +148,10 @@ opens its context menu, Finder-parity for right-clicking an item. A
 right-click that lands on the grid's own empty space (below/between rows)
 instead reaches `_dispatch` as a bare `MouseUp` (no row to resolve, so no
 `ContextMenuRequested`) and opens the same "nothing selected" menu
-`Menu`/`Shift+F10` do. This app has no equivalent for the sidebar tree yet
--- `views.sidebar.sidebar_leaf`'s typed `Tree` node wires `on_click`/
-`on_toggle_expand`/`on_select`/`on_activate`, not the matching
-`on_context_menu` the installed quadraui build also supports now; see
-VISION.md's backlog.
+`Menu`/`Shift+F10` do. A right-click on the sidebar tree itself
+(`views.sidebar.sidebar_leaf`'s own `on_context_menu`, #163) offers
+"Remove from Sidebar" on a pinned favorite row, and nothing on any other
+row -- `_on_sidebar_context_menu`'s own doc.
 
 Hot reload: run with `--reload` and the app re-imports its own module whenever
 the source file changes, keeping the running session's state (open tabs,
@@ -211,10 +213,10 @@ from quadraui.app.hot_reload import HOT_RELOAD_WAKE
 # The framework-free leaves this module re-exports for backward compat --
 # `fmt.py` (display formatting), `fs.py` (the lazily-scanned model + fs-watch),
 # `search.py` (the search worker), `places.py` (per-OS sidebar places),
-# `tags.py` (macOS color tags). None of those five modules imports
-# `quadraui`; every name below is imported here purely so
-# `from quadrafiles.app import ...` and `enable_hot_reload`'s
-# module-`__dict__` snapshot keep working unchanged.
+# `favorites.py` (user-pinned sidebar places, #163), `tags.py` (macOS color
+# tags). None of those six modules imports `quadraui`; every name below is
+# imported here purely so `from quadrafiles.app import ...` and
+# `enable_hot_reload`'s module-`__dict__` snapshot keep working unchanged.
 from .fmt import (
     human_folder_size,
     human_kind,
@@ -251,6 +253,14 @@ from .places import (
     _windows_sections,
     default_sections,
 )
+from .favorites import (
+    add_favorite,
+    is_favorite,
+    load_favorites,
+    merge_favorites,
+    remove_favorite,
+)
+from .favorites import favorites_path as default_favorites_path
 from .search import (
     SEARCH_FIELD_ACTION,
     SEARCH_RESULT_CAP,
@@ -670,6 +680,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         sections: list[PlaceSection] | None = None,
         tag_reader: TagReader | None = None,
         spotlight: Callable[[str], Iterable[str]] | None | object = ...,
+        favorites_path: Path | None = None,
     ):
         """Open on `root_path` (default: the home folder, as Finder and
         Explorer do). `sections` overrides the host OS's own sidebar places
@@ -680,9 +691,24 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         capability (`_MacTagReader` on macOS, `_NullTagReader` elsewhere).
         `spotlight` (#56) is the "This Mac" search runner, `query -> paths`:
         left out, the host's own (`default_spotlight`, `mdfind` on macOS);
-        `None` offers no This Mac scope; a test passes a stub."""
+        `None` offers no This Mac scope; a test passes a stub. `favorites_path`
+        (#163) overrides where the pinned-sidebar-favorites config file
+        lives (`favorites.favorites_path`) -- a test points it at a tmp
+        file instead of the real `~/.config/quadrafiles/favorites.json`,
+        same seam `places._proc_mounts`'s own `mounts_path` parameter is
+        for."""
         self._spotlight = default_spotlight() if spotlight is ... else spotlight
-        self.sections = default_sections() if sections is None else sections
+        self._favorites_path = favorites_path if favorites_path is not None else default_favorites_path()
+        # `self.sections` is `_raw_sections` (the host OS's own places, or a
+        # test's fixed set) with `self._favorite_paths` merged into the
+        # first section -- rebuilt by `_refresh_favorites` on every pin/
+        # unpin, so `_raw_sections` is kept around rather than reconstructed
+        # from `self.sections` itself (which already has old favorites
+        # merged in, and re-deriving "the part that wasn't a favorite"
+        # back out of it would need its own bookkeeping for no benefit).
+        self._raw_sections = default_sections() if sections is None else sections
+        self._favorite_paths = load_favorites(self._favorites_path)
+        self.sections = merge_favorites(self._raw_sections, self._favorite_paths)
         self._tag_reader: TagReader = TAG_READER if tag_reader is None else tag_reader
         # Hides the whole tag-color picker (Get Info's buttons, the context
         # menu's "Tags" submenu) whenever the active reader can't actually
@@ -720,9 +746,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # event that closes it knows what to act on. A plain `Node` for a
         # single target, a `list[Node]` once #48's multi-selection is the
         # target (`_request_delete_many`/`_request_context_menu`'s own
-        # multi-row branch).
+        # multi-row branch). `_menu_target` is also a bare `Path` (#163) for
+        # a pinned sidebar row's own "Remove from Sidebar" -- there is no
+        # `Node` for a sidebar place to begin with, only the folder path
+        # `_on_menu_item`'s `add_to_sidebar`/`remove_from_sidebar` handling
+        # needs.
         self._delete_target: Node | list[Node] | None = None
-        self._menu_target: Node | list[Node] | None = None
+        self._menu_target: Node | list[Node] | Path | None = None
         # Set right before `_request_hidden_rename_confirm`'s own dialog
         # opens, consumed by the very next `_commit_edit` -- "Use '.'"'s
         # one-shot bypass of the guard that put the dialog up in the first
@@ -3094,7 +3124,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         there is no single row left for Open/Reveal/Rename/Tags/New
         Folder/Paste to act on. `overlays.context_menu_items`/
         `context_menu_items_many` build each `items` list itself; this
-        method only decides *when* to show one and which."""
+        method only decides *when* to show one and which.
+
+        A single target that's a folder also gets "Add to Sidebar" (#163),
+        appended last -- after "Move to Trash", same "newer item goes after
+        the existing ones" precedent `overlays.context_menu_items`'s own
+        doc already set for Rename/Duplicate/Copy/New Folder/Paste. Already
+        pinned, it reads "Remove from Sidebar" instead (`_favorite_menu_item`),
+        the exact same item id a pinned sidebar row's own context menu
+        (`_on_sidebar_context_menu`) offers -- `_on_menu_item` doesn't care
+        which menu it came from."""
         if len(nodes) > 1:
             self._menu_target = list(nodes)
             self.actions.show_overlay(
@@ -3103,9 +3142,59 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         target = nodes[0] if nodes else self._search_root()
         self._menu_target = target
+        items = overlays.context_menu_items(self, target)
+        if target.is_dir:
+            items.append(self._favorite_menu_item(target.path))
+        self.actions.show_overlay("context_menu", {"items": items}, (2, 2, 0.0, 0.0))
+
+    def _favorite_menu_item(self, path: Path) -> dict:
+        """The "Add to Sidebar" / "Remove from Sidebar" item (#163) for
+        `path`, toggled by whether it's currently pinned
+        (`self._favorite_paths`)."""
+        if is_favorite(path, self._favorite_paths):
+            return {"id": "remove_from_sidebar", "label": _styled_text("Remove from Sidebar")}
+        return {"id": "add_to_sidebar", "label": _styled_text("Add to Sidebar")}
+
+    def _on_sidebar_context_menu(self, path: list[int]) -> None:
+        """A sidebar-tree right-click (#163; `views.sidebar.sidebar_leaf`'s
+        own `on_context_menu`, the `Tree::on_context_menu` callback
+        `_handle`'s module doc notes this app didn't wire up yet): offers
+        "Remove from Sidebar" on a pinned row -- the only sidebar row a
+        right-click does anything for. A section header, or one of the
+        platform's own default places (Desktop, Downloads, a mounted
+        volume...), has nothing a user pinned there to remove, so this is
+        a no-op for either."""
+        entry = self._sidebar_entry(path)
+        if not isinstance(entry, Place) or not is_favorite(entry.path, self._favorite_paths):
+            return
+        self._menu_target = entry.path
         self.actions.show_overlay(
-            "context_menu", {"items": overlays.context_menu_items(self, target)}, (2, 2, 0.0, 0.0)
+            "context_menu",
+            {"items": [{"id": "remove_from_sidebar", "label": _styled_text("Remove from Sidebar")}]},
+            (2, 2, 0.0, 0.0),
         )
+
+    def _add_favorite(self, path: Path) -> None:
+        """Pin `path` (#163's "Add to Sidebar"): persist it and rebuild
+        `self.sections` so the pinned row shows up in the sidebar on the
+        very next render."""
+        self._favorite_paths = add_favorite(path, self._favorites_path)
+        self._refresh_favorites()
+
+    def _remove_favorite(self, path: Path) -> None:
+        """Unpin `path` (#163's "Remove from Sidebar")."""
+        self._favorite_paths = remove_favorite(path, self._favorites_path)
+        self._refresh_favorites()
+
+    def _refresh_favorites(self) -> None:
+        """Rebuild `self.sections` from `self._raw_sections` (the host
+        OS's own places, or a test's fixed set -- untouched) merged with
+        the current `self._favorite_paths`. Run after every pin/unpin --
+        `favorites.merge_favorites` builds a fresh list rather than
+        mutating anything in place (`Place`/`PlaceSection` are both frozen
+        dataclasses), so this is the one place that has to re-point
+        `self.sections` at it."""
+        self.sections = merge_favorites(self._raw_sections, self._favorite_paths)
 
     def _open_tag_picker(self, node: Node) -> None:
         """Get Info's "Tags…" button (#54): opens `overlays.tag_menu_items(node)`
@@ -3143,7 +3232,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         branch (`_request_context_menu`); every id that menu actually
         offers (`overlays.context_menu_items_many`) reads the whole list
         -- the rest only ever see a single-node target and keep reading
-        `nodes[0]`, unchanged from before #48."""
+        `nodes[0]`, unchanged from before #48. It's a bare `Path` instead
+        of a `Node` (#163) when this came from a pinned sidebar row's own
+        "Remove from Sidebar" (`_on_sidebar_context_menu`) -- `add_to_sidebar`/
+        `remove_from_sidebar` below read `node` as whichever of the two it
+        is."""
         if item_id == TRAY_MENU_OPEN_HOME_ID:
             self.actions.open_path(str(Path.home()))
             return
@@ -3156,7 +3249,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         nodes = target if isinstance(target, list) else [target]
         node = nodes[0]
-        if item_id == "open":
+        if item_id == "add_to_sidebar":
+            self._add_favorite(node if isinstance(node, Path) else node.path)
+        elif item_id == "remove_from_sidebar":
+            self._remove_favorite(node if isinstance(node, Path) else node.path)
+        elif item_id == "open":
             self._open_with_os(node)
         elif item_id == "reveal":
             self._reveal_in_os(node)
@@ -3201,9 +3298,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # module must appear after everything it imports from, so its own
     # `reload_modules` re-execution sees the fresh code of what it is built
     # on): `fs`/`places`/`tags` have no quadrafiles dependencies of their
-    # own, `search` imports from `fs`, `theme` has none, `ops` imports from
-    # `fs` and `search`, and `native_chrome` imports from `search` and
-    # `theme`. `keymap` has no quadrafiles dependencies of its own either
+    # own, `favorites` imports from `places`, `search` imports from `fs`,
+    # `theme` has none, `ops` imports from `fs` and `search`, and
+    # `native_chrome` imports from `search` and `theme`. `keymap` has no
+    # quadrafiles dependencies of its own either
     # (only `quadraui._quadraui`), but comes after them anyway, right
     # before the `views` modules that read its command table. The three
     # `views` modules -- the render code that used to live in this file --
@@ -3219,6 +3317,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         "quadrafiles.fmt",
         "quadrafiles.model",
         "quadrafiles.places",
+        "quadrafiles.favorites",
         "quadrafiles.tags",
         "quadrafiles.search",
         "quadrafiles.theme",
