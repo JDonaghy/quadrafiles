@@ -59,8 +59,7 @@ Ctrl-L rather than a Cmd-chord no real terminal keyboard sends, per the
 module's own "TUI degradation" convention the issue this table implements
 spells out for this exact command. "Show hidden" (#75) is *not* on that
 list any more either: `fm:accel:show_hidden` below gives it Alt-. in every
-context,
-rather than Finder's own Cmd-Shift-. -- a terminal's Ctrl-H is Backspace
+context, rather than Finder's own Cmd-Shift-. -- a terminal's Ctrl-H is Backspace
 on most of them, so this app doesn't use it either. Next/Prev tab is *not*
 on that list: tab switching already exists (`app.py`'s own `TabActivated`
 handling, `_close_tab`'s `active_tab` bookkeeping), so `fm:accel:next_tab`/

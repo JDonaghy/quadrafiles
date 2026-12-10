@@ -513,11 +513,13 @@ def address_bar(fm, index: int, folder) -> Node:
         fm._after_event()
 
     def on_edit_request() -> None:
-        fm._start_goto()
+        if fm.edit_mode is None:
+            fm._start_goto()
         fm._after_event()
 
     def on_crumb_menu(crumb_index: int, position: dict) -> None:
-        fm._on_crumb_menu(crumb_index, position)
+        if fm.edit_mode is None:
+            fm._on_crumb_menu(crumb_index, position)
         fm._after_event()
 
     def on_search_click(clicked_id: str) -> None:

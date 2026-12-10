@@ -2995,7 +2995,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             target = os.path.expanduser(self.edit_text.strip()) or str(self.cursor.path)
             node = self._node_for(Path(target))
             if not node.is_dir:
-                self.edit_error = f"can't find “{self.edit_text.strip()}”"
+                shown = self.edit_text.strip()
+                if node.path.exists():
+                    self.edit_error = f"“{shown}” is not a folder"
+                else:
+                    self.edit_error = f"can't find “{shown}”"
                 return
             self._navigate(node)
             self.edit_mode = None
@@ -4309,9 +4313,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _on_crumb_menu(self, depth: int, position: dict) -> None:
         """A crumb right-click (#76; `Breadcrumbs`' own `CrumbMenuRequested`,
         JDonaghy/quadraui#2452) -- Explorer's sibling-folder dropdown: every
-        other subfolder of the clicked ancestor's own parent, so picking one
-        jumps straight there instead of walking down through the crumb
-        chain already on screen. A no-op for the filesystem root (no parent
+        subfolder of the clicked ancestor's own parent, the clicked folder
+        itself included, so picking one jumps straight there instead of
+        walking down through the crumb chain already on screen. A no-op for
+        the filesystem root (no parent
         to list siblings from) or a parent with no subfolders at all --
         same "nothing to show" silence `_on_sidebar_context_menu` gives an
         unpinned row. Reuses the ordinary `context_menu` overlay/
