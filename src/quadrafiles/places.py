@@ -10,9 +10,12 @@ importing them from there.
 
 from __future__ import annotations
 
+import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 
 @dataclass(frozen=True)
@@ -98,14 +101,80 @@ def _mac_sections(home: Path) -> list[PlaceSection]:
     return [s for s in sections if s.places]
 
 
+# Win32's own `GetDriveTypeW` code for a drive mapped to a network share --
+# the rest of its return values (removable, fixed, CD-ROM, RAM disk, ...)
+# all land in "This PC" the way Explorer's own nav pane does, so only this
+# one is checked for.
+_DRIVE_REMOTE = 4
+
+
+def _win_volume_label(root: str) -> str:
+    """The real label `GetVolumeInformationW` reports for `root` (e.g.
+    `"C:\\\\"`) -- `""` off Windows, before a Win32 call can even be
+    attempted, or on any other failure (unmounted/unreadable media), which
+    callers treat the same as Explorer's own "no label set" case."""
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(261)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(  # type: ignore[attr-defined]
+            root, buf, len(buf), None, None, None, None, 0
+        )
+        return buf.value if ok else ""
+    except Exception:
+        return ""
+
+
+def _win_drive_type(root: str) -> int:
+    """The Win32 `GetDriveTypeW` code for `root` -- `0` (`DRIVE_UNKNOWN`)
+    off Windows or on any other failure, so a caller that only ever compares
+    against `_DRIVE_REMOTE` degrades to "treat it as local" safely."""
+    try:
+        import ctypes
+
+        return ctypes.windll.kernel32.GetDriveTypeW(root)  # type: ignore[attr-defined]
+    except Exception:
+        return 0
+
+
+def _windows_drive_letters() -> list[str]:
+    """Which drive letters exist on this machine -- its own seam so a test
+    can inject a fixed set instead of probing real drives."""
+    return [letter for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{letter}:\\").exists()]
+
+
+def _onedrive_path(home: Path) -> Path | None:
+    """Where this machine's locally-synced OneDrive folder lives, if any --
+    `%OneDriveConsumer%`/`%OneDrive%` when set (the sync client sets one of
+    these once signed in), else the common `~/OneDrive` default a fresh
+    install uses, else `None` so the whole section is left out rather than
+    shown empty (there's nothing to pin if OneDrive was never set up)."""
+    for var in ("OneDriveConsumer", "OneDrive"):
+        value = os.environ.get(var)
+        if value and Path(value).is_dir():
+            return Path(value)
+    fallback = home / "OneDrive"
+    return fallback if fallback.is_dir() else None
+
+
+def _windows_drive_label(letter: str, root: str) -> str:
+    """Explorer's own drive row text: `"<label> (<letter>:)"`, or
+    `"Local Disk (<letter>:)"` -- Explorer's fallback for *any* unlabeled
+    drive, not just the boot one -- when `root` has no volume label."""
+    label = _win_volume_label(root)
+    return f"{label} ({letter}:)" if label else f"Local Disk ({letter}:)"
+
+
 def _windows_sections(home: Path) -> list[PlaceSection]:
-    """Explorer's navigation pane: Quick access's default pins, then This
-    PC's drives."""
-    drives: list[Place] = []
-    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-        root = Path(f"{letter}:\\")
-        if root.exists():
-            drives.append(Place(f"Local Disk ({letter}:)" if letter == "C" else f"{letter}:", root, "database", "▤"))
+    """Explorer's navigation pane: Quick access's default pins, OneDrive's
+    own pinned folder (if this machine has one synced locally), then This
+    PC's drives and, if any drive letter is actually a mapped network
+    share, a Network locations section for those. ("Home" and "Gallery"
+    are Windows 11's own virtual aggregated views -- a live query over
+    recent/frequent files and photos, not a folder a `Place` can point at
+    -- so unlike the real pinned folders below, they stay out; the same
+    reasoning the Finder sidebar's own doc uses to leave out AirDrop/
+    Recents/Tags.)"""
     sections = [
         PlaceSection(
             "Quick access",
@@ -119,35 +188,178 @@ def _windows_sections(home: Path) -> list[PlaceSection]:
                 Place("Videos", home / "Videos", "file-media", "►"),
             ]),
         ),
-        PlaceSection("This PC", tuple(drives)),
     ]
+
+    onedrive = _onedrive_path(home)
+    if onedrive is not None:
+        sections.append(PlaceSection("OneDrive", (Place("OneDrive", onedrive, "sync", "○"),)))
+
+    local_drives: list[Place] = []
+    network_drives: list[Place] = []
+    for letter in _windows_drive_letters():
+        root = f"{letter}:\\"
+        place = Place(_windows_drive_label(letter, root), Path(root), "database", "▤")
+        if _win_drive_type(root) == _DRIVE_REMOTE:
+            network_drives.append(place)
+        else:
+            local_drives.append(place)
+    sections.append(PlaceSection("This PC", tuple(local_drives)))
+    if network_drives:
+        sections.append(PlaceSection("Network locations", tuple(network_drives)))
+
     return [s for s in sections if s.places]
 
 
+_XDG_DIR_LINE = re.compile(r'XDG_(\w+)_DIR\s*=\s*"(.*)"')
+
+
+def _xdg_user_dirs(home: Path) -> dict[str, Path]:
+    """Parse `~/.config/user-dirs.dirs`, xdg-user-dirs' own file, into
+    `{"DESKTOP": Path, ...}`. `xdg-user-dirs-update` writes one
+    `XDG_*_DIR="$HOME/Whatever"` assignment per line and localizes the
+    folder names themselves (a French desktop gets `$HOME/Bureau`, not
+    `$HOME/Desktop`) -- `$HOME` in the value is always this literal
+    four-character token, never a real shell expansion, so a plain
+    `str.replace` round-trips it. Missing file or key means "use this
+    app's own English default", handled by the caller, not here."""
+    dirs: dict[str, Path] = {}
+    try:
+        text = (home / ".config" / "user-dirs.dirs").read_text(encoding="utf-8")
+    except OSError:
+        return dirs
+    for line in text.splitlines():
+        match = _XDG_DIR_LINE.search(line.strip())
+        if match is None:
+            continue
+        key, value = match.groups()
+        dirs[key] = Path(value.replace("$HOME", str(home)))
+    return dirs
+
+
+# `/proc/mounts` lines for these filesystem types are never a volume a user
+# would navigate to -- kernel pseudo-filesystems, container/snap overlays,
+# and bind-mount noise -- so they're skipped outright rather than filtered
+# by mount point.
+_PSEUDO_FSTYPES = {
+    "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2",
+    "pstore", "bpf", "tracefs", "debugfs", "mqueue", "hugetlbfs",
+    "securityfs", "autofs", "rpc_pipefs", "configfs", "fusectl",
+    "binfmt_misc", "overlay", "squashfs", "efivarfs",
+}
+
+# Mount points under these roots are either already covered elsewhere
+# (`/media`/`/run/media`, by the per-user directory scan below) or are
+# never a real volume a user would navigate to from a file manager.
+_SKIP_MOUNT_PREFIXES = (
+    "/proc", "/sys", "/dev", "/run", "/snap", "/var/lib", "/boot", "/media",
+)
+
+_MOUNT_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def _unescape_mount_field(raw: str) -> str:
+    """`/proc/mounts` escapes space/tab/newline/backslash in a path as a
+    3-digit octal `\\NNN` (same convention `/etc/fstab` uses) -- reverse
+    that so a mount point with a space in it reads back correctly."""
+    return _MOUNT_OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _proc_mounts() -> list[Place]:
+    """Real mounted volumes from `/proc/mounts` -- GIO's own
+    `g_unix_mounts_get` reads this same file, and there's no GIO Python
+    binding available off a plain `pip install quadraui`, so this parses it
+    directly instead. Covers a mount point outside the per-user `/media`/
+    `/run/media` directories the caller already scans (an external drive a
+    different desktop environment or `udisks` mounted somewhere else, an
+    NFS/SMB share, ...)."""
+    try:
+        text = Path("/proc/mounts").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    places: list[Place] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        _device, raw_mount_point, fstype = fields[0], fields[1], fields[2]
+        if fstype in _PSEUDO_FSTYPES:
+            continue
+        mount_point = _unescape_mount_field(raw_mount_point)
+        if mount_point == "/" or mount_point in seen:
+            continue
+        if any(mount_point == p or mount_point.startswith(p + "/") for p in _SKIP_MOUNT_PREFIXES):
+            continue
+        seen.add(mount_point)
+        p = Path(mount_point)
+        if p.is_dir():
+            places.append(Place(p.name or mount_point, p, "database", "▤"))
+    return places
+
+
+def _gtk_bookmarks(home: Path) -> list[Place]:
+    """GTK's own shared bookmark list (`~/.config/gtk-3.0/bookmarks`) --
+    the file every GTK file chooser and Nautilus's own sidebar both read
+    and write: one `file://` URI per line, optionally followed by a space
+    and a user-chosen label to show instead of the folder's own name."""
+    try:
+        text = (home / ".config" / "gtk-3.0" / "bookmarks").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    places: list[Place] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        uri, _, label = line.partition(" ")
+        if not uri.startswith("file://"):
+            continue
+        folder = Path(unquote(urlparse(uri).path))
+        if folder.is_dir():
+            places.append(Place(label.strip() or folder.name, folder, "flag", "⚑"))
+    return places
+
+
 def _linux_sections(home: Path) -> list[PlaceSection]:
-    """Nautilus's sidebar: the XDG user folders, then the computer itself
-    and whatever removable media is mounted for this user."""
+    """Nautilus's sidebar: the XDG user folders (localized name and all,
+    when `xdg-user-dirs-update` has run), then Bookmarks, then the computer
+    itself and whatever's mounted for this user."""
     user = home.name
+    xdg = _xdg_user_dirs(home)
+
+    def user_dir(key: str, fallback_name: str) -> Path:
+        return xdg.get(key, home / fallback_name)
+
     mounts: list[Place] = [Place("Computer", Path("/"), "root-folder", "▣")]
+    seen_mounts = {Path("/")}
     for base in (Path("/media") / user, Path("/run/media") / user):
         try:
             entries = sorted(base.iterdir(), key=lambda p: p.name.lower())
         except OSError:
             continue
-        mounts.extend(Place(e.name, e, "database", "▤") for e in entries if e.is_dir())
+        for e in entries:
+            if e.is_dir() and e not in seen_mounts:
+                mounts.append(Place(e.name, e, "database", "▤"))
+                seen_mounts.add(e)
+    for place in _proc_mounts():
+        if place.path not in seen_mounts:
+            mounts.append(place)
+            seen_mounts.add(place.path)
+
     sections = [
         PlaceSection(
             "Places",
             _existing([
                 Place("Home", home, "account", "⌂"),
-                Place("Desktop", home / "Desktop", "layout", "▭"),
-                Place("Documents", home / "Documents", "files", "≡"),
-                Place("Downloads", home / "Downloads", "folder", "↓"),
-                Place("Music", home / "Music", "file-media", "♪"),
-                Place("Pictures", home / "Pictures", "file-media", "▨"),
-                Place("Videos", home / "Videos", "file-media", "►"),
+                Place("Desktop", user_dir("DESKTOP", "Desktop"), "layout", "▭"),
+                Place("Documents", user_dir("DOCUMENTS", "Documents"), "files", "≡"),
+                Place("Downloads", user_dir("DOWNLOAD", "Downloads"), "folder", "↓"),
+                Place("Music", user_dir("MUSIC", "Music"), "file-media", "♪"),
+                Place("Pictures", user_dir("PICTURES", "Pictures"), "file-media", "▨"),
+                Place("Videos", user_dir("VIDEOS", "Videos"), "file-media", "►"),
             ]),
         ),
+        PlaceSection("Bookmarks", tuple(_gtk_bookmarks(home))),
         PlaceSection("Devices", _existing(mounts)),
     ]
     return [s for s in sections if s.places]
