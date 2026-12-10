@@ -77,9 +77,21 @@ def _restore_the_real_app_module():
     modules collected earlier -- still holds the originals. That identity
     split leaks past this file: `pytest.raises(_Quit)` in
     test_keys_after_click raises-misses the fresh class and fails the suite.
-    Put the pre-test namespace back after every test, the exact restore a
-    reload rollback runs (`restore_modules` over a pre-reload snapshot)."""
-    saved = {app_module.__name__: dict(app_module.__dict__)}
+
+    Several tests below call `enable_hot_reload()` with no modules at all
+    -- the real `--reload` shape, `FileManager`'s own default watch list
+    (`_HOT_RELOAD_DEPENDENCY_MODULES`) -- and `App.reload()` re-executes
+    *every* watched module on any one of them changing, not just the one
+    whose mtime moved. So this snapshots -- and restores -- all of them,
+    not just `app_module`: leaving even one unrestored (`places.py`, say)
+    means every name a later-collected test module already imported from
+    it (`places.VirtualPlace`) keeps comparing against this file's own
+    stale reloaded class forever after, while `app_module`'s own (restored)
+    code still resolves the same name against the *original* class --
+    an `isinstance` check straddling the two silently stops matching
+    anything, in a test file nowhere near this one."""
+    watched = [*FileManager._HOT_RELOAD_DEPENDENCY_MODULES, app_module.__name__]
+    saved = {name: dict(sys.modules[name].__dict__) for name in watched if name in sys.modules}
     yield
     restore_modules(saved)
 
