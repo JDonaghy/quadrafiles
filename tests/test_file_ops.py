@@ -23,7 +23,7 @@ def _select(ui: Harness, name: str) -> None:
     `MouseDown`/`MouseUp` pair (`test_detail_click.py`'s own clicks, or
     `conftest.pointer()`), this does not move the engine's live focused id
     to the table -- the tests in this file don't depend on that focus."""
-    ui.find(role="data_table").row(name).click()
+    ui.find(role="tree_table_controller").row(name).click()
 
 
 def _accel(accel_id: str) -> dict:
@@ -48,7 +48,7 @@ def _right_click_empty_grid_space(ui: Harness) -> None:
     off every row, with no text of its own for `pointer()` to anchor on, so
     the position is derived from the last row's own painted text instead of
     a literal coordinate."""
-    last_row = ui.find(role="data_table").rows[-1]
+    last_row = ui.find(role="tree_table_controller").rows[-1]
     x, y = ui.locate_all(last_row.cells[0].strip())[0]
     position = {"x": x, "y": y + 1.0}
     modifiers = {"shift": False, "ctrl": False, "alt": False, "cmd": False}

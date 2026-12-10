@@ -27,7 +27,7 @@ def _right_click_empty_grid_space(ui: Harness) -> None:
     """A real right-click below the details grid's last row -- deliberately
     off every row, same construction `tests/test_file_ops.py`'s own
     `_right_click_empty_grid_space` uses."""
-    last_row = ui.find(role="data_table").rows[-1]
+    last_row = ui.find(role="tree_table_controller").rows[-1]
     x, y = ui.locate_all(last_row.cells[0].strip())[0]
     position = {"x": x, "y": y + 1.0}
     ui.dispatch({"MouseDown": {"position": position, "button": "Right", "modifiers": NO_MODS}})

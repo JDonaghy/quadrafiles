@@ -7,7 +7,7 @@ step through the places. Uses `sidebar_fm` -- a fixed "Favorites" section
 
 import pytest
 
-from conftest import click, find_row, let_double_click_window_pass
+from conftest import click, find_row, let_double_click_window_pass, row_id
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, UP_KEY, _key_event
 from quadrafiles.views import chrome
@@ -89,7 +89,7 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
     rows, entries = fm._sidebar()
     assert fm._sidebar_selected_index(entries) == 1, "Root should be highlighted at start"
 
-    fm.step({"DataTable": ["fm:grid:0", {"RowActivated": {"idx": 1}}]})  # into beta: not a place
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowActivated": {"id": row_id(fm, "beta")}}]})  # into beta: not a place
 
     assert fm.cursor.name == "beta"
     assert fm._sidebar_selected_index(entries) is None

@@ -219,7 +219,7 @@ def test_file_2_sorts_right_after_file_1_not_after_file_19(tmp_path, h):
     ui = h(fm)
     _open_root_tab(fm)
 
-    texts = ui.find(role="data_table").row_texts
+    texts = ui.find(role="tree_table_controller").row_texts
     index_1 = next(i for i, t in enumerate(texts) if "file_1.txt" in t)
     index_2 = next(i for i, t in enumerate(texts) if "file_2.txt" in t)
     assert index_2 == index_1 + 1, f"file_2 isn't right after file_1:\n{texts}"
@@ -268,6 +268,6 @@ def test_no_folder_name_ends_in_a_slash(tmp_path, h):
     ui = h(fm)
     _open_root_tab(fm)
 
-    row = ui.find(role="data_table").row("a_folder")
+    row = ui.find(role="tree_table_controller").row("a_folder")
     assert "a_folder/" not in row.text
     assert "a_folder/" not in ui.screen()

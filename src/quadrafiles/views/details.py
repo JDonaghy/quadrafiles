@@ -1,4 +1,4 @@
-"""The details `data_table` and the row-selection-driven preview beside it.
+"""The details grid and the row-selection-driven preview beside it.
 
 Every function here is a pure descriptor builder except the `fm`-taking
 ones at the bottom (`grid_leaf`, `details_pane`, `preview_column_width_cells`,
@@ -12,14 +12,15 @@ use for their own mixins, to avoid a cycle back into `app.py`).
 for the splits/bars that need no field those nodes don't cover;
 `grid_leaf`'s own "as Icons" branch (`icon_grid_table`) uses the typed
 `IconGrid`; `preview_leaf`'s own raster-image branch uses the typed
-`Image`. `grid_leaf`'s own "list" branch (`_details_table_node`) uses the
-typed `Table`, built from `details_table`'s own raw descriptor -- that
-function itself stays a pure dict builder (`--dump` and a handful of
-tests call it directly, with no `fm`/callbacks involved at all). The
-`text_display` leaf both `preview_leaf`'s own non-image branch and
-`unreadable_leaf` build stays a raw wire dict -- it needs
-`auto_scroll`/`scroll_offset`, which the installed `TextDisplay` node
-builder doesn't expose."""
+`Image`. `grid_leaf`'s own "list" branch (`_list_leaf`) uses the typed
+`TreeTable` -- Finder's actual list view, disclosure triangles and all,
+not an opt-in alternate mode. `details_table` stays a pure flat-row dict
+builder with no `fm`/callbacks involved (`--dump` and a handful of tests
+call it directly), even though nothing in the running app's own render
+path builds a node from it any more. The `text_display` leaf both
+`preview_leaf`'s own non-image branch and `unreadable_leaf` build stays a
+raw wire dict -- it needs `auto_scroll`/`scroll_offset`, which the
+installed `TextDisplay` node builder doesn't expose."""
 
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ import mimetypes
 import sys
 from typing import Callable
 
-from quadraui.app import Column, IconGrid, Image, Split, StatusBar, Table, TreeTable
+from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
@@ -213,7 +214,7 @@ def _tree_sort_children(children: list[Node], col: int, reverse: bool) -> list[N
     interleave a directory in among same-magnitude files. `TreeTable`'s
     own `folders_first` flag would otherwise do exactly this, but only as
     part of the engine's own per-level re-sort -- disabled here
-    (`_outline_leaf`'s own `sort_override=True`, needed so Size/Modified sort
+    (`_list_leaf`'s own `sort_override=True`, needed so Size/Modified sort
     by real value rather than cell text), so this app has to pin it back
     on itself."""
     return _folders_first(_sort_children(children, col, reverse))
@@ -364,16 +365,20 @@ def details_table(
     window_total: int | None = None,
     show_extensions: bool = True,
 ) -> dict:
-    """The data_table descriptor for one opened folder's contents, as the
-    content subtree of tab `index`. `children` is the rows' display order
-    (filtered/sorted by the caller); defaults to `folder.children` as-is.
-    Row order matches `children`, so a click/double-click/Enter `idx` maps
-    straight back to the same list the caller used to build it. `sort_col`/
-    `sort_reverse` only drive a `▲`/`▼` marker on the active column's
-    title -- the actual ordering is `children`'s, already sorted by the
-    caller. `selected_idx`/`has_focus` are only meaningful on the active
-    tab's own table (see `details_pane`); passing them lets the real
-    backends paint the current selection and route Up/Down/Enter here.
+    """A flat data_table descriptor for one opened folder's contents, as the
+    content subtree of tab `index` -- a pure dict builder with no `fm`/
+    callbacks involved, kept for `--dump` and a handful of tests that want
+    a flat row list directly; the running app's own list view renders
+    through `_list_leaf`'s `TreeTable` instead (`grid_leaf`'s own doc).
+    `children` is the rows' display order (filtered/sorted by the
+    caller); defaults to `folder.children` as-is. Row order matches
+    `children`, so a click/double-click/Enter `idx` maps straight back to
+    the same list the caller used to build it. `sort_col`/`sort_reverse`
+    only drive a `▲`/`▼` marker on the active column's title -- the
+    actual ordering is `children`'s, already sorted by the caller.
+    `selected_idx`/`has_focus` are only meaningful on the active tab's own
+    table; passing them lets the real backends paint the current
+    selection and route Up/Down/Enter here.
     `selected_indices` (#48) is the full multi-selection highlight, painted
     alongside `selected_idx` -- always `[selected_idx]` for a plain single
     selection, same as before #48 existed; `selection_mode` is always
@@ -407,11 +412,10 @@ def details_table(
     -- and `empty_note` replaces the "(empty folder)" placeholder (a search
     with no hits isn't an empty folder). `modified_width_chars` is how many
     character cells (the backend's native unit) the Modified column
-    actually has to paint into right now -- `grid_leaf`'s own
-    `_modified_column_width_cells`, or `None` for a direct caller (`--dump`,
-    most tests) that doesn't care how the date narrows; see
-    `fmt.human_mtime`'s own doc for what it does with that number.
-    `window_start`/`window_total` (#74) are `grid_leaf`'s own virtualized-
+    actually has to paint into right now -- `_modified_column_width_cells`,
+    or `None` for a direct caller (`--dump`, most tests) that doesn't care
+    how the date narrows; see `fmt.human_mtime`'s own doc for what it does
+    with that number. `window_start`/`window_total` (#74) are virtualized-
     window bookkeeping: when both are given, `children` is only the loaded
     *slice* starting at `window_start` (not the whole filtered/sorted
     list), and the returned descriptor carries an `items_window` the
@@ -519,83 +523,6 @@ def details_table(
     if window_start is not None and window_total is not None:
         result["items_window"] = {"start": window_start, "total": window_total}
     return result
-
-
-def _details_table_node(fm, descriptor: dict):
-    """`grid_leaf`'s own "list" branch: wraps `details_table`'s raw
-    descriptor in a typed `quadraui.app.Table` node, with the `fm`-bound
-    callbacks `App._dispatch`'s own registry claims ahead of
-    `FileManager._handle` -- `on_select`/`on_activate` (`RowSelected`/
-    `RowDoubleClicked`/`RowActivated`), `on_sort` (`HeaderClicked`,
-    #48/#74's own manual ▲/▼ title marker stays in `details_table` rather
-    than also passing `sort=` here, which would paint a second, engine-
-    drawn one on top of it), `on_column_resized`, `on_rows_requested` (a
-    top-level `RowsRequested`, not nested under `DataTable` the way the
-    others are) and `on_context_menu`. `on_selection` claims the Ctrl/Cmd-
-    or Shift-grown multi-select `SelectionSet` the same way -- unlike
-    `icon_grid_table`'s own `IconGrid`, the installed quadraui build's
-    `DataTable` *does* have a `SelectionSet` callback registration, so
-    there is no variant here left for `FileManager._dispatch`'s fallback
-    to still claim.
-
-    Every callback below ends with `fm._after_event()`: once a typed
-    node's own callback claims the event, `FileManager._handle` (and the
-    `_after_event()` call at its own tail -- `_prime_native_chrome`,
-    `_sync_window_title`, the queued-quit check) never runs for it; see
-    `FileManager._handle`'s own doc on that. `_row_id_for_idx` is the
-    same translation step `FileManager._handle` used to do before handing
-    a row-naming variant's flat wire `idx` to its own handler -- every
-    handler fed below is unchanged from that era."""
-    table_id = descriptor["id"]
-
-    def on_select(idx: int) -> None:
-        fm._select_detail(fm._row_id_for_idx(idx))
-        fm._after_event()
-
-    def on_activate(idx: int) -> None:
-        fm._activate_detail(fm._row_id_for_idx(idx))
-        fm._after_event()
-
-    def on_sort(col: int, _ascending: bool) -> None:
-        fm._on_header_clicked(col)
-        fm._after_event()
-
-    def on_column_resized(col: int, width: float) -> None:
-        fm._on_column_resized(col, width)
-        fm._after_event()
-
-    def on_rows_requested(start: int, count: int) -> None:
-        fm._on_rows_requested(table_id, start, count)
-        fm._after_event()
-
-    def on_context_menu(idx: int, position: dict) -> None:
-        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx), position)
-        fm._after_event()
-
-    def on_selection(indices: list[int]) -> None:
-        fm._on_selection_set(indices)
-        fm._after_event()
-
-    return Table(
-        descriptor["columns"],
-        descriptor["rows"],
-        id=table_id,
-        selected=descriptor["selected_idx"],
-        selected_indices=descriptor["selected_indices"],
-        has_focus=descriptor["has_focus"],
-        bordered=descriptor.get("bordered"),
-        striped=descriptor.get("striped"),
-        column_overrides=descriptor.get("column_overrides"),
-        window=descriptor.get("items_window"),
-        selection_mode=descriptor.get("selection_mode", "Single"),
-        on_select=on_select,
-        on_activate=on_activate,
-        on_sort=on_sort,
-        on_column_resized=on_column_resized,
-        on_rows_requested=on_rows_requested,
-        on_context_menu=on_context_menu,
-        on_selection=on_selection,
-    )
 
 
 def unreadable_leaf(folder: Node, widget_id: str) -> dict:
@@ -1068,7 +995,7 @@ def _tree_columns(where_for: Callable[[Node], str] | None) -> list[dict]:
     search tab's Where, #56) `details_table` paints, minus its own manual
     ▲/▼ title marker: that marker only exists there because the raw
     `data_table` dict never carries a `sort` field at all (see
-    `details_table`'s own doc) -- `_outline_leaf`'s `TreeTable` call passes
+    `details_table`'s own doc) -- `_list_leaf`'s `TreeTable` call passes
     `sort=` instead, and the engine paints the header's own sort arrow
     from that directly, so baking a second one into the title here would
     just double it up."""
@@ -1092,6 +1019,7 @@ def _tree_row_cells(
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
     modified_width_chars: float | None,
+    muted_fg: dict | None,
 ) -> list[dict]:
     """One `TreeTableControllerNode`'s own `cells`, in the same column
     order and with the same Name-cell marker/tag-dot/extension-hiding
@@ -1099,27 +1027,43 @@ def _tree_row_cells(
     `collisions` is always computed against `node`'s own siblings
     (`_extension_collisions` of whichever `children` list `node` came
     from), never the whole tree, the same scope a flat table's single
-    listing already gave it."""
+    listing already gave it.
+
+    `TreeTableControllerNode` has no row-level `decoration` the way a flat
+    `DataTable` row does -- there is no field to ask the engine to mute a
+    whole row's text for us -- so a `node.hidden` row (shown at all only
+    because `Model.show_hidden` was on when it was loaded, see
+    `fs.load_children`) dims itself by stamping `muted_fg` onto every one
+    of its own cell spans' `fg` instead, the same reading-as-secondary
+    `details_table`'s own `"decoration": "Muted"` gives a flat row.
+    `muted_fg` is `None` for a direct caller (`--dump`, most tests) that
+    never passes one -- those rows paint with the theme's own default
+    color, same as before `node.hidden` existed."""
     display_name = _display_name(node, show_extensions=show_extensions, collisions=collisions)
     if nerd_fonts_enabled:
         name = f"{_codicon_glyph(node)} {display_name}"
     else:
         name = display_name
+    fg = muted_fg if node.hidden else None
     dot = _tag_dot_span(tag_color_for(node)) if tag_color_for is not None else None
     name_spans = [dot] if dot is not None else []
-    name_spans.append({"text": name, "fg": None, "bg": None})
+    name_spans.append({"text": name, "fg": fg, "bg": None})
     if node.is_dir:
         size = human_folder_size(len(node.children) if node.children is not None else None)
     else:
         size = human_size(node.size_bytes)
+
+    def _muted(text: str) -> dict:
+        return {"spans": [{"text": text, "fg": fg, "bg": None}]}
+
     cells = [
         {"spans": name_spans},
-        _styled_text(size),
-        _styled_text(human_mtime(node.mtime, width_chars=modified_width_chars)),
-        _styled_text(human_kind(node.name, node.is_dir)),
+        _muted(size),
+        _muted(human_mtime(node.mtime, width_chars=modified_width_chars)),
+        _muted(human_kind(node.name, node.is_dir)),
     ]
     if where_for is not None:
-        cells.append(_styled_text(where_for(node)))
+        cells.append(_muted(where_for(node)))
     return cells
 
 
@@ -1132,6 +1076,7 @@ def _tree_table_node(
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
     modified_width_chars: float | None,
+    muted_fg: dict | None,
     sort_col: int,
     sort_reverse: bool,
     by_id: dict[str, Node],
@@ -1139,7 +1084,7 @@ def _tree_table_node(
 ) -> dict:
     """`node` as a `TreeTableControllerNode` (#132), recording it into
     `by_id` -- keyed by `str(node.path)`, the same stable row id
-    `FileManager._row_id` already uses -- so `_outline_leaf`'s own
+    `FileManager._row_id` already uses -- so `_list_leaf`'s own
     `on_toggle_expand`/`on_children_requested`/`on_select`/`on_activate`
     closures can resolve the id a wire event names straight back to this
     `Node`, at any depth, not just among `folder`'s own direct children
@@ -1153,14 +1098,14 @@ def _tree_table_node(
     `quadraui.app.TreeTable`'s own doc describes -- otherwise its loaded
     children (sorted by `sort_col`/`sort_reverse`, same as a flat
     table's own column click, but only among *this* directory's own
-    entries -- see `_outline_leaf`'s own doc on why the engine's at-every-
+    entries -- see `_list_leaf`'s own doc on why the engine's at-every-
     level re-sort is overridden instead of relied on) are built
     recursively, regardless of whether `node` itself is currently
     expanded: a loaded subtree costs nothing to keep describing every
     frame once it's been read, and the widget only ever shows a node
     whose own id is listed in `expanded`. Every directory with
     `node.expanded` set contributes its own id to `expanded_ids`
-    (`_outline_leaf` pins the collected list straight onto `TreeTable`'s own
+    (`_list_leaf` pins the collected list straight onto `TreeTable`'s own
     `expanded`), whether or not it has any children of its own to show."""
     node_id = str(node.path)
     by_id[node_id] = node
@@ -1174,6 +1119,7 @@ def _tree_table_node(
             tag_color_for=tag_color_for,
             where_for=where_for,
             modified_width_chars=modified_width_chars,
+            muted_fg=muted_fg,
         ),
     }
     if node.is_dir:
@@ -1191,6 +1137,7 @@ def _tree_table_node(
                     tag_color_for=tag_color_for,
                     where_for=where_for,
                     modified_width_chars=modified_width_chars,
+                    muted_fg=muted_fg,
                     sort_col=sort_col,
                     sort_reverse=sort_reverse,
                     by_id=by_id,
@@ -1202,21 +1149,21 @@ def _tree_table_node(
 
 
 def _tree_empty_node(index: int, note: str, column_count: int) -> dict:
-    """The lone placeholder `TreeTableControllerNode` `_outline_leaf` paints
+    """The lone placeholder `TreeTableControllerNode` `_list_leaf` paints
     in place of `folder`'s own (possibly filtered-to-nothing) children --
     `note` is `details_table`'s own "(empty folder)"/"(no matches)"/a
     search's own "(searching…)"/"(no results)". Not a branch (no
     `has_children`): there is nothing to expand. `id` only has to be
     stable for one frame to the next, never resolved back to a `Node` by
-    any of `_outline_leaf`'s own callbacks (`by_id` never holds it)."""
+    any of `_list_leaf`'s own callbacks (`by_id` never holds it)."""
     blank = _styled_text("")
     return {
-        "id": f"fm:outline:{index}:empty",
+        "id": f"fm:grid:{index}:empty",
         "cells": [_styled_text(note), *[blank] * (column_count - 1)],
     }
 
 
-def _outline_leaf(
+def _list_leaf(
     fm,
     index: int,
     folder: Node,
@@ -1226,15 +1173,13 @@ def _outline_leaf(
     where_for: Callable[[Node], str] | None,
     is_active: bool,
 ) -> dict:
-    """View > as Outline's own grid for tab `index` (`fm:outline:<index>`):
-    a `quadraui.app.TreeTable` whose directory rows expand in place. A
-    separate view mode from "list" (and a distinct widget id, for the same
-    kind-swap reason `grid_leaf`'s "icons" branch documents) -- not because
-    `TreeTableController` is missing anything the flat "list" `data_table`
-    has any more (quadraui 0.17.0/#3291 gave it multi-selection, striping,
-    `column_resized`/`rows_requested` and a row-level context menu too, all
-    wired below the same way), just because a directory row expanding in
-    place is a genuinely different widget shape from a flat row list."""
+    """The details grid for tab `index`'s own folder (`fm:grid:<index>`):
+    a `quadraui.app.TreeTable` whose directory rows expand in place,
+    Finder's own list view (disclosure triangles, not a separate "as
+    Outline" mode -- quadraui 0.17.0/#3291 gave `TreeTableController`
+    multi-selection, striping, `column_resized`/`rows_requested` and a
+    row-level context menu, everything the old flat `data_table` list had,
+    wired below the same way)."""
     # TreeTableController (#132): rows are addressed by id, not position,
     # and a directory row can expand in place -- no raw
     # `tree_table_controller` dict either, every field this grid needs
@@ -1278,8 +1223,8 @@ def _outline_leaf(
     # directories ahead of files on top of that, same as every nested level
     # (`_tree_sort_children`'s own doc). This is the actual top-level order
     # `nodes` paints in, so it's also what `window`'s own `start`/`count`
-    # index into (see `_grid_window`, shared with the flat "list" branch's
-    # own window -- same cache key, same recenter-on-selection-change rule).
+    # index into (see `_grid_window`'s own cache key / recenter-on-
+    # selection-change rule).
     ordered_children = _folders_first(children) if children else []
     total = len(ordered_children)
     window_start = window_total = None
@@ -1302,6 +1247,7 @@ def _outline_leaf(
                 tag_color_for=fm._tag_color_for,
                 where_for=where_for,
                 modified_width_chars=modified_width_chars,
+                muted_fg=fm._muted_fg,
                 sort_col=fm.sort_col,
                 sort_reverse=fm.sort_reverse,
                 by_id=by_id,
@@ -1372,7 +1318,7 @@ def _outline_leaf(
         fm._after_event()
 
     def on_rows_requested(start: int, count: int) -> None:
-        fm._on_rows_requested(f"fm:outline:{index}", start, count)
+        fm._on_rows_requested(f"fm:grid:{index}", start, count)
         fm._after_event()
 
     def on_context_menu(node_id: str, position: dict) -> None:
@@ -1380,13 +1326,9 @@ def _outline_leaf(
         fm._after_event()
 
     def on_selection(ids: list[str]) -> None:
-        # Unlike the flat path's `SelectionSet` (`_on_selection_set`,
-        # absolute `idx`-into-`_visible_children` positions resolved
-        # through `_row_id_for_idx`), `TreeTableController`'s own
-        # `SelectionSet` already carries `ids` directly -- resolved here
-        # through this table's own `by_id`, at any depth, the same way
-        # `on_select`/`on_activate` above do, never through the flat,
-        # top-level-only `_row_id_for_idx`/`_on_selection_set` pair.
+        # `TreeTableController`'s own `SelectionSet` carries `ids` directly
+        # -- resolved here through this table's own `by_id`, at any depth,
+        # the same way `on_select`/`on_activate` above do.
         fm.table_focus = True
         nodes = [by_id[node_id] for node_id in ids if node_id in by_id]
         fm._set_selection(nodes)
@@ -1401,7 +1343,7 @@ def _outline_leaf(
     return TreeTable(
         _tree_columns(where_for),
         nodes,
-        id=f"fm:outline:{index}",
+        id=f"fm:grid:{index}",
         selected_id=selected_id,
         selected_ids=selected_ids,
         selection_mode="Multi",
@@ -1409,9 +1351,29 @@ def _outline_leaf(
         folders_first=True,
         sort=(fm.sort_col, not fm.sort_reverse),
         sort_override=True,
+        # `vim_keys` defaults to `True` on the installed quadraui build
+        # (`j`/`k` navigate like Down/Up) -- off here, same as the flat
+        # `DataTable` this replaced never had to turn off: this app's own
+        # Finder/Explorer type-to-select (#73, `FileManager._type_select`)
+        # needs every letter, `j`/`k` included, to reach it as a plain
+        # character instead of being swallowed as a navigation key first.
+        vim_keys=False,
         has_focus=is_active and fm.table_focus and not fm.edit_mode,
         bordered=True,
         striped=True,
+        # `TreeTable` reserves a scrollbar gutter column by default; the
+        # flat `Table` builder this replaced never had the parameter at
+        # all, so none of `_grid_pane_width_cells`'s/
+        # `_modified_column_width_cells`'s width math ever budgeted for
+        # one -- an unreserved extra column was just enough, at some
+        # widths, to truncate the Kind cell's own fixed-text labels
+        # ("Plain Text") with an ellipsis the flat table never needed.
+        # This app already has its own scroll story (arrow keys/Page
+        # Up-Down move the windowed selection, #74) with no engine
+        # scrollbar to show in the first place, so off keeps the exact
+        # column budget the flat table always had rather than teaching
+        # the width math a second gutter to reserve.
+        show_scrollbar=False,
         window=window,
         on_toggle_expand=on_toggle_expand,
         on_children_requested=on_children_requested,
@@ -1426,25 +1388,24 @@ def _outline_leaf(
 
 
 def grid_leaf(fm, index: int, folder: Node) -> dict:
-    """The typed `Table`, `TreeTable` or `IconGrid` node (or, for a folder
-    that failed to load, the raw `unreadable_leaf` dict) subtree for tab
-    `index`'s own folder -- a `Table` (`fm:grid:<index>`, via
-    `_details_table_node`) for `fm.model.view_modes[index] == "list"`
-    (every tab, pre-#49), a `TreeTable` (`fm:outline:<index>`,
-    `_outline_leaf`) for `"outline"` (View > as Outline), an `IconGrid`
-    (`fm:icongrid:<index>`) for `"icons"` (View > as Icons, #49) -- three
-    distinct ids, see the "icons" branch's own doc for why. All are built
-    from the exact same `children`/`search`/`where_for` computed below,
-    so switching a tab's own view mode keeps the same selection --
-    `FileManager._set_view_mode`/`_focus_grid` move real engine focus
-    onto the new id."""
+    """The typed `TreeTable` or `IconGrid` node (or, for a folder that
+    failed to load, the raw `unreadable_leaf` dict) subtree for tab
+    `index`'s own folder -- a `TreeTable` (`fm:grid:<index>`, via
+    `_list_leaf`) for `fm.model.view_modes[index] == "list"` (every tab,
+    pre-#49; Finder's own list view, disclosure triangles included), an
+    `IconGrid` (`fm:icongrid:<index>`) for `"icons"` (View > as Icons,
+    #49) -- two distinct ids, see the "icons" branch's own doc for why.
+    Both are built from the exact same `children`/`search`/`where_for`
+    computed below, so switching a tab's own view mode keeps the same
+    selection -- `FileManager._set_view_mode`/`_focus_grid` move real
+    engine focus onto the new id."""
     if folder.load_error:
         # Same id the mode currently in effect would otherwise paint
         # under (`fm:icongrid:<index>` for "icons", same as the branch
         # below) -- not just `fm:grid:<index>` always -- so a folder that
         # errors out and later recovers never swaps `text_display` in and
         # out from under the *other* mode's own id, only its own.
-        prefix = {"icons": "fm:icongrid", "outline": "fm:outline"}.get(fm.model.view_modes[index], "fm:grid")
+        prefix = "fm:icongrid" if fm.model.view_modes[index] == "icons" else "fm:grid"
         return unreadable_leaf(folder, f"{prefix}:{index}")
     children = fm._visible_children(folder)
     is_active = index == fm.active_tab
@@ -1461,21 +1422,12 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     # edit mode either way. Real mouse clicks still reach `RowSelected`/
     # `RowDoubleClicked` regardless of any of this, since those come from
     # `HitDetail::DataTableRow`, not from the painted descriptor.
+    # Only the "icons" branch below still needs a flat index: `_list_leaf`
+    # resolves its own selection straight off `fm.selected_file`/
+    # `fm.selected_files` by node id, the same way every selection/
+    # activation handler already does (`FileManager._row_id`'s own doc).
     selected_idx = (
         children.index(fm.selected_file) if is_active and fm.selected_file in children else None
-    )
-    # #48's own multi-selection highlight -- `[selected_idx]` for a plain
-    # single selection (`selected_files` is always just `[selected_file]`
-    # then, see that field's own doc), every row a Ctrl/Cmd or Shift click
-    # added once more than one is highlighted. Membership is by identity
-    # (`id(c)` in a set built once), not `Node.__eq__` -- a per-row `in
-    # fm.selected_files` would run the dataclass-generated `__eq__` (which
-    # compares every field, including `parent`/`children`) for every row
-    # against every selected node, an O(rows x selected) blowup that hangs
-    # a Ctrl/Cmd+A on a large folder.
-    selected_ids = {id(c) for c in fm.selected_files} if is_active else None
-    selected_indices = (
-        [i for i, c in enumerate(children) if id(c) in selected_ids] if is_active else None
     )
     search = _search_of(folder)
     virtual = _virtual_of(folder)
@@ -1527,58 +1479,7 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     # the two apart, just whether *either* kind of non-folder listing is
     # what's showing.
     listing = search or virtual
-    if fm.model.view_modes[index] == "outline":
-        return _outline_leaf(
-            fm, index, folder, children, search=listing, where_for=where_for, is_active=is_active
-        )
-    total = len(children)
-    # Virtualization (#74) only applies to the active tab's own table --
-    # an inactive tab is never painted this frame (`details_pane` only
-    # ever builds the active tab's own `grid_leaf`), so there is no window
-    # to maintain for one. `total` can be 0 (an empty or fully-filtered
-    # folder); `_grid_window` assumes at least one row exists. And only
-    # when the window would actually leave rows out: `items_window` isn't
-    # a free no-op wire-shape change on a small folder -- the installed
-    # quadraui build's own type-to-jump handling behaves differently once
-    # a `DataTable` carries one at all, even a window that already covers
-    # every row (`tests/test_grid_arrows.py`'s own regression coverage) --
-    # so a folder that already fits in one window skips `items_window`
-    # entirely rather than sending an always-"whole collection" one.
-    window_start = window_total = None
-    windowed_children = children
-    if is_active and total:
-        preserve_order = _virtual_preserves_order(folder, fm.sort_user_set)
-        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text, preserve_order)
-        start, count = _grid_window(fm, key, total, selected_idx)
-        if start > 0 or count < total:
-            windowed_children = children[start : start + count]
-            window_start, window_total = start, total
-    return _details_table_node(
-        fm,
-        details_table(
-            folder,
-            index,
-            children=windowed_children,
-            sort_col=fm.sort_col,
-            sort_reverse=fm.sort_reverse,
-            selected_idx=selected_idx,
-            selected_indices=selected_indices,
-            has_focus=is_active and fm.table_focus and not fm.edit_mode,
-            window_start=window_start,
-            window_total=window_total,
-            nerd_fonts_enabled=fm._nerd_fonts_enabled,
-            column_overrides=(
-                fm.column_overrides
-                if listing is None
-                else [*fm.column_overrides, getattr(fm, "_where_width", None)]
-            ),
-            tag_color_for=fm._tag_color_for,
-            where_for=where_for,
-            empty_note=None if listing is None else ("(searching…)" if not listing.finished else "(no results)"),
-            modified_width_chars=_modified_column_width_cells(fm, extra_column=listing is not None),
-            show_extensions=fm.show_extensions,
-        ),
-    )
+    return _list_leaf(fm, index, folder, children, search=listing, where_for=where_for, is_active=is_active)
 
 
 def icon_grid_table(

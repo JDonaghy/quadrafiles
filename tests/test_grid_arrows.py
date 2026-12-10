@@ -13,14 +13,15 @@ one -- the same rewrite a real mouse click has always triggered (see
 test_detail_click/test_keys_after_click), now universal rather than
 click-gated.
 
-Left/Right are different: the installed quadraui build's own `DataTable`
-claims both unconditionally once it has real engine focus, for its own
-column cursor (`DataTableEvent::ColumnFocused`) -- neither ever reaches
-`_handle`'s plain-key fallback, so there is no "open the selected folder
-in place" / "go up to the parent" effect left on a bare arrow any more
-(`test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor`).
-`Alt+Up`/`Enter` (`keymap.COMMANDS`) are the keyboard way to do either
-instead."""
+Left/Right are different: the list view's own `TreeTableController`
+(#132/#175) claims both unconditionally once it has real engine focus, as
+`ToggleExpand` on the selected row (`views.details._list_leaf`'s own
+`on_toggle_expand`) -- neither ever reaches `_handle`'s plain-key
+fallback, so there is still no "go up to the parent" effect left on a
+bare Left/Right (`test_left_and_right_are_fully_claimed_by_the_tables_own_
+toggle_expand`); on a folder row, Right/Left now expand/collapse it in
+place instead of doing nothing. `Alt+Up`/`Enter` (`keymap.COMMANDS`) are
+the keyboard way to go up/open a folder."""
 
 from conftest import pointer
 from quadrafiles import FileManager
@@ -85,27 +86,28 @@ def test_row_stays_highlighted_while_f2s_edit_box_is_open(sample_tree):
     fm.step(_key_event(F2_KEY))
 
     assert fm.edit_mode == "rename"
-    # `grid_leaf`'s "list" branch is a typed `Table` node now, not a raw
+    # `grid_leaf`'s "list" branch is a typed `TreeTable` node now, not a raw
     # dict -- `.build(leaf.id, {})` is the same wire dict a real render
     # would have produced for it.
     leaf = _details.grid_leaf(fm, fm.active_tab, fm.cursor)
-    table = leaf.build(leaf.id, {})["data_table"]
-    assert table["selected_idx"] == 0, "the row's own highlight dropped during the rename"
+    table = leaf.build(leaf.id, {})["tree_table_controller"]
+    assert table["selected_id"] == fm._row_id(fm.selected_file), "the row's own highlight dropped during the rename"
     # The real engine focus, not this cosmetic field, is what the hijack
     # risk the old suppression worried about actually turns on -- `has_focus`
     # stays false here regardless, same as before this row kept painting.
     assert table["has_focus"] is False
 
 
-def test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor(sample_tree, h):
+def test_left_and_right_are_fully_claimed_by_the_tables_own_toggle_expand(sample_tree, h):
     """Real engine focus on `fm:grid:<tab>` -- from the very first frame, no
-    click needed any more -- means the installed quadraui build's own
-    column cursor (`DataTableEvent::ColumnFocused`) claims Left/Right
-    first, the same way its type-to-jump claims a bare `o`
-    (`test_detail_click.py`'s own module doc): neither ever reaches
-    `_handle`'s plain-`KeyPressed` fallback, so nothing here -- on a folder
-    row, a file row, or after a real click -- moves the browsed folder or
-    sets a hint message. `Alt+Up`/`Enter` remain the keyboard way to go
+    click needed any more -- means the list view's own `TreeTableController`
+    claims Left/Right first, as `ToggleExpand` on the selected row
+    (`views.details._list_leaf`'s own `on_toggle_expand`): neither ever
+    reaches `_handle`'s plain-`KeyPressed` fallback, so there is still no
+    "go up to the parent" effect on a bare arrow, no new tab, and no hint
+    message -- on a folder row Right/Left now expand/collapse it in place
+    instead (`fs.Node.expanded`); on a file row (nothing to expand) they
+    are still a no-op. `Alt+Up`/`Enter` remain the keyboard way to go
     up/open a folder."""
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step(_key_event(DOWN_KEY))  # select alpha (a folder)
@@ -115,10 +117,12 @@ def test_left_and_right_are_fully_claimed_by_the_tables_own_column_cursor(sample
     assert fm.cursor.path == sample_tree, "Right moved the browsed folder"
     assert fm.message == ""
     assert len(fm.open) == 1, "Right opened a new tab instead of doing nothing"
+    assert fm.selected_file.expanded is True, "Right should expand the folder row in place"
 
     fm.step(_key_event(LEFT_KEY))
 
     assert fm.cursor.path == sample_tree, "Left moved the browsed folder"
+    assert fm.selected_file.expanded is False, "Left should collapse the folder row back"
 
     for _ in range(2):  # beta, readme.txt (a file)
         fm.step(_key_event(DOWN_KEY))

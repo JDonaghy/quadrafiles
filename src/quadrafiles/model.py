@@ -184,8 +184,9 @@ class Model:
     show_hidden: bool = False
     show_extensions: bool = True
 
-    # Which layout each open tab paints as (#50, #129, #49): "list" (the
-    # sortable details `data_table`, Finder's "as List"), "icons" (a
+    # Which layout each open tab paints as (#50, #129, #49, #175): "list"
+    # (the sortable details `TreeTable` -- `views.details._list_leaf`,
+    # Finder's own "as List", disclosure triangles included), "icons" (a
     # wrapping grid of tiles -- `views.details.icon_grid_table`,
     # Finder's own default "as Icons"), "columns" (Miller columns --
     # `views.columns.columns_pane`) or "gallery" (a large preview over a
