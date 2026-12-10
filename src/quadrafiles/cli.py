@@ -83,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
-    # No PATH: open on the home folder, as Finder/Explorer do.
+    # No PATH: `FileManager(None)` restores #83's persisted tabs if any are
+    # still there, else opens the home folder, as Finder/Explorer do.
     root = Path(args[0]).resolve() if args else None
 
     if "--dump" in flags:

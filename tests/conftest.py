@@ -77,6 +77,14 @@ def _no_desktop_windows(monkeypatch, tmp_path_factory):
     # *is* `tmp_path` (see `_make_tree`), so a trash dir nested under it would
     # show up as one more child of the tree every test builds against.
     trash = _FakeTrash(tmp_path_factory.mktemp("trash"))
+    # One settings file per test, not this machine's real one (#83): every
+    # `FileManager()` built in this same test shares it (computed once here,
+    # not inside `init` below, which runs again for every instance a test
+    # builds) -- a test that constructs a second `FileManager` to simulate a
+    # restart (`tests/test_settings.py`) needs that second instance reading
+    # back exactly what the first one wrote, the same file a real restart
+    # would reuse.
+    settings_file = tmp_path_factory.mktemp("settings") / "settings.json"
     real_init = FileManager.__init__
 
     def init(self, *args, **kwargs):
@@ -84,6 +92,7 @@ def _no_desktop_windows(monkeypatch, tmp_path_factory):
         # Favorites, mounted volumes...); tests get an empty one unless they
         # pass `sections`, so screens don't depend on the host.
         kwargs.setdefault("sections", [])
+        kwargs.setdefault("settings_path", settings_file)
         real_init(self, *args, **kwargs)
         self.actions = _NoDesktopActions(self.actions, trash)
 

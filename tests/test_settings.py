@@ -1,0 +1,136 @@
+"""Coverage for #83: `settings.py` is pure and framework-free, like
+`favorites.py` -- driven straight for the load/save/corrupt-file logic --
+then the running app (`FileManager`, headless) for the actual restore: open
+tabs, a folder's own remembered sort, and the corrupt-file status message."""
+
+import sys
+
+from quadrafiles import FileManager
+from quadrafiles.settings import (
+    FolderView,
+    Settings,
+    _config_dir,
+    load_settings,
+    save_settings,
+    settings_path,
+)
+
+from conftest import sample_sections
+
+# --- settings.py: pure unit coverage ----------------------------------------
+
+
+def test_config_dir_follows_each_platform_own_convention(tmp_path):
+    assert _config_dir("darwin", tmp_path) == tmp_path / "Library" / "Application Support" / "quadrafiles"
+    assert _config_dir("win32", tmp_path) == tmp_path / "AppData" / "Roaming" / "quadrafiles"
+    assert _config_dir("linux", tmp_path) == tmp_path / ".config" / "quadrafiles"
+
+
+def test_settings_path_is_this_platform_own_config_dir_plus_the_filename(tmp_path):
+    assert settings_path(sys.platform, tmp_path) == _config_dir(sys.platform, tmp_path) / "settings.json"
+
+
+def test_load_settings_is_defaults_for_a_missing_file(tmp_path):
+    settings, error = load_settings(tmp_path / "settings.json")
+    assert settings == Settings()
+    assert error is None
+
+
+def test_save_then_load_roundtrips_everything(tmp_path):
+    path = tmp_path / "config" / "settings.json"  # parent doesn't exist yet
+    original = Settings(
+        tabs=["/a", "/b"],
+        active_tab=1,
+        folders={"/a": FolderView(sort_col=1, sort_reverse=True, view_mode="icons")},
+        ratio=0.3,
+        preview_ratio=0.5,
+        preview_visible=True,
+        sidebar_visible=False,
+        show_hidden=True,
+        show_extensions=False,
+    )
+
+    save_settings(original, path)
+    loaded, error = load_settings(path)
+
+    assert loaded == original
+    assert error is None
+
+
+def test_load_settings_reports_a_corrupt_file_and_falls_back_to_defaults(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    settings, error = load_settings(path)
+
+    assert settings == Settings()
+    assert error is not None
+    assert str(path) in error
+
+
+def test_load_settings_reports_a_non_object_json_file_as_corrupt(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text("[1, 2, 3]", encoding="utf-8")
+
+    settings, error = load_settings(path)
+
+    assert settings == Settings()
+    assert error is not None
+
+
+def test_save_settings_writes_atomically_leaving_no_temp_file_behind(tmp_path):
+    path = tmp_path / "settings.json"
+    save_settings(Settings(ratio=0.4), path)
+
+    assert path.exists()
+    assert list(path.parent.glob(".settings-*.tmp")) == []
+
+
+# --- the running app: open-tabs/sort restore, corrupt-file status ----------
+
+
+def test_sort_and_a_second_tab_survive_a_quit_and_restart(sample_tree, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    sections = sample_sections(sample_tree)
+    alpha = sample_tree / "alpha"
+
+    fm = FileManager(alpha, sections=sections, settings_path=settings_file)
+    fm._on_header_clicked(1)  # Size column
+    fm._new_tab(fm.cursor)  # a second tab on the same folder
+    assert len(fm.open) == 2
+    fm._request_quit()  # flushes #83's settings right away
+
+    restarted = FileManager(sections=sections, settings_path=settings_file)
+
+    assert [str(n.path) for n in restarted.open] == [str(alpha), str(alpha)]
+    assert restarted.sort_col == 1
+
+
+def test_a_corrupt_settings_file_starts_with_defaults_and_shows_a_status_message(sample_tree, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text("not json at all", encoding="utf-8")
+
+    fm = FileManager(sample_tree, sections=sample_sections(sample_tree), settings_path=settings_file)
+
+    assert "corrupt" in fm.message.lower()
+    assert fm.show_hidden is False
+    assert fm.ratio == 0.2
+
+
+def test_view_mode_and_ratios_survive_a_restart(sample_tree, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    sections = sample_sections(sample_tree)
+
+    fm = FileManager(sample_tree, sections=sections, settings_path=settings_file)
+    fm._set_view_mode("icons")
+    fm.ratio = 0.35
+    fm.preview_visible = True
+    fm._toggle_show_hidden()
+    fm._request_quit()
+
+    restarted = FileManager(sections=sections, settings_path=settings_file)
+
+    assert restarted.view_mode == "icons"
+    assert restarted.ratio == 0.35
+    assert restarted.preview_visible is True
+    assert restarted.show_hidden is True
