@@ -132,7 +132,9 @@ def _win_drive_type(root: str) -> int:
     try:
         import ctypes
 
-        return ctypes.windll.kernel32.GetDriveTypeW(root)  # type: ignore[attr-defined]
+        get_drive_type = ctypes.windll.kernel32.GetDriveTypeW  # type: ignore[attr-defined]
+        get_drive_type.restype = ctypes.c_uint
+        return get_drive_type(root)
     except Exception:
         return 0
 
@@ -210,7 +212,7 @@ def _windows_sections(home: Path) -> list[PlaceSection]:
     return [s for s in sections if s.places]
 
 
-_XDG_DIR_LINE = re.compile(r'XDG_(\w+)_DIR\s*=\s*"(.*)"')
+_XDG_DIR_LINE = re.compile(r'\s*XDG_(\w+)_DIR\s*=\s*"(.*)"')
 
 
 def _xdg_user_dirs(home: Path) -> dict[str, Path]:
@@ -220,19 +222,32 @@ def _xdg_user_dirs(home: Path) -> dict[str, Path]:
     folder names themselves (a French desktop gets `$HOME/Bureau`, not
     `$HOME/Desktop`) -- `$HOME` in the value is always this literal
     four-character token, never a real shell expansion, so a plain
-    `str.replace` round-trips it. Missing file or key means "use this
-    app's own English default", handled by the caller, not here."""
+    `str.replace` round-trips it. A commented-out override (`#
+    XDG_DESKTOP_DIR="..."`) or the file's own header comment is skipped
+    outright rather than matched -- `match` only anchors at the start of
+    the (stripped) line, it doesn't skip past a leading `#` on its own. A
+    folder xdg-user-dirs-update marks disabled (`XDG_FOO_DIR="$HOME/"`)
+    resolves right back to `home` itself, so it's dropped too: Nautilus
+    hides a user dir that's really just Home under another name. Missing
+    file or key means "use this app's own English default", handled by
+    the caller, not here."""
     dirs: dict[str, Path] = {}
     try:
         text = (home / ".config" / "user-dirs.dirs").read_text(encoding="utf-8")
     except OSError:
         return dirs
     for line in text.splitlines():
-        match = _XDG_DIR_LINE.search(line.strip())
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        match = _XDG_DIR_LINE.match(stripped)
         if match is None:
             continue
         key, value = match.groups()
-        dirs[key] = Path(value.replace("$HOME", str(home)))
+        resolved = Path(value.replace("$HOME", str(home)))
+        if resolved == home:
+            continue
+        dirs[key] = resolved
     return dirs
 
 
@@ -278,16 +293,18 @@ def _unescape_mount_field(raw: str) -> str:
     return _MOUNT_OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), raw)
 
 
-def _proc_mounts() -> list[Place]:
+def _proc_mounts(mounts_path: Path = Path("/proc/mounts")) -> list[Place]:
     """Real mounted volumes from `/proc/mounts` -- GIO's own
     `g_unix_mounts_get` reads this same file, and there's no GIO Python
     binding available off a plain `pip install quadraui`, so this parses it
     directly instead. Covers a mount point outside the per-user `/media`/
     `/run/media` directories the caller already scans (an external drive a
     different desktop environment or `udisks` mounted somewhere else, an
-    NFS/SMB share, ...)."""
+    NFS/SMB share, ...). `mounts_path` is its own seam so a test can point
+    it at a fixture file instead of monkeypatching `Path.read_text`
+    globally."""
     try:
-        text = Path("/proc/mounts").read_text(encoding="utf-8")
+        text = mounts_path.read_text(encoding="utf-8")
     except OSError:
         return []
     places: list[Place] = []
