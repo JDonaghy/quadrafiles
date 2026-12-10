@@ -132,6 +132,29 @@ def test_missing_user_dirs_file_falls_back_to_the_english_default(tmp_path):
     assert _xdg_user_dirs(home) == {}
 
 
+def test_xdg_user_dirs_ignores_commented_out_and_header_lines(tmp_path):
+    home = _home(tmp_path)
+    (home / ".config").mkdir()
+    (home / ".config" / "user-dirs.dirs").write_text(
+        "\n".join([
+            '# Format is XDG_xxx_DIR="$HOME/yyy", where yyy is a path',
+            '# XDG_DESKTOP_DIR="$HOME/Old"',
+            'XDG_DOWNLOAD_DIR="$HOME/Downloads"',
+        ])
+    )
+    dirs = _xdg_user_dirs(home)
+    assert "DESKTOP" not in dirs
+    assert "xxx" not in dirs
+    assert dirs["DOWNLOAD"] == home / "Downloads"
+
+
+def test_xdg_user_dirs_drops_a_folder_disabled_back_to_home(tmp_path):
+    home = _home(tmp_path)
+    (home / ".config").mkdir()
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/"\n')
+    assert "DESKTOP" not in _xdg_user_dirs(home)
+
+
 def test_gtk_bookmarks_are_read_and_labeled(tmp_path):
     home = _home(tmp_path)
     (home / ".config" / "gtk-3.0").mkdir(parents=True)
@@ -152,26 +175,27 @@ def test_no_bookmarks_file_means_no_bookmarks_section(tmp_path, monkeypatch):
     assert _section(_linux_sections(home), "Bookmarks") is None
 
 
-def test_proc_mounts_skips_pseudo_filesystems_and_system_prefixes(tmp_path, monkeypatch):
+def test_proc_mounts_skips_pseudo_filesystems_and_system_prefixes(tmp_path):
     real = tmp_path / "mnt" / "usb"
     real.mkdir(parents=True)
-    fake_proc_mounts = "\n".join([
+    fake_proc_mounts = tmp_path / "proc_mounts"
+    fake_proc_mounts.write_text("\n".join([
         "proc /proc proc rw 0 0",
         "tmpfs /run tmpfs rw 0 0",
         f"/dev/sdb1 {real} vfat rw 0 0",
         "/dev/sda1 / ext4 rw 0 0",
-    ])
-    monkeypatch.setattr(Path, "read_text", lambda self, **kw: fake_proc_mounts if str(self) == "/proc/mounts" else (_ for _ in ()).throw(OSError()))
+    ]))
 
-    mounts = _proc_mounts()
+    mounts = _proc_mounts(fake_proc_mounts)
     assert [p.path for p in mounts] == [real]
 
 
-def test_proc_mounts_skips_home_btrfs_subvolume(monkeypatch):
+def test_proc_mounts_skips_home_btrfs_subvolume(tmp_path):
     # Fedora Workstation's default layout: btrfs mounts `/home` as its own
     # subvolume. That shouldn't surface as a "Devices" entry next to
     # "Computer" the way GIO's own sidebar-feeding filter agrees.
-    fake_proc_mounts = "\n".join([
+    fake_proc_mounts = tmp_path / "proc_mounts"
+    fake_proc_mounts.write_text("\n".join([
         "/dev/sda1 / btrfs rw 0 0",
         "/dev/sda1 /home btrfs rw 0 0",
         "/dev/sda1 /var btrfs rw 0 0",
@@ -180,10 +204,9 @@ def test_proc_mounts_skips_home_btrfs_subvolume(monkeypatch):
         "tank/opt /opt zfs rw 0 0",
         "tank/srv /srv zfs rw 0 0",
         "tank/tmp /tmp zfs rw 0 0",
-    ])
-    monkeypatch.setattr(Path, "read_text", lambda self, **kw: fake_proc_mounts if str(self) == "/proc/mounts" else (_ for _ in ()).throw(OSError()))
+    ]))
 
-    mounts = _proc_mounts()
+    mounts = _proc_mounts(fake_proc_mounts)
     assert mounts == []
 
 
