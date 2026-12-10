@@ -32,7 +32,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, Table, TreeT
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
-from ..search import _search_of, _virtual_of, _where_text
+from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
 from . import chrome
@@ -219,7 +219,9 @@ def _tree_sort_children(children: list[Node], col: int, reverse: bool) -> list[N
     return _folders_first(_sort_children(children, col, reverse))
 
 
-def _row_list_key(folder: Node, sort_col: int, sort_reverse: bool, filter_text: str) -> tuple:
+def _row_list_key(
+    folder: Node, sort_col: int, sort_reverse: bool, filter_text: str, preserve_order: bool = False
+) -> tuple:
     """Everything `_row_list`'s result depends on, for one `folder`: `folder`
     and `folder.children` themselves (not their `id()`), so a reload --
     which `load_children` always does by replacing the whole list with a
@@ -235,8 +237,19 @@ def _row_list_key(folder: Node, sort_col: int, sort_reverse: bool, filter_text: 
     window built against one `folder`/sort/filter combination is just as
     stale as a row list built against it the moment any of these change,
     since every index in it would otherwise point at a different row than
-    before."""
-    return (folder, folder.children, sort_col, sort_reverse, filter_text)
+    before.
+
+    `preserve_order` (`search._virtual_preserves_order`, #164) is part of
+    the key too, not just an extra argument to `_row_list`: it is false for
+    every ordinary folder, and for a virtual listing it can only flip from
+    true to false, exactly once, the moment `FileManager.sort_user_set`
+    first turns on -- a transition that always itself changes `sort_col`/
+    `sort_reverse` the same frame (the header click that set it also picks
+    a column), so this never changes without `sort_col`/`sort_reverse`
+    changing right alongside it. Carried explicitly anyway rather than
+    relied on implicitly, so this key's own doc stays the single place that
+    has to reason about it."""
+    return (folder, folder.children, sort_col, sort_reverse, filter_text, preserve_order)
 
 
 def _row_list_key_matches(a: tuple, b: tuple) -> bool:
@@ -251,7 +264,9 @@ def _row_list_key_matches(a: tuple, b: tuple) -> bool:
     return a[0] is b[0] and a[1] is b[1] and a[2:] == b[2:]
 
 
-def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: str) -> list[Node]:
+def _row_list(
+    folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: str, preserve_order: bool = False
+) -> list[Node]:
     """`folder`'s children, filtered and sorted for the details table --
     memoized on `folder` itself (`Node._row_cache`, #74) so that repeating
     the same (folder, sort, filter) combination -- as happens many times a
@@ -264,13 +279,19 @@ def _row_list(folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: s
     three times for one arrow key. Correctness depends only on
     `_row_list_key`'s own doc -- there is no separate "invalidate the
     cache" call anywhere a reload/sort/filter change happens; a stale
-    entry's key just stops matching."""
-    key = _row_list_key(folder, sort_col, sort_reverse, filter_text)
+    entry's key just stops matching.
+
+    `preserve_order` (`search._virtual_preserves_order`, #164) skips the
+    `_sort_children` column re-sort entirely, keeping `folder.children` in
+    whatever order it already arrived in -- most-recently-used first for
+    Recents, by name for a tag, both decided once by `_virtual_listing_
+    worker`, never by this app-global column sort."""
+    key = _row_list_key(folder, sort_col, sort_reverse, filter_text, preserve_order)
     cached = folder._row_cache
     if cached is not None and _row_list_key_matches(cached[0], key):
         return cached[1]
     shown = _filter_children(folder.children or [], filter_text)
-    rows = _sort_children(shown, sort_col, sort_reverse)
+    rows = shown if preserve_order else _sort_children(shown, sort_col, sort_reverse)
     folder._row_cache = (key, rows)
     return rows
 
@@ -1461,7 +1482,8 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
     window_start = window_total = None
     windowed_children = children
     if is_active and total:
-        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text)
+        preserve_order = _virtual_preserves_order(folder, fm.sort_user_set)
+        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text, preserve_order)
         start, count = _grid_window(fm, key, total, selected_idx)
         if start > 0 or count < total:
             windowed_children = children[start : start + count]

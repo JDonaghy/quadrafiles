@@ -280,6 +280,7 @@ from .search import (
     _search_worker,
     _virtual_listing_worker,
     _virtual_of,
+    _virtual_preserves_order,
     _walk_matches,
     _where_text,
     default_recents_query,
@@ -1208,6 +1209,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @sort_reverse.setter
     def sort_reverse(self, value: bool) -> None:
         self.model.sort_reverse = value
+
+    @property
+    def sort_user_set(self) -> bool:
+        return self.model.sort_user_set
+
+    @sort_user_set.setter
+    def sort_user_set(self, value: bool) -> None:
+        self.model.sort_user_set = value
 
     @property
     def column_overrides(self) -> list[float | None]:
@@ -2235,8 +2244,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         Memoized per `folder` (`views.details._row_list`, #74): calling
         this twice in a row for the same folder/sort/filter -- as a single
         key press often does, once to handle the event and again to paint
-        the result -- sorts and filters at most once, not every time."""
-        return _row_list(folder, sort_col=self.sort_col, sort_reverse=self.sort_reverse, filter_text=self.filter_text)
+        the result -- sorts and filters at most once, not every time.
+
+        A Recents/tag virtual listing (`_virtual_preserves_order`, #164)
+        keeps its own run order here instead of this app-global column
+        sort, until the user actually clicks a header (`sort_user_set`)."""
+        preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
+        return _row_list(
+            folder,
+            sort_col=self.sort_col,
+            sort_reverse=self.sort_reverse,
+            filter_text=self.filter_text,
+            preserve_order=preserve_order,
+        )
 
     def _row_id(self, node: Node) -> str:
         """`node`'s own stable row id: its absolute path, the same choice
@@ -2321,7 +2341,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if not self.open or widget_id != f"fm:grid:{self.active_tab}":
             return
         folder = self.cursor
-        key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text)
+        preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
+        key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text, preserve_order)
         children = self._visible_children(folder)
         focus_idx = children.index(self.selected_file) if self.selected_file in children else None
         self.model.grid_window = (key, start, count, focus_idx)
@@ -2331,7 +2352,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         current sort if it's already the active column. `sort_col`/
         `sort_reverse` are app-global, so this re-sorts every open details
         table, not just the one the click came from -- `_details_pane`
-        applies them to every tab.
+        applies them to every tab, including a Recents/tag virtual listing
+        (`sort_user_set`, #164, `_visible_children`'s own doc) which keeps
+        its own run order right up until this first fires.
 
         The click also moves engine focus onto the table itself (it's a tab
         stop, same as a row click), so set `table_focus` here too -- the
@@ -2343,6 +2366,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         else:
             self.sort_col = col
             self.sort_reverse = False
+        self.sort_user_set = True
         self.table_focus = True
 
     def _on_column_resized(self, col: int, width: float) -> None:
@@ -2752,7 +2776,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             state.finished = True
             return
         call = runner if kind == "recents" else (lambda: runner(tag))
-        sort_key = (lambda n: -(n.mtime or 0.0)) if kind == "recents" else (lambda n: n.name.lower())
+        # `None` for Recents: `runner()` (`search._mdfind_recents` in
+        # production, a stub in tests) is the one place with access to the
+        # real ordering signal (`kMDItemLastUsedDate`, not any `Node`
+        # field), so it returns paths already in that order and
+        # `_virtual_listing_worker` keeps it rather than re-sorting.
+        sort_key = None if kind == "recents" else (lambda n: n.name.lower())
         threading.Thread(
             target=_virtual_listing_worker,
             args=(state, self.waker, call, sort_key),
@@ -3336,7 +3365,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.sections = drop_unsupported_virtual_places(
             sections,
             recents_supported=self._recents_query is not None,
-            tags_supported=self._tags_supported,
+            # Both the reader (a real Mac's xattr-backed one, not
+            # `_NullTagReader`) and the query runner (`mdfind` present) have
+            # to be available -- the reader alone would show a "Tags" row
+            # that fails the moment it's clicked (`_run_virtual_listing`'s
+            # own "no runner" branch) rather than not appearing at all.
+            tags_supported=self._tags_supported and self._tag_query is not None,
         )
 
     def _open_tag_picker(self, node: Node) -> None:
