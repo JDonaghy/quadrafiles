@@ -90,7 +90,9 @@ class Model:
 
     # Filter/sort/rename state for the active details table.
     filter_text: str = ""  # live search query; "" narrows nothing
-    sort_col: int = 0  # details column last clicked (0 Name/1 Size/2 Modified)
+    sort_col: int = 0  # details column last clicked (0 Name/1 Size/2 Modified/3 Kind) --
+    # `views.overlays._SORT_BY_COLUMNS` keeps the background context
+    # menu's own "Sort By" submenu in sync with this order
     sort_reverse: bool = False  # reversed by a second click on the same column
     sort_user_set: bool = False  # True once a header has actually been clicked (#164: lets a
     # virtual listing -- Recents/a tag -- keep its own run order under the

@@ -568,8 +568,8 @@ def _details_table_node(fm, descriptor: dict):
         fm._on_rows_requested(table_id, start, count)
         fm._after_event()
 
-    def on_context_menu(idx: int, _position: dict) -> None:
-        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx))
+    def on_context_menu(idx: int, position: dict) -> None:
+        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx), position)
         fm._after_event()
 
     def on_selection(indices: list[int]) -> None:
@@ -1583,8 +1583,8 @@ def icon_grid_table(
         fm._activate_detail(fm._row_id_for_idx(idx))
         fm._after_event()
 
-    def on_context_menu(idx: int, _position: dict) -> None:
-        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx))
+    def on_context_menu(idx: int, position: dict) -> None:
+        fm._on_row_context_menu_requested(fm._row_id_for_idx(idx), position)
         fm._after_event()
 
     return IconGrid(
