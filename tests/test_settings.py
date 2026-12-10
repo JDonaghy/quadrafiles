@@ -4,8 +4,10 @@ then the running app (`FileManager`, headless) for the actual restore: open
 tabs, a folder's own remembered sort, and the corrupt-file status message."""
 
 import sys
+import time
 
 from quadrafiles import FileManager
+from quadrafiles.app import SEARCH_WAKE, PlaceSection, VirtualPlace
 from quadrafiles.settings import (
     FolderView,
     Settings,
@@ -15,7 +17,7 @@ from quadrafiles.settings import (
     settings_path,
 )
 
-from conftest import sample_sections
+from conftest import click, find_row, sample_sections
 
 # --- settings.py: pure unit coverage ----------------------------------------
 
@@ -115,6 +117,73 @@ def test_a_corrupt_settings_file_starts_with_defaults_and_shows_a_status_message
     assert "corrupt" in fm.message.lower()
     assert fm.show_hidden is False
     assert fm.ratio == 0.2
+
+
+def test_revisiting_an_already_saved_folder_does_not_force_sort_user_set(sample_tree, tmp_path):
+    """#164 regression: arriving at a folder that already has a saved
+    `FolderView` (every real folder gets one, `_sync_settings_snapshot`'s
+    own doc) must not flip `sort_user_set` on just because an entry exists
+    -- that would make a Recents/tag listing opened right after stop
+    preserving its own run order and sort by Name instead."""
+    settings_file = tmp_path / "settings.json"
+    sections = sample_sections(sample_tree)
+    alpha = sample_tree / "alpha"
+    beta = sample_tree / "beta"
+
+    fm = FileManager(alpha, sections=sections, settings_path=settings_file)
+    assert fm.sort_user_set is False
+    fm._navigate(fm._node_for(beta))  # visit a second folder (saves one for alpha)
+    fm._go_back()  # back to alpha: restores alpha's own (unsorted) saved entry
+
+    assert fm.sort_user_set is False
+
+
+def test_revisiting_a_folder_keeps_recents_order_after_the_saved_view_restores(sample_tree, tmp_path):
+    """Same scenario as above, but through an actual Recents listing
+    (`search._virtual_preserves_order`) rather than reading the flag
+    directly."""
+    settings_file = tmp_path / "settings.json"
+    alpha = sample_tree / "alpha"
+    beta = sample_tree / "beta"
+    recents_place = VirtualPlace("Recents", "recents", "history", "↻")
+    sections = [*sample_sections(sample_tree), PlaceSection("Favorites2", (recents_place,))]
+    paths = [str(sample_tree / "readme.txt"), str(alpha / "notes.txt")]
+
+    fm = FileManager(
+        alpha,
+        sections=sections,
+        settings_path=settings_file,
+        recents_query=lambda: paths,
+    )
+    fm._navigate(fm._node_for(beta))  # visit a second folder (saves one for alpha)
+    fm._go_back()  # back to alpha: restores alpha's own saved entry
+
+    click(fm, *find_row(fm, "Recents"))
+    virtual = fm.cursor.virtual
+    assert virtual is not None
+    deadline = time.time() + 5
+    while not virtual.done:
+        assert time.time() < deadline, "virtual-listing worker never finished"
+        time.sleep(0.01)
+    fm.app.qui.waker().post(SEARCH_WAKE)
+    fm.app.step()
+
+    results = [c.name for c in fm._visible_children(fm.cursor)]
+    assert results == ["readme.txt", "notes.txt"]  # run order, not alphabetical
+
+
+def test_load_settings_ignores_a_file_with_wrong_shaped_folders(tmp_path):
+    """`folders` surviving as valid JSON but the wrong type -- a list, a
+    bare string, or a value that isn't a dict for one entry -- must be
+    ignored like any other corrupt file, not raise and crash startup."""
+    for bad in ('{"folders": [1]}', '{"folders": "x"}', '{"folders": {"/a": 1}}'):
+        path = tmp_path / "settings.json"
+        path.write_text(bad, encoding="utf-8")
+
+        settings, error = load_settings(path)
+
+        assert settings == Settings()
+        assert error is None
 
 
 def test_view_mode_and_ratios_survive_a_restart(sample_tree, tmp_path):

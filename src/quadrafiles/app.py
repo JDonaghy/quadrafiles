@@ -858,7 +858,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             view_modes=view_modes,
             sort_col=active_view.sort_col if active_view else 0,
             sort_reverse=active_view.sort_reverse if active_view else False,
-            sort_user_set=active_view is not None,
+            sort_user_set=active_view.sort_user_set if active_view else False,
             ratio=self._settings.ratio,
             preview_ratio=self._settings.preview_ratio,
             preview_visible=self._settings.preview_visible,
@@ -1572,7 +1572,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         the window's current view" posture) and for a search/virtual
         (Recents/tag) listing (`Node.path` there is the real folder/home
         underneath it, not a folder whose own sort this should ever read
-        back)."""
+        back).
+
+        Restores `sort_user_set` as remembered rather than forcing it
+        `True` (#164): `_sync_settings_snapshot` saves a `FolderView` for
+        every real folder visited, not just one the user actually sorted
+        by hand, so forcing `True` here would make Recents/tag listings
+        stop preserving their own order the moment any ordinary folder
+        got revisited -- `search._virtual_preserves_order` needs the real
+        value to tell the two cases apart."""
         if _search_of(node) is not None or _virtual_of(node) is not None:
             return
         remembered = self._settings.folders.get(str(node.path))
@@ -1580,7 +1588,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         self.model.sort_col = remembered.sort_col
         self.model.sort_reverse = remembered.sort_reverse
-        self.model.sort_user_set = True
+        self.model.sort_user_set = remembered.sort_user_set
         self.model.view_modes[self.active_tab if tab is None else tab] = remembered.view_mode
 
     def _sync_settings_snapshot(self) -> None:
@@ -1611,6 +1619,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 sort_col=self.sort_col,
                 sort_reverse=self.sort_reverse,
                 view_mode=self.view_mode,
+                sort_user_set=self.sort_user_set,
             )
 
     def _mark_settings_dirty(self) -> None:
