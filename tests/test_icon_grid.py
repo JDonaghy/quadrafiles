@@ -42,7 +42,10 @@ def test_view_menu_items_paint_as_a_checked_radio_pair(sample_tree, h):
 
     node = _menu_bar(sidebar_visible=True, preview_visible=False, has_clipboard=False, view_mode=fm.view_mode)
     menu = node.build(node.id, {})  # typed `MenuBar` node now; this is its own wire dict
-    items = next(m for m in menu["menu_bar"]["items"] if m["id"] == "menu:view")["submenu"]
+    # `i.get("id")`: the View submenu has `MenuSeparator()` entries mixed
+    # in now (#85), and a separator's own built dict carries no `"id"` key
+    # at all.
+    items = [i for i in next(m for m in menu["menu_bar"]["items"] if m["id"] == "menu:view")["submenu"] if i.get("id")]
     as_icons = next(i for i in items if i["id"] == MENU_VIEW_ICONS_ID)
     as_list = next(i for i in items if i["id"] == MENU_VIEW_LIST_ID)
     assert as_icons["checked"] is True

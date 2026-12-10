@@ -408,7 +408,10 @@ def test_edit_undo_is_disabled_with_nothing_on_the_stack(sample_tree):
         undo_label=fm._undo_label(),
         redo_label=fm._redo_label(),
     )
-    all_items = [i for menu in wire["menu_bar"]["items"] for i in menu["submenu"]]
+    # `i.get("id")`, not `i["id"]`: the Edit menu has a `MenuSeparator()`
+    # between Undo/Redo and Copy/Paste now (#85), and a separator's own
+    # built dict carries no `"id"` key at all.
+    all_items = [i for menu in wire["menu_bar"]["items"] for i in menu["submenu"] if i.get("id")]
     undo_item = next(i for i in all_items if i["id"] == MENU_EDIT_UNDO_ID)
     redo_item = next(i for i in all_items if i["id"] == MENU_EDIT_REDO_ID)
     assert undo_item["disabled"] is True
