@@ -193,6 +193,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from stat import filemode
@@ -387,6 +388,7 @@ from .views.details import (
     details_table,
     preview_leaf,
     preview_lines,
+    typeahead_match,
     unreadable_leaf,
 )
 from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
@@ -532,6 +534,16 @@ _DEFAULT_TOOLTIP_DELAY_MS = 500  # VS Code's own hover-card delay; used if `Styl
 _TOOLTIP_AUTO_DISMISS_MS = 5000
 _TOOLTIP_SHOW = "show"
 _TOOLTIP_HIDE = "hide"
+
+# Type-to-select (#73): a gap longer than this between two typed characters
+# starts a fresh buffer instead of extending the last one -- Finder/
+# Explorer's own "about a second" type-ahead window. Checked against
+# `time.monotonic()` on the next keystroke, not armed as a
+# `self.waker.post_after` timer the way the hover tooltip's delay is: there
+# is nothing to *show* when this expires, only a "was the last keystroke
+# still recent" question the next keystroke (if one ever comes) needs
+# answered -- see `_type_select`'s own doc.
+_TYPEAHEAD_TIMEOUT_S = 1.0
 
 
 # --- native chrome: divider-drag cursor --------------------------------------
@@ -1257,6 +1269,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @_tooltip_visible.setter
     def _tooltip_visible(self, value: bool) -> None:
         self.model.tooltip_visible = value
+
+    @property
+    def _typeahead_buffer(self) -> str:
+        return self.model.typeahead_buffer
+
+    @_typeahead_buffer.setter
+    def _typeahead_buffer(self, value: str) -> None:
+        self.model.typeahead_buffer = value
+
+    @property
+    def _typeahead_time(self) -> float:
+        return self.model.typeahead_time
+
+    @_typeahead_time.setter
+    def _typeahead_time(self, value: float) -> None:
+        self.model.typeahead_time = value
 
     # --- model + navigation helpers ------------------------------------------
 
@@ -2266,6 +2294,71 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.column_overrides[col] = width
         elif col == len(self.column_overrides):
             self._where_width = width  # a search tab's own Where column (#56)
+
+    def _type_select(self, char: str) -> None:
+        """Finder/Explorer type-ahead (#73): a plain printable character
+        reached `_on_key` with the details table focused -- jump the
+        selection to the first row (in the active tab's own current
+        display order, `_visible_children`) whose name starts with
+        whatever's been typed in roughly the last second, same ~1s
+        "still typing the same word" window Finder/Explorer use.
+
+        Only ever actually reached once the active folder is big enough
+        that `views.details.grid_leaf` virtualizes it (#74, `items_window`
+        set): for an ordinary folder that still fits in one window,
+        `DataTable`'s own engine-side typeahead claims every unmodified
+        printable key before `_handle` ever sees a plain `KeyPressed` for
+        one (`tests/test_detail_click.py`'s own module doc), the same way
+        it already claimed a bare `o` before #70 removed that as a
+        command. That engine-side buffer already gives ordinary (non-
+        repeating) runs the same prefix jump this method does -- the gap
+        it leaves, and the one this app has no lever to close without
+        breaking Shift/Ctrl-click multi-selection (`tests/
+        test_multi_select.py`; forcing `items_window` on for every folder
+        to disable it regresses that suite), is Explorer's own repeat-one-
+        letter-to-cycle behaviour and this ~1s window instead of the
+        engine's fixed ~500ms -- see `typeahead_match`'s own doc and this
+        issue's `BLOCKED_ON_UPSTREAM` note.
+
+        A bare space is the one character that does *not* always extend the
+        buffer: Finder/Explorer's own Space is Quick Look, a feature this
+        app hasn't built yet (`keymap.py`'s own "not landed" list), so a
+        space reaching here with nothing buffered is simply dropped rather
+        than starting a buffer of `" "` that could never usefully match a
+        name -- `_typeahead_buffer` continuing a word already in progress
+        ("big data") is the only case a space is still typed into it.
+
+        Repeating one character cycles through every row it matches
+        (Explorer's own behaviour, which plain prefix-accumulation
+        wouldn't give: a second `b` would otherwise extend the buffer to
+        `"bb"` and stop matching anything) -- detected as "the whole
+        buffer so far is this same character", in which case the buffer
+        is *not* extended; instead the search starts one row past the
+        current selection, same wraparound `typeahead_match` always uses,
+        so a third `b` advances to the next match after that one rather
+        than jumping back to the first."""
+        now = time.monotonic()
+        stale = (now - self._typeahead_time) > _TYPEAHEAD_TIMEOUT_S
+        buffer = "" if stale else self._typeahead_buffer
+        lower = char.lower()
+        if buffer == "" and lower == " ":
+            return  # reserved for Quick Look once that feature exists
+        if not self.open:
+            return
+        children = self._visible_children(self.open[self.active_tab])
+        current = children.index(self.selected_file) if self.selected_file in children else 0
+        cycling = buffer != "" and all(c == lower for c in buffer)
+        if cycling:
+            start = current + 1
+        else:
+            buffer += lower
+            start = current
+        self._typeahead_buffer = buffer
+        self._typeahead_time = now
+        idx = typeahead_match(children, buffer, start)
+        if idx is not None:
+            self.table_focus = True
+            self._set_selected_file(children[idx])
 
     def _select_detail(self, row_id: str | None) -> None:
         """A details-table row was *selected* (a single click, or Up/Down
@@ -3925,6 +4018,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # cancel is the current selection.
             if self.selected_file is not None:
                 self._set_selected_file(None)
+        elif self.table_focus and len(name) == 1:
+            # Every other single-character key this table cares about
+            # (`[`/`]`/`/`) already matched one of the `elif`s above; a
+            # letter, digit, symbol or space reaching this far is type-to-
+            # select (#73) -- see `_type_select`'s own doc, including why
+            # this branch only actually runs once the active folder is big
+            # enough to virtualize (#74) -- for an ordinary small folder
+            # the engine's own `DataTable` typeahead already claimed the
+            # key before `_handle` was ever called. Gated on `table_focus`
+            # the way Finder/Explorer's own type-ahead only jumps the list
+            # that has keyboard focus, not the sidebar.
+            self._type_select(name)
 
     def _on_accelerator(self, accel_id: str) -> None:
         """A registered global accelerator (C15, `keymap.COMMANDS`) fired --

@@ -61,7 +61,20 @@ handling, `_close_tab`'s `active_tab` bookkeeping), so `fm:accel:next_tab`/
 `fm:accel:prev_tab` below just give it a chord; `fm:accel:select_tab`
 wires the TUI column's Alt-1..9 the same way -- nine accelerator ids under
 one `Command`, since each selects a different tab rather than stepping
-one over (see that `Command`'s own doc on why its `run` is a no-op)."""
+one over (see that `Command`'s own doc on why its `run` is a no-op).
+
+No row here binds a bare letter, digit or space, and none should: every
+such key reaching `app.py`'s `_on_key` with the details table focused is
+Finder/Explorer type-to-select (#73) -- either `quadraui`'s own
+`DataTable` typeahead (an ordinary folder small enough to fit one
+window, claimed before `_handle` is ever called) or, once a folder is
+big enough to virtualize (#74), `FileManager._type_select`'s own Python
+buffer (see its own doc for why both exist) -- jumping the list to the
+first/next name starting with whatever's been typed. Same reason
+`Command.tui`'s own doc gives for never claiming a bare `Enter`/
+`Backspace` as a global accelerator here. A future command that wants
+one of those keys needs a modifier instead, or type-to-select loses the
+letter the same way the rename/filter box would lose it."""
 
 from __future__ import annotations
 
