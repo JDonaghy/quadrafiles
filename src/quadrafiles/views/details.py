@@ -690,10 +690,12 @@ def _trim_incomplete_utf8_tail(data: bytes) -> bytes:
 def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None = None) -> str:
     """"N bytes · <mime>" placeholder text, shared by a binary file's own
     inline preview line (`preview_lines`' binary branch) and an image's
-    `fallback_text` (`preview_leaf`'s image branch -- shown only if the
-    backend's own decode fails: a corrupt file, or a raster format it
-    doesn't support). `byte_count` overrides `node.size_bytes` only when
-    the caller already read a truncated sample and wants to report exactly
+    `fallback_text` (`preview_leaf`'s image branch -- shown whenever the
+    live backend can't paint real pixels in its place: a corrupt file or
+    an unsupported raster format on any backend, or -- on the TUI -- a
+    backend build/terminal that hasn't confirmed Kitty-protocol graphics
+    support). `byte_count` overrides `node.size_bytes` only when the
+    caller already read a truncated sample and wants to report exactly
     what it read, not the file's full on-disk size -- `preview_lines` is
     the only caller that ever passes it; the image branch never does, since
     it never reads the file into Python at all."""
@@ -760,12 +762,16 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     """The layout-tree leaf for the preview pane. A raster image (any
     `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
     own doc) gets a typed `quadraui.app.Image` node pointed straight at
-    the file (JDonaghy/quadraui#3090) -- a no-op on the TUI
-    (`fallback_text` paints instead, worded exactly like the binary-file
-    placeholder `preview_lines` already shows for one), but a real
-    decoded picture on every native backend. `Image` has no events of
-    its own (`quadraui::Image` is `non_interactive!`), so there is no
-    callback to wire here the way `grid_leaf`'s `IconGrid` needs one.
+    the file (JDonaghy/quadraui#3090) -- a real decoded picture on every
+    native backend, and, on the TUI, a real picture too when the live
+    terminal has confirmed Kitty-protocol graphics support (JDonaghy/
+    quadraui#2576/#3224; Kitty, Ghostty), degrading to `fallback_text`
+    (worded exactly like the binary-file placeholder `preview_lines`
+    already shows for one) on a terminal that hasn't -- this module never
+    branches on which; the backend picks per `_size_kind_placeholder`'s
+    own doc. `Image` has no events of its own (`quadraui::Image` is
+    `non_interactive!`), so there is no callback to wire here the way
+    `grid_leaf`'s `IconGrid` needs one.
     Everything else gets the existing read-only raw `text_display` of
     `preview_lines(node, capacity=capacity)`, pinned to the head of the
     file (`auto_scroll: False`, `scroll_offset: 0`) rather than its
