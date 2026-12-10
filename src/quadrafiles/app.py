@@ -283,6 +283,8 @@ from .favorites import (
     remove_favorite,
 )
 from .favorites import favorites_path as default_favorites_path
+from .settings import FolderView, Settings, load_settings, save_settings
+from .settings import settings_path as default_settings_path
 from .search import (
     SEARCH_FIELD_ACTION,
     SEARCH_RESULT_CAP,
@@ -597,6 +599,17 @@ _TOOLTIP_AUTO_DISMISS_MS = 5000
 _TOOLTIP_SHOW = "show"
 _TOOLTIP_HIDE = "hide"
 
+# Settings persistence (#83): a rapid run of changes (dragging a split
+# divider, repeated sort-column clicks) coalesces into one disk write
+# instead of one per change -- `FileManager._mark_settings_dirty` only
+# actually writes once this many seconds have passed since the last write,
+# same `time.monotonic()`-gap check the type-ahead buffer above uses rather
+# than a `self.waker.post_after` timer, since nothing has to *fire* on its
+# own: `_request_quit` always flushes whatever is still pending before the
+# run loop unwinds, so a change made right before quitting is never lost
+# waiting on this gap.
+_SETTINGS_SAVE_DEBOUNCE_S = 0.5
+
 # Type-to-select (#73): a gap longer than this between two typed characters
 # starts a fresh buffer instead of extending the last one -- Finder/
 # Explorer's own "about a second" type-ahead window. Checked against
@@ -735,10 +748,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         recents_query: Callable[[], Iterable[str]] | None | object = ...,
         tag_query: Callable[[str], Iterable[str]] | None | object = ...,
         favorites_path: Path | None = None,
+        settings_path: Path | None = None,
     ):
-        """Open on `root_path` (default: the home folder, as Finder and
-        Explorer do). `sections` overrides the host OS's own sidebar places
-        (`default_sections`) -- tests pass a fixed set. `tag_reader`
+        """Open on `root_path` (default: #83's restored tabs, if any were
+        persisted and still exist, else the home folder, as Finder and
+        Explorer do -- see `_restore_tabs`). `sections` overrides the host
+        OS's own sidebar places (`default_sections`) -- tests pass a fixed
+        set. `tag_reader`
         overrides `TAG_READER` (#54) -- a test passes its own stub, since
         there is no real Finder xattr to read on the box the suite runs
         on; a real run never passes one, picking up the host's own
@@ -756,7 +772,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         lives (`favorites.favorites_path`) -- a test points it at a tmp
         file instead of the real `~/.config/quadrafiles/favorites.json`,
         same seam `places._proc_mounts`'s own `mounts_path` parameter is
-        for."""
+        for. `settings_path` (#83) is this same seam for the persisted
+        tabs/sort/view/layout settings file (`settings.settings_path`) --
+        a test points it at a tmp file so a run of this suite never reads
+        or writes this machine's own real settings."""
         self._spotlight = default_spotlight() if spotlight is ... else spotlight
         self._recents_query = default_recents_query() if recents_query is ... else recents_query
         self._tag_query = default_tag_query() if tag_query is ... else tag_query
@@ -790,7 +809,39 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # already has for the trash confirm.
         self._get_info_target: Node | None = None  # always single -- #48's multi Get Info has no Tags… button
         self._roots: dict[str, Node] = {}  # filesystem anchor -> its model root (see `_node_for`)
-        self.root = self._node_for(root_path or Path.home())  # the start folder
+        # #83: loaded before any `_node_for` call below, so a restored
+        # `show_hidden` is already in effect for the very first listing
+        # each restored (or freshly opened) tab reads -- `_node_for`'s own
+        # doc on why it falls back to `self._settings.show_hidden` rather
+        # than `self.model.show_hidden` the one time it is called before
+        # `self.model` exists to hold that flag at all. Never written back
+        # out directly: every field on it is kept in sync with the live
+        # state it mirrors by `_sync_settings_snapshot`, called from
+        # `_mark_settings_dirty` on every change that should outlive this
+        # session, and only ever read back from disk here, at startup.
+        self._settings_path = settings_path if settings_path is not None else default_settings_path()
+        restored_settings, settings_error = load_settings(self._settings_path)
+        self._settings: Settings = restored_settings
+        self._settings_dirty = False
+        self._settings_last_save = 0.0
+        # `root_path is None` is this app's own "no PATH argument" --
+        # restore #83's persisted tabs only then; an explicit PATH always
+        # wins, Explorer/Finder's own "a path on the command line beats
+        # whatever was open last time" convention. Each restored tab still
+        # gets its own folder's remembered sort/view below (`folders`
+        # isn't gated on `root_path` -- a folder opened by an explicit
+        # PATH argument still gets its own remembered view if it has one).
+        open_nodes = self._restore_tabs() if root_path is None else []
+        if open_nodes:
+            active_tab = min(max(self._settings.active_tab, 0), len(open_nodes) - 1)
+        else:
+            open_nodes = [self._node_for(root_path or Path.home())]
+            active_tab = 0
+        self.root = open_nodes[0]  # the start folder -- `tests/test_hot_reload.py`'s own single-tab shorthand
+        view_modes = [
+            self._settings.folders.get(str(node.path), FolderView()).view_mode for node in open_nodes
+        ]
+        active_view = self._settings.folders.get(str(open_nodes[active_tab].path))
         self.height = height
         # Everything `render`/`_handle` push back and forth every frame --
         # tabs (with their own Back/Forward history), selection/focus,
@@ -799,12 +850,34 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # below (grouped the same way `Model`'s own fields are) forward
         # `self.<name>` reads/writes onto it, so the rest of this class and
         # `ops.py` keep spelling them the same way they always did.
-        self.model = Model(open=[self.root], back=[[]], forward=[[]])
-        # The start folder's own load was already attempted; surface a
-        # failure right away rather than leaving the list looking like an
-        # ordinary empty folder with no explanation -- e.g. macOS blocking a
-        # sandboxed terminal's access to `~/Documents`.
-        self._report_load_error(self.root)
+        self.model = Model(
+            open=open_nodes,
+            back=[[] for _ in open_nodes],
+            forward=[[] for _ in open_nodes],
+            active_tab=active_tab,
+            view_modes=view_modes,
+            sort_col=active_view.sort_col if active_view else 0,
+            sort_reverse=active_view.sort_reverse if active_view else False,
+            sort_user_set=active_view is not None,
+            ratio=self._settings.ratio,
+            preview_ratio=self._settings.preview_ratio,
+            preview_visible=self._settings.preview_visible,
+            show_hidden=self._settings.show_hidden,
+            show_extensions=self._settings.show_extensions,
+        )
+        # Every restored (or freshly opened) tab's own load was already
+        # attempted above; surfacing a failure right away (rather than
+        # leaving the list looking like an ordinary empty folder with no
+        # explanation -- e.g. macOS blocking a sandboxed terminal's access
+        # to `~/Documents`) needs `self.message`, which needs `self.model`
+        # to exist -- deferred from the loop above to right here. A
+        # corrupt settings file (`settings_error`) is the rarer case, so a
+        # real load error on top of it still wins the one status line
+        # either can show.
+        for node in open_nodes:
+            self._report_load_error(node)
+        if settings_error and not self.message:
+            self.message = settings_error
 
         # Which node(s) the currently open confirm dialog / context menu is
         # for, so the `MessageDialogResolved` / `ContextMenuItemActivated`
@@ -872,8 +945,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # "no override yet, go by viewport width alone" -- see that
         # property's own doc. Viewport-derived ("infrastructure") state,
         # same carve-out `model.py`'s own doc gives `_line_height`/
-        # `_viewport_height` below, not a `Model` field.
-        self._sidebar_override: bool | None = None
+        # `_viewport_height` below, not a `Model` field -- but still one of
+        # #83's persisted settings (`Settings.sidebar_visible`, the same
+        # tri-state), restored here rather than left at `None` every run.
+        self._sidebar_override: bool | None = self._settings.sidebar_visible
         # `_tree_capacity` needs these, but `_render` -- which calls it --
         # cannot query them live: `App`'s constructor below renders frame 0
         # synchronously, before `self.app` itself exists to query, and
@@ -1059,6 +1134,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def active_tab(self, value: int) -> None:
         self.model.active_tab = value
         self._focus_grid()
+        self._mark_settings_dirty()
 
     def _grid_widget_id(self, tab: int) -> str:
         """`tab`'s own grid widget id -- `fm:grid:<tab>` for the list view
@@ -1183,6 +1259,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @ratio.setter
     def ratio(self, value: float) -> None:
         self.model.ratio = value
+        self._mark_settings_dirty()
 
     @property
     def preview_ratio(self) -> float:
@@ -1191,6 +1268,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @preview_ratio.setter
     def preview_ratio(self, value: float) -> None:
         self.model.preview_ratio = value
+        self._mark_settings_dirty()
 
     @property
     def preview_visible(self) -> bool:
@@ -1199,6 +1277,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @preview_visible.setter
     def preview_visible(self, value: bool) -> None:
         self.model.preview_visible = value
+        self._mark_settings_dirty()
 
     @property
     def quick_look_open(self) -> bool:
@@ -1231,6 +1310,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @sidebar_visible.setter
     def sidebar_visible(self, value: bool) -> None:
         self._sidebar_override = value
+        self._mark_settings_dirty()
 
     @property
     def filter_text(self) -> str:
@@ -1247,6 +1327,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @sort_col.setter
     def sort_col(self, value: int) -> None:
         self.model.sort_col = value
+        self._mark_settings_dirty()
 
     @property
     def sort_reverse(self) -> bool:
@@ -1255,6 +1336,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @sort_reverse.setter
     def sort_reverse(self, value: bool) -> None:
         self.model.sort_reverse = value
+        self._mark_settings_dirty()
 
     @property
     def sort_user_set(self) -> bool:
@@ -1263,6 +1345,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @sort_user_set.setter
     def sort_user_set(self, value: bool) -> None:
         self.model.sort_user_set = value
+        self._mark_settings_dirty()
 
     @property
     def column_overrides(self) -> list[float | None]:
@@ -1333,6 +1416,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @show_hidden.setter
     def show_hidden(self, value: bool) -> None:
         self.model.show_hidden = value
+        self._mark_settings_dirty()
 
     @property
     def show_extensions(self) -> bool:
@@ -1341,6 +1425,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @show_extensions.setter
     def show_extensions(self, value: bool) -> None:
         self.model.show_extensions = value
+        self._mark_settings_dirty()
 
     @property
     def view_mode(self) -> str:
@@ -1352,6 +1437,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @view_mode.setter
     def view_mode(self, value: str) -> None:
         self.model.view_modes[self.active_tab] = value
+        self._mark_settings_dirty()
 
     @property
     def message(self) -> str:
@@ -1421,14 +1507,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         dotfile named on the command line) gets a node of its own that its
         parent's listing still doesn't show.
 
-        `self.model` doesn't exist yet the one time `__init__` calls this
-        itself (`self.root = self._node_for(...)`, building the very node
-        `Model(open=[self.root], ...)` needs) -- `self.show_hidden` would
-        raise reaching for it then, so `show_hidden` below falls back to
-        `Model.show_hidden`'s own default (`False`) rather than the live
-        property, same value either way since nothing can have toggled it
-        before the instance exists to toggle."""
-        show_hidden = self.model.show_hidden if hasattr(self, "model") else False
+        `self.model` doesn't exist yet the few times `__init__` calls this
+        itself, building the very nodes `Model(open=open_nodes, ...)`
+        needs -- `self.show_hidden` would raise reaching for it then, so
+        `show_hidden` below falls back to `self._settings.show_hidden`
+        (#83's own restored value, already loaded by the time any of
+        those calls run -- same default, `False`, on a fresh `Settings()`
+        as `Model.show_hidden`'s own, so this is the same fallback it
+        always was for a run with nothing persisted yet)."""
+        show_hidden = self.model.show_hidden if hasattr(self, "model") else self._settings.show_hidden
         path = Path(os.path.abspath(path))
         anchor = path.anchor or os.sep
         node = self._roots.get(anchor)
@@ -1444,6 +1531,112 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             node = match
         ensure_loaded(node, show_hidden=show_hidden)
         return node
+
+    def _restore_tabs(self) -> list[Node]:
+        """#83's persisted `Settings.tabs`, resolved back into real nodes --
+        only called from `__init__` with no `root_path` argument. A path
+        that no longer exists (an unmounted drive, a deleted folder) is
+        dropped rather than shown as a dead tab, same "degrades to not
+        shown" rule `favorites.load_favorites` already applies to a
+        pinned folder that is gone; an empty result (nothing persisted
+        yet, or every persisted tab is gone now) is exactly "nothing to
+        restore" to `__init__`'s own caller, which falls back to the home
+        folder the same way a fresh run always has."""
+        nodes = []
+        for raw in self._settings.tabs:
+            path = Path(raw)
+            if path.is_dir():
+                nodes.append(self._node_for(path))
+        return nodes
+
+    def _apply_folder_view(self, node: Node, tab: int | None = None) -> None:
+        """#83's per-folder sort/view memory: if `node` (just navigated to,
+        `_navigate`'s own call, or just opened in a new tab, `_new_tab`'s
+        own call) has a remembered `FolderView`, restore it -- the same
+        "sort_col`/`sort_reverse` are app-global" contract
+        `_on_header_clicked` already documents, just driven by arriving at
+        a folder instead of a header click; `view_mode` only touches `tab`
+        (default: the active tab -- `_navigate` never changes which tab is
+        active, so it never passes one; `_new_tab` passes the new tab's
+        own index, since this must run *before* `active_tab` actually
+        moves there -- see that method's own doc on why the order
+        matters). Mutates `self.model` directly rather than through the
+        `sort_col`/`sort_reverse`/`view_mode` properties: those each mark
+        #83's settings dirty on every write, which would otherwise
+        re-snapshot this exact folder's own remembered entry right back
+        onto itself -- harmless, but pointless -- before the caller's own
+        `_mark_settings_dirty` (or the `active_tab` setter's) runs once,
+        for real, right after. A no-op for a folder with no remembered
+        entry (every table keeps whatever sort/view it already had --
+        Finder's own "a folder visited for the first time just inherits
+        the window's current view" posture) and for a search/virtual
+        (Recents/tag) listing (`Node.path` there is the real folder/home
+        underneath it, not a folder whose own sort this should ever read
+        back)."""
+        if _search_of(node) is not None or _virtual_of(node) is not None:
+            return
+        remembered = self._settings.folders.get(str(node.path))
+        if remembered is None:
+            return
+        self.model.sort_col = remembered.sort_col
+        self.model.sort_reverse = remembered.sort_reverse
+        self.model.sort_user_set = True
+        self.model.view_modes[self.active_tab if tab is None else tab] = remembered.view_mode
+
+    def _sync_settings_snapshot(self) -> None:
+        """Brings `self._settings` up to date with the live state #83 asks
+        it to persist, right before `_mark_settings_dirty` saves it (or
+        `_flush_settings` writes it back out). A search/virtual (Recents/
+        tag) tab persists as the real folder underneath it instead of
+        itself (`Node.path` is the search/listing's own root either way,
+        `_open_virtual_place`/`_search_live`'s own doc) -- restoring one
+        just reopens that folder, dropping the live search/listing rather
+        than trying to resurrect it. The active tab's own folder is the
+        only one whose sort/view gets recorded here: `sort_col`/
+        `sort_reverse` are app-global (`_on_header_clicked`'s own doc), so
+        there is only ever one folder's worth of sort state to remember
+        at a time, and a background tab's `view_mode` already persists
+        this same way the moment it was *this* session's active tab."""
+        self._settings.tabs = [str(node.path) for node in self.open]
+        self._settings.active_tab = self.active_tab
+        self._settings.ratio = self.ratio
+        self._settings.preview_ratio = self.preview_ratio
+        self._settings.preview_visible = self.preview_visible
+        self._settings.sidebar_visible = self._sidebar_override
+        self._settings.show_hidden = self.show_hidden
+        self._settings.show_extensions = self.show_extensions
+        folder = self.cursor
+        if _search_of(folder) is None and _virtual_of(folder) is None:
+            self._settings.folders[str(folder.path)] = FolderView(
+                sort_col=self.sort_col,
+                sort_reverse=self.sort_reverse,
+                view_mode=self.view_mode,
+            )
+
+    def _mark_settings_dirty(self) -> None:
+        """Called from every setter/mutator below that touches a piece of
+        #83's persisted state: snapshots it into `self._settings` right
+        away (so a read of `self._settings` is never stale, even between
+        writes) and writes it to disk unless the last write was too
+        recent (`_SETTINGS_SAVE_DEBOUNCE_S`'s own doc) -- `_request_quit`
+        unconditionally flushes whatever this skipped before the run loop
+        actually unwinds, so nothing made right before quitting is lost
+        waiting on this gap."""
+        self._sync_settings_snapshot()
+        self._settings_dirty = True
+        if time.monotonic() - self._settings_last_save >= _SETTINGS_SAVE_DEBOUNCE_S:
+            self._flush_settings()
+
+    def _flush_settings(self) -> None:
+        """Writes `self._settings` to disk right now, unconditionally --
+        `_mark_settings_dirty`'s own debounce gate already decided this is
+        due; `_request_quit` calls this directly to bypass that gate
+        instead. A no-op while nothing has changed since the last write."""
+        if not self._settings_dirty:
+            return
+        save_settings(self._settings, self._settings_path)
+        self._settings_dirty = False
+        self._settings_last_save = time.monotonic()
 
     @property
     def cursor(self) -> Node:
@@ -1529,6 +1722,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.open[self.active_tab] = node
         self.column_focus_depth = _DEEPEST_COLUMN_DEPTH
         self._set_selected_file(select)
+        self._apply_folder_view(node)
+        self._mark_settings_dirty()
 
     def _go_back(self) -> None:
         stack = self.back[self.active_tab]
@@ -1580,6 +1775,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.back.insert(at, [])
         self.forward.insert(at, [])
         self.model.view_modes.insert(at, "list")
+        self._apply_folder_view(node, tab=at)  # before `active_tab` moves -- see that method's own doc
         self.active_tab = at
         self._set_selected_file(None)
         self.table_focus = True
@@ -2005,7 +2201,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._cancel_listings_in([self.open[index], *self.back[index], *self.forward[index]])
         del self.open[index], self.back[index], self.forward[index], self.model.view_modes[index]
         if self.active_tab > index or self.active_tab >= len(self.open):
-            self.active_tab = max(0, self.active_tab - 1)
+            self.active_tab = max(0, self.active_tab - 1)  # setter already marks #83's settings dirty
+        else:
+            self._mark_settings_dirty()  # the closed tab still has to drop out of the persisted list
 
     def _reorder_tabs(self, from_index: int, to_index: int) -> None:
         """`chrome.tab_bar`'s own `on_reorder`: a tab drag completed
@@ -2055,8 +2253,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         run loop to unwind. `_handle` cannot raise `_Quit` mid-dispatch (a
         handler runs inside the engine's own borrow), so this only records
         the intent; `_after_event` is what actually raises it, once
-        `self._real_run` is set (`_wrap_quit`'s own doc)."""
+        `self._real_run` is set (`_wrap_quit`'s own doc). Also flushes #83's
+        settings right away, bypassing `_mark_settings_dirty`'s own
+        debounce gate -- whatever changed right before this fires must
+        not wait on it with no later event left to flush it for real."""
         self._quit_requested = True
+        self._flush_settings()
 
     def _show_help(self) -> None:
         """F1 (`fm:accel:help`): a modal `message_dialog` listing every

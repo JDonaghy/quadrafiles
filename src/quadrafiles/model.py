@@ -89,13 +89,17 @@ class Model:
     # back).
     quick_look_open: bool = False
 
-    # Layout ratios/visibility. Sidebar visibility itself isn't a field
-    # here: `FileManager.sidebar_visible` is viewport-derived (auto-hide
-    # below ~100 columns) until the user actually toggles it, a third
-    # "no override yet" state this dataclass's plain `bool` fields can't
-    # represent -- see that property's own doc. `ratio` (the width *that*
-    # pane gets while shown) still belongs here; it's unaffected either
-    # way.
+    # Layout ratios/visibility -- all four persist across a restart (#83,
+    # `settings.Settings`/`FileManager._sync_settings_snapshot`). Sidebar
+    # visibility itself isn't a field here: `FileManager.sidebar_visible`
+    # is viewport-derived (auto-hide below ~100 columns) until the user
+    # actually toggles it, a third "no override yet" state this
+    # dataclass's plain `bool` fields can't represent -- see that
+    # property's own doc; its own override (`FileManager.
+    # _sidebar_override`) is what #83 persists instead
+    # (`settings.Settings.sidebar_visible`, the same tri-state). `ratio`
+    # (the width *that* pane gets while shown) still belongs here; it's
+    # unaffected either way.
     ratio: float = 0.2  # sidebar width fraction
     preview_ratio: float = 0.65  # details-vs-preview width fraction, within the body's second pane
     preview_visible: bool = False  # `p`/header-×/View menu toggle; preview_ratio is kept either way
@@ -110,6 +114,13 @@ class Model:
     # virtual listing -- Recents/a tag -- keep its own run order under the
     # default (0, False) sort until then, rather than reading that default
     # as an explicit "sort by Name" the user asked for)
+    # All three are app-global (`FileManager._on_header_clicked`'s own
+    # doc), so there is only ever one folder's worth of sort to remember
+    # at a time -- #83 records it against whichever folder is active when
+    # it changes (`settings.FolderView.sort_col`/`sort_reverse`,
+    # `FileManager._sync_settings_snapshot`) and restores it from there on
+    # arrival at that same folder (`FileManager._apply_folder_view`), not
+    # on arrival at any other.
     column_overrides: list[float | None] = field(default_factory=lambda: [None, None, None, None])
     # None | "filter" | "rename" | "search" | "goto": which box is open --
     # the bottom panel for the first three, the address bar's own crumbs
@@ -179,8 +190,12 @@ class Model:
     # (`FileManager._toggle_show_hidden`). `show_extensions` only affects
     # the details table's own Name cell (`views.details.details_table`);
     # off, a name's extension is hidden unless a sibling would otherwise
-    # display identically. Neither persists across a restart yet -- both
-    # are per-session until settings persistence lands.
+    # display identically. Both persist across a restart (#83,
+    # `settings.Settings.show_hidden`/`show_extensions`,
+    # `FileManager._mark_settings_dirty`) -- restored once, at startup,
+    # into the `Model(show_hidden=..., show_extensions=...)` constructor
+    # call, same as every other field below with its own `settings.py`
+    # counterpart.
     show_hidden: bool = False
     show_extensions: bool = True
 
@@ -197,7 +212,13 @@ class Model:
     # -- unlike `show_hidden`/`show_extensions`, which stay global since
     # the View menu's own Hidden Files/Extensions items aren't per-tab.
     # Switching one tab's mode (the View menu, or Cmd/Ctrl-1..4) never
-    # touches any other open tab's.
+    # touches any other open tab's. Also one piece of #83's own per-folder
+    # "View Options" memory: whichever tab is active when a mode switch
+    # fires gets recorded against *that folder's own path*
+    # (`settings.FolderView.view_mode`, `FileManager._sync_settings_snapshot`)
+    # and restored from there the next time any tab navigates back onto
+    # it (`FileManager._apply_folder_view`), not restored onto every
+    # other open tab the way `show_hidden`/`show_extensions` are.
     view_modes: list[str] = field(default_factory=lambda: ["list"])
 
     # Which Miller column (#50) holds real engine focus while `view_mode`
