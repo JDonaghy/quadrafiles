@@ -1,10 +1,12 @@
 """T3 black-box tests: the read-only preview pane -- selecting a file in a
 details table shows its content (text), a real decoded picture (a raster
-image, native backends only -- the TUI shows the same size/type
-placeholder a binary file gets), or that same placeholder (a binary file,
-or an image quadraui's own decoder can't handle) in the third (preview)
-region of the frame, driven headlessly through `FileManager.step` exactly
-like the other feature tranches' tests."""
+image -- native backends always, the TUI too on a terminal that has
+confirmed Kitty-protocol graphics support; the headless test backend this
+suite drives never has, so it always gets the same size/type placeholder
+a binary file gets), or that same placeholder (a binary file, or an image
+quadraui's own decoder can't handle) in the third (preview) region of the
+frame, driven headlessly through `FileManager.step` exactly like the
+other feature tranches' tests."""
 
 import os
 import struct
@@ -77,10 +79,12 @@ def test_selecting_a_binary_file_shows_a_size_and_type_placeholder(sample_tree):
 
 def test_selecting_a_valid_image_builds_a_real_image_leaf(sample_tree):
     """A real, decodable raster image routes to `preview_leaf`'s `image`
-    branch -- a no-op on the headless TUI backend (nothing but
-    `fallback_text` ever paints there for an `image` leaf, so there's no
-    pixel to assert on), but a real decoded picture on every native
-    backend. Checked on the built leaf itself rather than the screen."""
+    branch -- a no-op on the headless test backend this suite drives
+    (nothing but `fallback_text` ever paints there for an `image` leaf,
+    since it never confirms Kitty-protocol graphics support the way a
+    real terminal can; see `preview_leaf`'s own doc), but a real decoded
+    picture on every native backend, and on a real Kitty-capable TUI.
+    Checked on the built leaf itself rather than the screen."""
     png_path = sample_tree / "photo.png"
     _write_tiny_png(png_path)
     fm = FileManager(sample_tree)
