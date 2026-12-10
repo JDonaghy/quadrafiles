@@ -7,15 +7,28 @@ own existing coverage (the toast, a multi-row trash) lives in
 `test_actions.py`/`test_multi_select.py`; this file is the rest of the
 table the issue adds."""
 
+import pytest
 from conftest import activate_child as _activate_child
 
-from quadrafiles import FileManager
-from quadrafiles.app import ENTER_KEY, _key_event
+from quadrafiles import FileManager, ops
+from quadrafiles.app import (
+    DELETE_KEY,
+    ENTER_KEY,
+    MENU_EDIT_REDO_ID,
+    MENU_EDIT_UNDO_ID,
+    UNDO_SUPPORTED,
+    _key_event,
+)
+from quadrafiles.views.chrome import _menu_bar as _chrome_menu_bar
 
 F2_KEY = {"Named": {"F": 2}}
 BACKSPACE_KEY = {"Named": "Backspace"}
 ESCAPE_KEY = {"Named": "Escape"}
 TAB_KEY = {"Named": "Tab"}
+
+needs_undo = pytest.mark.skipif(
+    not UNDO_SUPPORTED, reason="no programmatic trash restore on this host (macOS)"
+)
 
 
 def _char_event(ch: str) -> dict:
@@ -57,6 +70,15 @@ def _alt(char: str) -> dict:
             "repeat": False,
         }
     }
+
+
+def _menu_bar_wire(**kwargs) -> dict:
+    """`_menu_bar(**kwargs)`'s own wire dict -- the same direct-call
+    pattern `test_menu_bar.py`'s own helper of the same name builds, for
+    checking a rendered item's `"disabled"` rather than the private
+    `_undo_label()`/`_redo_label()` getters alone."""
+    node = _chrome_menu_bar(**kwargs)
+    return node.build(node.id, {})
 
 
 def _names(fm: FileManager) -> list[str]:
@@ -176,6 +198,22 @@ def test_undo_duplicate_removes_the_copy(sample_tree):
     assert (sample_tree / "readme.txt").exists(), "the original must survive Undo Duplicate"
 
 
+@needs_undo
+def test_redo_duplicate_recreates_the_copy(sample_tree):
+    (sample_tree / "readme.txt").write_text("hello")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_accel("fm:accel:duplicate"))
+    _undo(fm)
+    assert "readme copy.txt" not in _names(fm)
+
+    _redo(fm)
+
+    assert "readme copy.txt" in _names(fm)
+    assert (sample_tree / "readme copy.txt").exists()
+
+
 # --- Paste ---------------------------------------------------------------------
 
 
@@ -194,6 +232,139 @@ def test_undo_paste_removes_the_pasted_copy(sample_tree):
     assert not (sample_tree / "alpha" / "readme.txt").exists()
     assert "readme.txt" not in _names(fm)
     assert (sample_tree / "readme.txt").exists(), "the original copy source must survive"
+
+
+@needs_undo
+def test_redo_paste_recreates_the_pasted_copy(sample_tree):
+    (sample_tree / "readme.txt").write_text("hello")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    fm._copy(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+    fm.step(_accel("fm:accel:paste_cmd"))
+    _undo(fm)
+    assert not (sample_tree / "alpha" / "readme.txt").exists()
+
+    _redo(fm)
+
+    assert (sample_tree / "alpha" / "readme.txt").exists()
+    assert "readme.txt" in _names(fm)
+
+
+# --- Move to Trash, through the Undo/Redo stack ------------------------------
+# (the toast's own one-shot Undo button is covered in `test_actions.py`/
+# `test_multi_select.py`; this is the same stack reached from Edit > Undo/
+# Redo or Ctrl-Z/Ctrl-Y instead, after the toast itself is long gone.)
+
+
+@needs_undo
+def test_undo_move_to_trash_restores_the_file(sample_tree):
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_key_event(DELETE_KEY))
+    fm.step(_key_event(ENTER_KEY))  # the confirm dialog's default "Delete" button
+    assert "readme.txt" not in _names(fm)
+
+    _undo(fm)
+
+    assert "readme.txt" in _names(fm)
+    assert (sample_tree / "readme.txt").exists()
+
+
+@needs_undo
+def test_redo_move_to_trash_trashes_it_again(sample_tree):
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_key_event(DELETE_KEY))
+    fm.step(_key_event(ENTER_KEY))
+    _undo(fm)
+    assert "readme.txt" in _names(fm)
+
+    _redo(fm)
+
+    assert "readme.txt" not in _names(fm)
+    assert not (sample_tree / "readme.txt").exists()
+
+
+def test_undo_move_to_trash_shows_cant_undo_dialog_when_undo_not_supported(sample_tree, monkeypatch):
+    """The macOS case `UNDO_SUPPORTED` gates: `restore_from_trash` has no
+    programmatic trash listing to work from there, so Undo must show a
+    dialog, not raise inside the event pump."""
+    monkeypatch.setattr(ops, "UNDO_SUPPORTED", False)
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_key_event(DELETE_KEY))
+    fm.step(_key_event(ENTER_KEY))
+    assert "readme.txt" not in _names(fm)
+
+    _undo(fm)
+
+    assert "Can't Undo Move to Trash" in fm.app.screen()
+    assert "readme.txt" not in _names(fm)
+    assert fm.undo_stack == []
+
+
+def test_redo_new_folder_shows_cant_redo_dialog_when_undo_not_supported(sample_tree, monkeypatch):
+    """`_redo_create_many` calls the same `restore_from_trash` `_undo_trash`
+    does, so it needs the same macOS gate -- Redo after undoing New Folder/
+    Duplicate/Paste must show a dialog there too, not queue a restore that
+    fails inside the event pump."""
+    monkeypatch.setattr(ops, "UNDO_SUPPORTED", False)
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    fm.step(_accel("fm:accel:new_folder_cmd"))
+    fm.step(_key_event(ESCAPE_KEY))
+    _undo(fm)  # trashing itself works on every host; only the restore doesn't
+    assert not (sample_tree / "untitled folder").exists()
+
+    _redo(fm)
+
+    assert "Can't Redo New Folder" in fm.app.screen()
+    assert "untitled folder" not in _names(fm)
+    assert fm.redo_stack == []
+
+
+@needs_undo
+def test_undo_move_to_trash_is_dropped_if_the_original_path_is_occupied_again(sample_tree):
+    """The issue's "an undo whose precondition no longer holds shows a
+    dialog and is dropped" rule, for a trash-backed undo: something else
+    (an external process, a hand restore) lands at the original path
+    between the trash and the Undo."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_key_event(DELETE_KEY))
+    fm.step(_key_event(ENTER_KEY))
+    assert "readme.txt" not in _names(fm)
+    (sample_tree / "readme.txt").write_text("a different file landed here since")
+
+    _undo(fm)
+
+    assert "Can't Undo Move to Trash" in fm.app.screen()
+    assert fm.undo_stack == []
+    assert (sample_tree / "readme.txt").read_text() == "a different file landed here since"
+
+
+@needs_undo
+def test_redo_move_to_trash_is_dropped_if_the_restored_file_vanished_again(sample_tree):
+    """Same rule, the other direction: the file Undo just restored is gone
+    again (deleted externally, moved) before Redo re-trashes it."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+    fm.step(_key_event(DELETE_KEY))
+    fm.step(_key_event(ENTER_KEY))
+    _undo(fm)
+    assert (sample_tree / "readme.txt").exists()
+    (sample_tree / "readme.txt").unlink()
+
+    _redo(fm)
+
+    assert "Can't Redo Move to Trash" in fm.app.screen()
+    assert fm.redo_stack == []
 
 
 # --- Edit menu -----------------------------------------------------------------
@@ -226,3 +397,40 @@ def test_edit_undo_is_disabled_with_nothing_on_the_stack(sample_tree):
     fm = FileManager(sample_tree)
     assert fm._undo_label() is None
     assert fm._redo_label() is None
+
+    # The rendered Edit menu item itself, not just the private label getter
+    # those two assertions above already cover -- `_menu_bar_wire`'s own
+    # pattern from `test_menu_bar.py`'s "Paste is disabled" test.
+    wire = _menu_bar_wire(
+        sidebar_visible=fm.sidebar_visible,
+        preview_visible=fm.preview_visible,
+        has_clipboard=bool(fm._clipboard),
+        undo_label=fm._undo_label(),
+        redo_label=fm._redo_label(),
+    )
+    all_items = [i for menu in wire["menu_bar"]["items"] for i in menu["submenu"]]
+    undo_item = next(i for i in all_items if i["id"] == MENU_EDIT_UNDO_ID)
+    redo_item = next(i for i in all_items if i["id"] == MENU_EDIT_REDO_ID)
+    assert undo_item["disabled"] is True
+    assert redo_item["disabled"] is True
+
+
+# --- Real keyboard chords -------------------------------------------------
+
+
+def test_ctrl_y_redoes_a_rename(sample_tree, h):
+    """A real `ctrl+y` `KeyPressed`, not the synthetic `Accelerator` event
+    `_redo()` uses above -- the registered chord itself has to be `ctrl+y`
+    off a mac-native build (this suite's own TUI context), not whatever the
+    universal `Redo` `KeyBinding` resolves to there (Ctrl+Shift+Z)."""
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+    _rename(fm, "readme.txt", "renamed.txt")
+    _undo(fm)
+    assert "readme.txt" in _names(fm)
+
+    ui.press("y", ctrl=True)
+
+    assert "renamed.txt" in _names(fm)
+    assert (sample_tree / "renamed.txt").exists()

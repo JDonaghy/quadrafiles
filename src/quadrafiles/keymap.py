@@ -53,9 +53,11 @@ Quick Look, Select All, Cut, opening the menu bar itself rather than a
 row's context menu) are simply absent here, not wired to an inert chord --
 see the issue's own "Commands whose feature has not landed yet" rule.
 "Redo" is *not* on that list any more either: `fm:accel:redo` below gives
-it the universal `Redo` `KeyBinding`, the same "resolves to the host's own
-convention" promise `fm:accel:undo`'s own `Undo` already keeps -- #78's
-own "Identical; Ctrl-Z / Ctrl-Y on every host OS" TUI-degradation note.
+it the universal `Redo` `KeyBinding` on MAC (Finder's own Cmd-Shift-Z,
+matching `fm:accel:undo`'s own `Undo` there) but a literal `ctrl+y` on
+WIN_LINUX/TUI, since the universal variant resolves to Ctrl-Shift-Z off a
+native backend too -- not the Ctrl-Y every other app, and this app's own
+TUI column, actually use.
 "Go to Folder" (#76) is *not* on that list any more: `fm:accel:goto_folder`
 below gives it Finder's own Cmd-Shift-G on a mac-native build, Explorer's
 own address-bar chord (Ctrl-L) off it -- the TUI column uses the same
@@ -139,7 +141,13 @@ _UNIVERSAL_DISPLAY = {
     "Find": "Ctrl+F",
     "Close": "Ctrl+W",
     "Undo": "Ctrl+Z",
-    "Redo": "Ctrl+Y",
+    # The universal `Redo` `KeyBinding` itself resolves to Ctrl+Shift+Z off
+    # a native backend (`<C-S-z>` in quadraui's own `accelerator.rs`), not
+    # Ctrl+Y -- `fm:accel:redo`'s own `Accel`s route WIN_LINUX/TUI through a
+    # literal `ctrl+y` instead, so this entry is only ever reached if
+    # something calls `display("Redo")` directly for the MAC-only universal
+    # chord; kept accurate for that case rather than removed.
+    "Redo": "Ctrl+Shift+Z",
     "Quit": "Ctrl+Q",
 }
 
@@ -458,13 +466,24 @@ COMMANDS: tuple[Command, ...] = (
     Command(
         "fm:accel:redo",
         "Redo",
-        # #78: rename, new folder, duplicate, paste, and move to trash all
-        # push an `UndoEntry`; `fm._redo()` pops the most recent one this
-        # (or the toast's own Undo button) just undid and re-applies it.
+        # Rename, new folder, duplicate, paste, and move to trash all push
+        # an `UndoEntry`; `fm._redo()` pops the most recent one this (or the
+        # toast's own Undo button) just undid and re-applies it.
         run=lambda fm: fm._redo(),
         enabled=lambda fm: bool(fm.redo_stack),
-        accelerators=(Accel("fm:accel:redo", "Redo", (MAC, WIN_LINUX, TUI)),),
-        tui=("Redo",),
+        accelerators=(
+            # The universal `Redo` `KeyBinding` resolves to Cmd-Shift-Z on a
+            # mac-native build -- Finder's own Redo chord -- but to
+            # Ctrl-Shift-Z off one, not the Ctrl-Y every other app on
+            # Windows/Linux (and this app's own TUI column) uses. So MAC
+            # keeps the universal variant; WIN_LINUX/TUI get a literal
+            # `ctrl+y` instead, the same per-context split `fm:accel:copy`
+            # already uses for its own "universal resolves wrong off
+            # mac" case.
+            Accel("fm:accel:redo_cmd", "Redo", (MAC,)),
+            Accel("fm:accel:redo", "ctrl+y", (WIN_LINUX, TUI)),
+        ),
+        tui=("ctrl+y",),
     ),
     Command(
         "fm:accel:show_hidden",

@@ -332,6 +332,7 @@ from .tags import (
 # lists their mixins as base classes.
 from .ops import (
     UNDO_SUPPORTED,
+    UndoEntry,
     _OpsMixin,
 )
 from .theme import (
@@ -1287,11 +1288,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.model.clipboard = value
 
     @property
-    def undo_stack(self) -> list:
+    def undo_stack(self) -> list[UndoEntry]:
         return self.model.undo_stack
 
     @property
-    def redo_stack(self) -> list:
+    def redo_stack(self) -> list[UndoEntry]:
         return self.model.redo_stack
 
     @property
