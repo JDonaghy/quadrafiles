@@ -20,6 +20,16 @@ UI thread. Anything that needs the real model node -- navigating into a
 folder result, rename, trash, Get Info -- resolves it by path
 (`FileManager._resolve_result`).
 
+`VirtualListing` (#164) reuses that same detached-`Node`-rows/worker-thread/
+`SEARCH_WAKE` contract for a sidebar virtual folder -- Recents (`mdfind`
+ordered by `kMDItemLastUsedDate`) or one Finder tag color (`mdfind
+"kMDItemUserTags == '<tag>'"`) -- neither of which has any text to type or a
+folder/This-Mac scope to toggle between, just one fixed `mdfind` invocation;
+see its own doc for why that keeps it a separate class/`Node` field rather
+than another `SearchState` scope. Both are macOS-only: `mdfind` has no
+non-mac equivalent, the same reasoning `places.py`/`tags.py` already use for
+their own macOS-only features.
+
 Framework-free -- no `quadraui` import. `quadrafiles.app` re-exports
 every public name here; tests and `--reload` keep importing them from
 there.
@@ -143,6 +153,68 @@ def default_spotlight() -> Callable[[str], Iterable[str]] | None:
     return None
 
 
+def _mdfind_recents(home: Path) -> Iterator[str]:
+    """Finder's own Recents (#164): every file/folder under `home` Spotlight
+    has indexed a recent `kMDItemLastUsedDate` for (`-onlyin home`, scoped
+    the same way Finder's own Recents smart folder is), one path per line.
+    `_virtual_listing_worker` sorts the results by each one's own mtime
+    once they're all in -- there's no `mdfind` sort flag to ask for
+    `kMDItemLastUsedDate` order directly, and a per-result `mdls` call to
+    read that attribute precisely would be one extra subprocess per row for
+    a listing that's already capped at `SEARCH_RESULT_CAP`."""
+    proc = subprocess.Popen(
+        ["mdfind", "-onlyin", str(home), "kMDItemLastUsedDate >= $time.today(-30)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            yield line.rstrip("\n")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _mdfind_tag(tag: str, home: Path) -> Iterator[str]:
+    """Finder's own per-tag virtual folder (#164): every file/folder under
+    `home` carrying `tag` as one of its `kMDItemUserTags` -- one of
+    `tags.TAG_COLOR_NAMES`, this app's whole tag vocabulary (see that
+    module's own doc on why it stops at Finder's 7 built-in colors)."""
+    proc = subprocess.Popen(
+        ["mdfind", "-onlyin", str(home), f"kMDItemUserTags == '{tag}'"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            yield line.rstrip("\n")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def default_recents_query() -> Callable[[], Iterable[str]] | None:
+    """The sidebar's Recents runner on this host: `mdfind` scoped to the
+    home folder on macOS, `None` (Recents still shows, but reports it has
+    no query to run -- see `FileManager._run_virtual_listing`) anywhere
+    else."""
+    if sys.platform == "darwin" and shutil.which("mdfind"):
+        return lambda: _mdfind_recents(Path.home())
+    return None
+
+
+def default_tag_query() -> Callable[[str], Iterable[str]] | None:
+    """The sidebar's per-tag runner on this host, `tag -> paths`: `mdfind`
+    scoped to the home folder on macOS, `None` anywhere else."""
+    if sys.platform == "darwin" and shutil.which("mdfind"):
+        return lambda tag: _mdfind_tag(tag, Path.home())
+    return None
+
+
 def _search_worker(state: SearchState, waker, spotlight: Callable[[str], Iterable[str]] | None) -> None:
     """The search thread: find matches, hand them over in batches, and keep
     posting `SEARCH_WAKE` until the run loop has drained the final batch --
@@ -175,6 +247,93 @@ def _search_worker(state: SearchState, waker, spotlight: Callable[[str], Iterabl
                 last_post = now
                 waker.post(SEARCH_WAKE)
     except Exception as exc:  # a failed search reports itself, it doesn't kill the app
+        with state.lock:
+            state.error = str(exc) or type(exc).__name__
+    finally:
+        close = getattr(source, "close", None)
+        if close is not None:
+            close()  # stops `mdfind` early on a cap or a cancel
+        with state.lock:
+            state.done = True
+    for _ in range(40):  # ~10s of re-posts at most
+        if state.finished or state.cancel.is_set():
+            return
+        waker.post(SEARCH_WAKE)
+        state.cancel.wait(0.25)
+
+
+class VirtualListing:
+    """One running (or finished) virtual (non-filesystem) listing: Recents
+    or one Finder tag color (#164). Same shape as `SearchState` -- `lock`/
+    `pending`/`done`/`capped`/`error`/`finished`/`cancel`, a worker thread
+    only ever touches the first four under `lock` and reads `cancel`, the
+    run loop drains `pending` into `node.children` and sets `finished` --
+    kept as its own class rather than another `SearchState` scope because
+    `chrome.py`'s address bar renders a folder/This-Mac scope-toggle bar
+    for anything `_search_of` reports truthy on, and neither Recents nor a
+    tag has a second scope to toggle to. `kind` (`"recents"`/`"tag"`) and
+    `tag` (the Finder tag color name, for `kind == "tag"`) are kept here,
+    not just on the `VirtualPlace` that opened this listing, so
+    `FileManager._refresh`/`_run_virtual_listing` can restart the same
+    query without `places.py` needing to be reachable from a worker-thread
+    context at all."""
+
+    def __init__(self, label: str, kind: str, tag: str | None, node: Node) -> None:
+        self.label = label
+        self.kind = kind
+        self.tag = tag
+        self.node = node
+        self.lock = threading.Lock()
+        self.pending: list[Node] = []
+        self.done = False
+        self.capped = False
+        self.error: str | None = None
+        self.finished = False
+        self.cancel = threading.Event()
+
+
+def _virtual_of(node: Node | None) -> VirtualListing | None:
+    """`node`'s virtual listing, if it is one (a Recents or tag tab's own
+    node)."""
+    return getattr(node, "virtual", None)
+
+
+def _virtual_listing_worker(
+    state: VirtualListing,
+    waker,
+    runner: Callable[[], Iterable[str]],
+    sort_key: Callable[["Node"], object],
+) -> None:
+    """The worker thread behind one virtual listing: run `runner()` once,
+    turn each path into a detached result row the same way `_search_worker`
+    does, sort the whole batch by `sort_key` (most-recent-first for
+    Recents, by name for a tag), then hand it all over at once -- there is
+    exactly one bounded `mdfind` call to wait for here, never a stream to
+    post incremental batches from the way a folder walk's own worker does.
+    Keeps the same re-post-until-drained tail `_search_worker` has, for the
+    same reason: a backend that drops or coalesces the one real wake this
+    sends still gets another next tick."""
+    source = runner()
+    try:
+        nodes: list[Node] = []
+        for raw in source:
+            if state.cancel.is_set():
+                return
+            path = Path(raw)
+            if any(part.startswith(".") for part in path.parts):
+                continue  # dotfiles stay out here too, same rule a folder search applies
+            node = _result_node(path)
+            if node is None:
+                continue
+            nodes.append(node)
+            if len(nodes) >= SEARCH_RESULT_CAP:
+                with state.lock:
+                    state.capped = True
+                break
+        nodes.sort(key=sort_key)
+        with state.lock:
+            state.pending.extend(nodes)
+    except Exception as exc:  # a failed listing reports itself, it doesn't kill the app
         with state.lock:
             state.error = str(exc) or type(exc).__name__
     finally:

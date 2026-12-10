@@ -32,7 +32,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, Table, TreeT
 
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
-from ..search import _search_of, _where_text
+from ..search import _search_of, _virtual_of, _where_text
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
 from . import chrome
@@ -1241,6 +1241,9 @@ def _outline_leaf(
     by_id: dict[str, Node] = {}
     expanded_ids: list[str] = []
     top_collisions = _extension_collisions(folder.children or [])
+    # `search` here is `grid_leaf`'s own `search or virtual` -- a `SearchState`
+    # or a `VirtualListing` (#164, Recents/a tag); both carry `.finished`,
+    # which is all this needs.
     modified_width_chars = _modified_column_width_cells(fm, extra_column=search is not None)
     empty_note = None if search is None else ("(searching…)" if not search.finished else "(no results)")
     if children:
@@ -1389,15 +1392,21 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
         [i for i, c in enumerate(children) if id(c) in selected_ids] if is_active else None
     )
     search = _search_of(folder)
-    where_for = (
-        None
-        if search is None
-        else (
-            lambda node, root=search.root, label=fm._folder_label(search.root): _where_text(
-                node.path, root.path, label
-            )
+    virtual = _virtual_of(folder)
+    if search is not None:
+        where_for = lambda node, root=search.root, label=fm._folder_label(search.root): _where_text(
+            node.path, root.path, label
         )
-    )
+    elif virtual is not None:
+        # Recents/a tag (#164) has no "folder the listing started from" to
+        # show results relative to -- every one of them is scoped to the
+        # home folder (`FileManager._open_virtual_place`), so `_where_text`
+        # falls back to its own `~`-shortened absolute path, same as it
+        # already does for a search's own folder scope once a result sits
+        # outside `search.root`.
+        where_for = lambda node: _where_text(node.path)
+    else:
+        where_for = None
     if fm.model.view_modes[index] == "icons":
         # No `items_window` counterpart for `icon_grid` on the installed
         # quadraui build (`IconGrid`'s own wire shape has no such field,
@@ -1427,9 +1436,14 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             where_for=where_for,
             show_extensions=fm.show_extensions,
         )
+    # `search`/`virtual` both have their own `.finished` flag with the same
+    # meaning -- "(searching…)"/the extra Where column don't need to tell
+    # the two apart, just whether *either* kind of non-folder listing is
+    # what's showing.
+    listing = search or virtual
     if fm.model.view_modes[index] == "outline":
         return _outline_leaf(
-            fm, index, folder, children, search=search, where_for=where_for, is_active=is_active
+            fm, index, folder, children, search=listing, where_for=where_for, is_active=is_active
         )
     total = len(children)
     # Virtualization (#74) only applies to the active tab's own table --
@@ -1468,13 +1482,13 @@ def grid_leaf(fm, index: int, folder: Node) -> dict:
             nerd_fonts_enabled=fm._nerd_fonts_enabled,
             column_overrides=(
                 fm.column_overrides
-                if search is None
+                if listing is None
                 else [*fm.column_overrides, getattr(fm, "_where_width", None)]
             ),
             tag_color_for=fm._tag_color_for,
             where_for=where_for,
-            empty_note=None if search is None else ("(searching…)" if not search.finished else "(no results)"),
-            modified_width_chars=_modified_column_width_cells(fm, extra_column=search is not None),
+            empty_note=None if listing is None else ("(searching…)" if not listing.finished else "(no results)"),
+            modified_width_chars=_modified_column_width_cells(fm, extra_column=listing is not None),
             show_extensions=fm.show_extensions,
         ),
     )

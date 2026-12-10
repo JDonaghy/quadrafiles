@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    # Only for the `Node.search` type hint below -- `search.py` imports
-    # `Node` from here, so importing it back at runtime would be a cycle;
-    # `from __future__ import annotations` keeps every annotation a string,
-    # so this guarded import costs nothing outside a type checker.
-    from .search import SearchState
+    # Only for the `Node.search`/`Node.virtual` type hints below --
+    # `search.py` imports `Node` from here, so importing it back at
+    # runtime would be a cycle; `from __future__ import annotations` keeps
+    # every annotation a string, so this guarded import costs nothing
+    # outside a type checker.
+    from .search import SearchState, VirtualListing
 
 # The `User` payload `FileManager.enable_fs_watch`'s watcher thread posts
 # through the waker on a filesystem change -- the same shape `HOT_RELOAD_WAKE`
@@ -59,6 +60,16 @@ class Node:
     # results, not a directory listing. Read it with `_search_of`, which
     # also covers a `Node` built before a hot reload added this field.
     search: "SearchState | None" = field(default=None, repr=False)
+    # Set only on a Recents/tag sidebar tab's own node (#164): its
+    # `children` are a virtual (non-filesystem) listing's own results, not
+    # a directory read. A separate field from `search` above rather than
+    # another of `SearchState`'s own scopes, because `chrome.py`'s address
+    # bar renders a folder/This-Mac scope-toggle bar for anything
+    # `_search_of` reports truthy on, which neither Recents nor a tag has
+    # (just one fixed `mdfind` query, no second scope to toggle to) -- read
+    # it with `_virtual_of` (`search.py`), which also covers a `Node` built
+    # before a hot reload added this field.
+    virtual: "VirtualListing | None" = field(default=None, repr=False)
     # The details table's own memoized (filter + sort) row list for this
     # node (#74), written and read by `views.details._row_list` --
     # `(key, rows)`, where `key` is everything that result depends on

@@ -28,7 +28,8 @@ from .fs import (
     _sort_key,
     _unique_sibling_name,
 )
-from .search import _search_of
+from .places import Place
+from .search import _search_of, _virtual_of
 
 # Can a trashed path be put back? `restore_from_trash` is implemented for the
 # freedesktop.org trash spec (Linux/BSD) and the Windows recycle bin, and
@@ -64,9 +65,14 @@ class _OpsMixin:
 
     def _protected(self, node: Node) -> bool:
         """Never rename or trash a filesystem root or a sidebar place
-        (Desktop, Documents, the home folder...)."""
+        (Desktop, Documents, the home folder...). A `VirtualPlace` (#164,
+        Recents/a tag) has no `.path` at all -- it's never a real folder a
+        `node` could resolve to in the first place -- so it's skipped here
+        rather than checked."""
         return node.parent is None or any(
-            place.path == node.path for section in self.sections for place in section.places
+            isinstance(place, Place) and place.path == node.path
+            for section in self.sections
+            for place in section.places
         )
 
     def _rename(self, node: Node | None, new_name: str) -> None:
@@ -136,6 +142,9 @@ class _OpsMixin:
         parent = self.cursor
         if _search_of(parent) is not None:
             self.message = "can't create a folder in search results"
+            return
+        if _virtual_of(parent) is not None:
+            self.message = "can't create a folder in a virtual listing"
             return
         if parent.load_error:
             self.message = f"can't create a folder here: {parent.load_error_reason or 'unreadable'}"
@@ -275,6 +284,9 @@ class _OpsMixin:
         parent = self.cursor
         if _search_of(parent) is not None:
             self.message = "can't paste into search results"
+            return
+        if _virtual_of(parent) is not None:
+            self.message = "can't paste into a virtual listing"
             return
         if parent.load_error:
             self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"

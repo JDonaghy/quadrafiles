@@ -120,11 +120,13 @@ def merge_favorites(sections: list[PlaceSection], favorites: list[Path]) -> list
     caller that built `favorites` some other way (a test). `sections`
     itself is never mutated (every `PlaceSection`/`Place` is frozen) --
     this returns a new list, reusing every section but the first one
-    as-is."""
+    as-is. The first section can carry a `VirtualPlace` row too (#164's
+    own Recents, merged into Favorites) -- that one has no `.path` at all,
+    so it's skipped here rather than counted as "already shown there"."""
     if not favorites or not sections:
         return sections
     first = sections[0]
-    existing_paths = {place.path for place in first.places}
+    existing_paths = {place.path for place in first.places if isinstance(place, Place)}
     pinned = tuple(
         Place(folder.name or str(folder), folder, _FAVORITE_CODICON, _FAVORITE_FALLBACK)
         for folder in favorites

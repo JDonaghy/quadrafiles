@@ -246,12 +246,14 @@ from .model import _DEEPEST_COLUMN_DEPTH, Model
 from .places import (
     Place,
     PlaceSection,
+    VirtualPlace,
     _existing,
     _linux_sections,
     _mac_sections,
     _mac_volumes,
     _windows_sections,
     default_sections,
+    drop_unsupported_virtual_places,
 )
 from .favorites import (
     add_favorite,
@@ -269,13 +271,20 @@ from .search import (
     SEARCH_SCOPE_MAC,
     SEARCH_WAKE,
     SearchState,
+    VirtualListing,
     _mdfind,
+    _mdfind_recents,
+    _mdfind_tag,
     _result_node,
     _search_of,
     _search_worker,
+    _virtual_listing_worker,
+    _virtual_of,
     _walk_matches,
     _where_text,
+    default_recents_query,
     default_spotlight,
+    default_tag_query,
 )
 from .tags import (
     TAG_COLOR_NAMES,
@@ -680,6 +689,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         sections: list[PlaceSection] | None = None,
         tag_reader: TagReader | None = None,
         spotlight: Callable[[str], Iterable[str]] | None | object = ...,
+        recents_query: Callable[[], Iterable[str]] | None | object = ...,
+        tag_query: Callable[[str], Iterable[str]] | None | object = ...,
         favorites_path: Path | None = None,
     ):
         """Open on `root_path` (default: the home folder, as Finder and
@@ -691,24 +702,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         capability (`_MacTagReader` on macOS, `_NullTagReader` elsewhere).
         `spotlight` (#56) is the "This Mac" search runner, `query -> paths`:
         left out, the host's own (`default_spotlight`, `mdfind` on macOS);
-        `None` offers no This Mac scope; a test passes a stub. `favorites_path`
+        `None` offers no This Mac scope; a test passes a stub.
+        `recents_query`/`tag_query` (#164) are the sidebar's Recents/tag
+        virtual-listing runners, `() -> paths`/`tag -> paths`: left out, the
+        host's own (`default_recents_query`/`default_tag_query`, `mdfind` on
+        macOS); `None` hides the matching sidebar row/section entirely
+        (`drop_unsupported_virtual_places`); a test passes a stub, the same
+        seam `spotlight` already is for a real text search. `favorites_path`
         (#163) overrides where the pinned-sidebar-favorites config file
         lives (`favorites.favorites_path`) -- a test points it at a tmp
         file instead of the real `~/.config/quadrafiles/favorites.json`,
         same seam `places._proc_mounts`'s own `mounts_path` parameter is
         for."""
         self._spotlight = default_spotlight() if spotlight is ... else spotlight
+        self._recents_query = default_recents_query() if recents_query is ... else recents_query
+        self._tag_query = default_tag_query() if tag_query is ... else tag_query
         self._favorites_path = favorites_path if favorites_path is not None else default_favorites_path()
-        # `self.sections` is `_raw_sections` (the host OS's own places, or a
-        # test's fixed set) with `self._favorite_paths` merged into the
-        # first section -- rebuilt by `_refresh_favorites` on every pin/
-        # unpin, so `_raw_sections` is kept around rather than reconstructed
-        # from `self.sections` itself (which already has old favorites
-        # merged in, and re-deriving "the part that wasn't a favorite"
-        # back out of it would need its own bookkeeping for no benefit).
-        self._raw_sections = default_sections() if sections is None else sections
-        self._favorite_paths = load_favorites(self._favorites_path)
-        self.sections = merge_favorites(self._raw_sections, self._favorite_paths)
         self._tag_reader: TagReader = TAG_READER if tag_reader is None else tag_reader
         # Hides the whole tag-color picker (Get Info's buttons, the context
         # menu's "Tags" submenu) whenever the active reader can't actually
@@ -716,8 +725,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # a test's own stub standing in for one. Does *not* gate the grid's
         # own colored dot (`_tag_color_for` below): a `_NullTagReader` just
         # never has a color to report, so the dot already stays off with no
-        # extra check needed there.
+        # extra check needed there. Also gates the sidebar's own "Tags"
+        # section (#164, `_refresh_favorites`/`drop_unsupported_virtual_places`
+        # below), for the same "no real tag storage, no tag UI at all" reason.
         self._tags_supported = not isinstance(self._tag_reader, _NullTagReader)
+        # `self.sections` is `_raw_sections` (the host OS's own places, or a
+        # test's fixed set) with `self._favorite_paths` merged into the
+        # first section and any unsupported `VirtualPlace` row dropped --
+        # rebuilt by `_refresh_favorites` on every pin/unpin, so
+        # `_raw_sections` is kept around rather than reconstructed from
+        # `self.sections` itself (which already has old favorites merged
+        # in, and re-deriving "the part that wasn't a favorite" back out of
+        # it would need its own bookkeeping for no benefit).
+        self._raw_sections = default_sections() if sections is None else sections
+        self._favorite_paths = load_favorites(self._favorites_path)
+        self._refresh_favorites()
         self._tag_cache: dict[Path, str | None] = {}  # path -> last-read tag color, see `_tag_color_for`
         # Which node a resolved Get Info dialog's own tag button (#54)
         # should apply to -- set right before that dialog opens, same
@@ -1358,13 +1380,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         window title, `r` and the sidebar highlight all follow."""
         return self.open[self.active_tab]
 
-    def _sidebar(self) -> tuple[list[dict], list[PlaceSection | Place]]:
+    def _sidebar(self) -> tuple[list[dict], list["PlaceSection | Place | VirtualPlace"]]:
         return sidebar_rows(self.sections, self.collapsed_sections)
 
-    def _sidebar_selected_index(self, entries: list[PlaceSection | Place]) -> int | None:
+    def _sidebar_selected_index(self, entries: list["PlaceSection | Place | VirtualPlace"]) -> int | None:
         """Row index of the place the active tab is showing, if it is one."""
         if _search_of(self.cursor) is not None:
             return None  # a search tab shows results, not its starting folder
+        virtual = _virtual_of(self.cursor)
+        if virtual is not None:
+            return next(
+                (i for i, e in enumerate(entries) if isinstance(e, VirtualPlace) and e.label == virtual.label),
+                None,
+            )
         here = self.cursor.path
         for i, entry in enumerate(entries):
             if isinstance(entry, Place) and entry.path == here:
@@ -1386,7 +1414,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         plain `KeyPressed` -- `_on_sidebar_selection_changed` handles that
         case, which is how a sidebar click or `Tab` normally gets here."""
         _rows, entries = self._sidebar()
-        places = [i for i, e in enumerate(entries) if isinstance(e, Place)]
+        places = [i for i, e in enumerate(entries) if isinstance(e, (Place, VirtualPlace))]
         if not places:
             return
         current = self._sidebar_selected_index(entries)
@@ -1395,8 +1423,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         else:
             pos = places.index(current)
             target = places[max(0, min(len(places) - 1, pos + delta))]
-        place = entries[target]
-        self._navigate(self._node_for(place.path))
+        self._show_sidebar_place(entries[target])
+
+    def _show_sidebar_place(self, place: "Place | VirtualPlace") -> None:
+        """Show `place` in the active tab: a real folder (`_navigate`) or a
+        Recents/tag virtual listing (`_open_virtual_place`, #164) -- the
+        one dispatch every sidebar-place-landing path (`_move`, a click, an
+        arrow-key `SelectionChanged`) shares."""
+        if isinstance(place, VirtualPlace):
+            self._open_virtual_place(place)
+        else:
+            self._navigate(self._node_for(place.path))
 
     def _navigate(self, node: Node, *, select: Node | None = None, record: bool = True) -> None:
         """Show `node` in the active tab, Explorer-style: the tab's previous
@@ -1793,6 +1830,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if search is not None:
             self._run_search(node, search.query, search.scope, search.root)
             return
+        virtual = _virtual_of(node)
+        if virtual is not None:
+            self._run_virtual_listing(node, virtual.label, virtual.kind, virtual.tag)
+            return
         stale_paths = {child.path for child in node.children or ()}
         node.children = None
         ensure_loaded(node, show_hidden=self.show_hidden)
@@ -1817,7 +1858,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if len(self.open) == 1:
             self.message = "the last tab stays open"
             return
-        self._cancel_searches_in([self.open[index], *self.back[index], *self.forward[index]])
+        self._cancel_listings_in([self.open[index], *self.back[index], *self.forward[index]])
         del self.open[index], self.back[index], self.forward[index], self.model.view_modes[index]
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)
@@ -2125,7 +2166,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif item_id == MENU_WINDOW_PREV_TAB_ID:
             self._prev_tab()
 
-    def _sidebar_entry(self, path: list[int]) -> PlaceSection | Place | None:
+    def _sidebar_entry(self, path: list[int]) -> "PlaceSection | Place | VirtualPlace | None":
         rows, entries = self._sidebar()
         for row, entry in zip(rows, entries):
             if row["path"] == list(path):
@@ -2143,8 +2184,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         header folds/unfolds its section (Finder's Show/Hide)."""
         entry = self._sidebar_entry(path)
         self.table_focus = False  # a sidebar click hands key focus to the sidebar
-        if isinstance(entry, Place):
-            self._navigate(self._node_for(entry.path))
+        if isinstance(entry, (Place, VirtualPlace)):
+            self._show_sidebar_place(entry)
         elif isinstance(entry, PlaceSection):
             self._toggle_section(entry)
 
@@ -2166,8 +2207,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         the engine's own cursor already reflects where the keyboard moved
         it regardless."""
         entry = self._sidebar_entry(path)
-        if isinstance(entry, Place):
-            self._navigate(self._node_for(entry.path))
+        if isinstance(entry, (Place, VirtualPlace)):
+            self._show_sidebar_place(entry)
 
     def _on_sidebar_enter(self) -> None:
         """Enter/`o` with the sidebar focused: there's nothing to open that
@@ -2582,18 +2623,55 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if done:
                 search.finished = True
 
-    def _cancel_searches_in(self, folders: Iterable[Node]) -> None:
+    def _cancel_listings_in(self, folders: Iterable[Node]) -> None:
+        """Cancel every still-running search or virtual listing (#164) among
+        `folders`' own nodes -- `_close_tab`'s own worker-thread cleanup,
+        not just for a text search any more."""
         for folder in folders:
             search = _search_of(folder)
             if search is not None:
                 search.cancel.set()
+            virtual = _virtual_of(folder)
+            if virtual is not None:
+                virtual.cancel.set()
+
+    def _live_virtual_listings(self) -> list[VirtualListing]:
+        """Every virtual listing a tab can still show (#164): the open
+        ones, and any a tab's Back/Forward history still holds -- same
+        shape `_live_searches` already has for a text search."""
+        states: list[VirtualListing] = []
+        for stack in [self.open, *self.back, *self.forward]:
+            for folder in stack:
+                virtual = _virtual_of(folder)
+                if virtual is not None and virtual not in states:
+                    states.append(virtual)
+        return states
+
+    def _drain_virtual_listings(self) -> None:
+        """`SEARCH_WAKE`: move every virtual listing's pending results into
+        its tab, on the run loop's own thread -- the Recents/tag
+        counterpart to `_drain_searches`, woken by the same wake (one
+        worker thread or the other posts it, never both for the same
+        node)."""
+        for virtual in self._live_virtual_listings():
+            with virtual.lock:
+                batch, virtual.pending = virtual.pending, []
+                done = virtual.done
+            if batch:
+                virtual.node.children = [*(virtual.node.children or []), *batch]
+            if done:
+                virtual.finished = True
 
     def _resolve_result(self, node: Node | None) -> Node | None:
-        """The real model node behind a row on the active tab: a search
-        result is resolved by path (see the search section's doc), anything
-        else is already real. `None` (with a message) for a result whose
-        file has since gone."""
-        if node is None or _search_of(self.cursor) is None or node is self.cursor:
+        """The real model node behind a row on the active tab: a search or
+        virtual-listing (#164) result is resolved by path (see the search
+        section's doc), anything else is already real. `None` (with a
+        message) for a result whose file has since gone."""
+        if (
+            node is None
+            or node is self.cursor
+            or (_search_of(self.cursor) is None and _virtual_of(self.cursor) is None)
+        ):
             return node
         if not node.path.exists():
             self.message = f"{node.name} is no longer there"
@@ -2601,18 +2679,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return self._node_for(node.path)
 
     def _search_results_moved(self, old: Path, new: Path | None) -> None:
-        """Keep search results in step with a rename (`new`) or a trash
-        (`new is None`) of `old`, done from a search tab or anywhere else."""
-        for search in self._live_searches():
+        """Keep search and virtual-listing (#164) results in step with a
+        rename (`new`) or a trash (`new is None`) of `old`, done from a
+        search/Recents/tag tab or anywhere else."""
+        for listing in [*self._live_searches(), *self._live_virtual_listings()]:
             kept: list[Node] = []
-            for result in search.node.children or ():
+            for result in listing.node.children or ():
                 if not _is_under(result.path, old):
                     kept.append(result)
                 elif new is not None:
                     result.path = new / result.path.relative_to(old)
                     result.name = result.path.name
                     kept.append(result)
-            search.node.children = kept
+            listing.node.children = kept
         if new is None and self.selected_file is not None and _is_under(self.selected_file.path, old):
             self._set_selected_file(None)
 
@@ -2625,6 +2704,61 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if search.capped:
             return f"{found} found (stopped at {SEARCH_RESULT_CAP})"
         return f"{found} found"
+
+    # --- virtual (non-filesystem) listings: Recents/Tags (#164) --------------
+    #
+    # Same contract as a text search's own tab (a worker thread, detached
+    # `Node` rows, `SEARCH_WAKE`), just with no query text to type and no
+    # folder/This-Mac scope to toggle -- see `VirtualListing`'s own doc in
+    # `search.py` for why that keeps this a separate mechanism rather than
+    # another `SearchState` scope.
+
+    def _open_virtual_place(self, place: VirtualPlace) -> None:
+        """A Recents/tag sidebar click or arrow landing (#164): show its own
+        virtual listing in the active tab, Finder-style -- the same
+        `_navigate` contract (Back/Forward, selection reset) a real
+        `Place` gets, just built from `_run_virtual_listing` instead of a
+        real directory read. `path=Path.home()`, not a made-up path: both
+        listings are scoped to the home folder, and a real, existing path
+        keeps every other piece of code that reads `cursor.path` (the
+        window title, the free-space status segment, ...) working with no
+        extra branch of its own -- `_folder_label`/the fs-watch guards are
+        the only two places that actually have to know this node isn't a
+        real directory listing."""
+        node = Node(name=place.label, path=Path.home(), is_dir=True, children=[])
+        self._navigate(node)
+        self._run_virtual_listing(node, place.label, place.kind, place.tag)
+
+    def _run_virtual_listing(self, node: Node, label: str, kind: str, tag: str | None) -> None:
+        """(Re)start the listing shown by `node`'s tab: cancel whatever was
+        still running, clear its results, and start a worker thread --
+        `_run_search`'s own contract, for a fixed `mdfind` query instead of
+        a name search. No runner at all (`self._recents_query`/
+        `self._tag_query` is `None`, off macOS or without `mdfind`) reports
+        that in place rather than starting a thread with nothing to run."""
+        old = _virtual_of(node)
+        if old is not None:
+            old.cancel.set()
+        runner = self._recents_query if kind == "recents" else self._tag_query
+        state = VirtualListing(label, kind, tag, node)
+        node.virtual = state
+        node.name = label
+        node.children = []
+        if self.selected_file is not None and self.cursor is node:
+            self._set_selected_file(None)
+        if runner is None:
+            state.error = "Spotlight (mdfind) isn't available on this Mac"
+            state.done = True
+            state.finished = True
+            return
+        call = runner if kind == "recents" else (lambda: runner(tag))
+        sort_key = (lambda n: -(n.mtime or 0.0)) if kind == "recents" else (lambda n: n.name.lower())
+        threading.Thread(
+            target=_virtual_listing_worker,
+            args=(state, self.waker, call, sort_key),
+            name="quadrafiles-virtual-listing",
+            daemon=True,
+        ).start()
 
     # --- file actions: delete/trash, open, reveal, context menu -------------
     #
@@ -3189,12 +3323,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _refresh_favorites(self) -> None:
         """Rebuild `self.sections` from `self._raw_sections` (the host
         OS's own places, or a test's fixed set -- untouched) merged with
-        the current `self._favorite_paths`. Run after every pin/unpin --
-        `favorites.merge_favorites` builds a fresh list rather than
-        mutating anything in place (`Place`/`PlaceSection` are both frozen
-        dataclasses), so this is the one place that has to re-point
-        `self.sections` at it."""
-        self.sections = merge_favorites(self._raw_sections, self._favorite_paths)
+        the current `self._favorite_paths`, then drop any `VirtualPlace`
+        row (#164, Recents/a tag) this session can't actually serve. Run
+        after every pin/unpin -- `favorites.merge_favorites` builds a
+        fresh list rather than mutating anything in place (`Place`/
+        `PlaceSection` are both frozen dataclasses), so this is the one
+        place that has to re-point `self.sections` at it -- and up front by
+        `__init__` itself, once `_tags_supported`/`_recents_query`/
+        `_tag_query` are all set, rather than duplicating this same two-call
+        pipeline there."""
+        sections = merge_favorites(self._raw_sections, self._favorite_paths)
+        self.sections = drop_unsupported_virtual_places(
+            sections,
+            recents_supported=self._recents_query is not None,
+            tags_supported=self._tags_supported,
+        )
 
     def _open_tag_picker(self, node: Node) -> None:
         """Get Info's "Tags…" button (#54): opens `overlays.tag_menu_items(node)`
@@ -3512,8 +3655,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if watcher is None:
                 continue
             try:
-                if _search_of(self.cursor) is not None:
-                    continue  # a search tab's listing isn't a folder to watch
+                if _search_of(self.cursor) is not None or _virtual_of(self.cursor) is not None:
+                    continue  # a search/virtual-listing (#164) tab's listing isn't a folder to watch
                 changed = watcher.changed(self.cursor.path)
             except Exception:
                 continue
@@ -3525,7 +3668,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         the last check, else `False`. Needs `enable_fs_watch()` first."""
         if self._fw_watcher is None:
             raise RuntimeError("enable_fs_watch() has not been called")
-        if _search_of(self.cursor) is not None:
+        if _search_of(self.cursor) is not None or _virtual_of(self.cursor) is not None:
             return False
         path = self.cursor.path
         if not self._fw_watcher.changed(path):
@@ -3539,14 +3682,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _folder_label(self, node: Node) -> str:
         """Display name for a folder: its own name, or for a filesystem root
         the sidebar's name for it ("Macintosh HD") when there is one. A
-        search tab is named for its query, the way Finder titles one."""
+        search tab is named for its query, the way Finder titles one; a
+        Recents/tag tab (#164) is named for its own `VirtualPlace` label
+        ("Recents", or the tag's own color name)."""
         search = _search_of(node)
         if search is not None:
             return f"Search: {search.query}"
+        virtual = _virtual_of(node)
+        if virtual is not None:
+            return virtual.label
         if node.parent is None:
             for section in self.sections:
                 for place in section.places:
-                    if place.path == node.path:
+                    if isinstance(place, Place) and place.path == node.path:
                         return place.label
             return str(node.path)
         return node.name
@@ -3731,6 +3879,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         open instead of closing just that overlay."""
         if isinstance(event, dict) and event.get("User") == SEARCH_WAKE:
             self._drain_searches()
+            self._drain_virtual_listings()  # #164: shares the one wake, never the same node as a search
             return
         if isinstance(event, dict) and event.get("User") == FS_WATCH_WAKE:
             if self._fw_watcher is not None:
