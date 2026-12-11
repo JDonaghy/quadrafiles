@@ -15,6 +15,7 @@ from quadrafiles.places import (
     PlaceSection,
     _gtk_bookmarks,
     _linux_sections,
+    _mac_sections,
     _proc_mounts,
     _windows_sections,
     _xdg_user_dirs,
@@ -104,6 +105,26 @@ def test_home_is_a_quick_access_place_but_gallery_has_no_place(tmp_path, monkeyp
     labels = [p.label for p in quick_access.places]
     assert "Home" in labels
     assert "Gallery" not in labels
+
+
+# --- macOS ----------------------------------------------------------------
+
+
+def test_home_folder_is_a_locations_place_not_a_favorites_one(tmp_path):
+    # Finder parity (#182): the home folder sits under Locations, next to
+    # the boot disk and other volumes -- not under Favorites next to
+    # Applications/Desktop/Documents/Downloads.
+    home = _home(tmp_path)
+    sections = _mac_sections(home)
+
+    favorites = _section(sections, "Favorites")
+    locations = _section(sections, "Locations")
+    assert favorites is not None
+    assert home.name not in [p.label for p in favorites.places]
+
+    assert locations is not None
+    assert home.name in [p.label for p in locations.places]
+    assert next(p for p in locations.places if p.label == home.name).path == home
 
 
 # --- Linux --------------------------------------------------------------------
