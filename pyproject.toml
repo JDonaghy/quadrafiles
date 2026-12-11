@@ -29,6 +29,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Syntax highlighting in the preview pane (#84, `preview_content.highlighted_lines`).
+# Optional: a code file simply falls back to its plain, uncolored text when
+# this isn't installed -- `preview_content.PYGMENTS_AVAILABLE` is `False` then.
+preview = ["pygments>=2.17"]
 
 [project.scripts]
 quadrafiles = "quadrafiles.cli:main"

@@ -32,6 +32,7 @@ from typing import Callable
 
 from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 
+from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
@@ -642,22 +643,45 @@ def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None 
 _RASTER_IMAGE_EXCLUDED_MIME = {"image/svg+xml"}
 
 
+def _with_metadata(rows: list[dict], node: Node, capacity: int) -> list[dict]:
+    """`rows` plus a blank separator and `preview_content.metadata_lines`'s
+    own Kind/Size/Created/Modified block, capped back to `capacity` --
+    metadata simply falls off the end (same as a truncated content row
+    would) once `rows` alone already fills the pane; it never grows the
+    preview past what `capacity` allows."""
+    meta = preview_content.metadata_lines(node)
+    if not meta:
+        return rows[:capacity]
+    return (rows + [_styled_text("")] + meta)[:capacity]
+
+
 def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
-    """Styled-text lines for the preview pane: no selection, a directory, or
-    a non-regular file (pipe/socket/device -- opening one of those can block
-    or hang) all get a short hint; a binary/undecodable file gets a one-line
-    "N bytes · <type>" placeholder; a text file gets its content, truncated
-    (by bytes read, and again to `capacity` lines) so an arbitrarily large
-    file never has to be painted in full. `capacity` is always at least 1,
-    so there is room for a lone truncation marker even against a one-row
-    pane."""
+    """Styled-text lines for the preview pane: no selection or a non-regular
+    file (pipe/socket/device -- opening one of those can block or hang) gets
+    a short hint; a directory gets `preview_content.folder_summary_lines`
+    (item count, shallow size, first ~20 children, #84); a zip/tar gets
+    `preview_content.archive_entry_lines`; a binary/undecodable file gets a
+    one-line "N bytes · <type>" placeholder; a text file gets its content,
+    syntax-highlighted when `preview_content.highlighted_lines` finds a
+    lexer for it (the optional `preview`/pygments extra), truncated (by
+    bytes read, and again to `capacity` lines) so an arbitrarily large file
+    never has to be painted in full. Every branch ends with
+    `_with_metadata`'s own Kind/Size/Created/Modified block under the
+    content. `capacity` is always at least 1, so there is room for a lone
+    truncation marker even against a one-row pane."""
     if node is None:
         return [_styled_text("No file selected.")]
+    capacity = max(1, capacity)
     if node.is_dir:
-        return [_styled_text("Select a file to preview it.")]
+        rows = preview_content._cap_rows(preview_content.folder_summary_lines(node), capacity)
+        return _with_metadata(rows, node, capacity)
     if not node.path.is_file():
         return [_styled_text("Not a regular file.")]
-    capacity = max(1, capacity)
+    kind = preview_content.archive_kind(node.name)
+    if kind is not None:
+        archive_rows = preview_content.archive_entry_lines(node.path, kind, capacity=capacity)
+        if archive_rows is not None:
+            return _with_metadata(archive_rows, node, capacity)
     try:
         with node.path.open("rb") as f:
             data = f.read(PREVIEW_MAX_BYTES + 1)
@@ -670,9 +694,11 @@ def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
     if byte_truncated:
         data = _trim_incomplete_utf8_tail(data[:PREVIEW_MAX_BYTES])
     if _looks_binary(data):
-        kind, _encoding = mimetypes.guess_type(node.name)
-        return [_styled_text(_size_kind_placeholder(node, kind, len(data)))]
-    lines = data.decode("utf-8", errors="replace").splitlines() or [""]
+        mime, _encoding = mimetypes.guess_type(node.name)
+        placeholder = [_styled_text(_size_kind_placeholder(node, mime, len(data)))]
+        return _with_metadata(placeholder, node, capacity)
+    text = data.decode("utf-8", errors="replace")
+    lines = text.splitlines() or [""]
     line_truncated = len(lines) > capacity
     needs_marker = byte_truncated or line_truncated
     # Only steal a content row for the truncation marker when there isn't
@@ -680,10 +706,32 @@ def preview_lines(node: Node | None, *, capacity: int) -> list[dict]:
     # of a file that just barely overflowed its byte cap would lose a line
     # it didn't need to.
     shown = capacity - 1 if (needs_marker and len(lines) >= capacity) else min(capacity, len(lines))
-    rows = [_styled_text(line) for line in lines[:shown]]
+    highlighted = preview_content.highlighted_lines(
+        text, node.name, truecolor=preview_content.supports_truecolor()
+    )
+    if highlighted is not None and len(highlighted) >= len(lines):
+        rows = highlighted[:shown]
+    else:
+        rows = [_styled_text(line) for line in lines[:shown]]
     if needs_marker:
         rows.append(_styled_text("… (truncated)"))
-    return rows
+    return _with_metadata(rows, node, capacity)
+
+
+def _image_fallback_text(node: Node, mime: str) -> str:
+    """`_size_kind_placeholder`'s own one-line text, plus (on its own
+    paragraph, so the short placeholder line reads the same as before this
+    ever carried more) the Kind/Size/Created/Modified/Dimensions metadata
+    block -- `image_dimensions` reads just the file's own header bytes, no
+    decode, so this costs nothing beyond what `_size_kind_placeholder`
+    already did."""
+    placeholder = _size_kind_placeholder(node, mime)
+    dimensions = preview_content.image_dimensions(node.path)
+    meta = preview_content.metadata_lines(node, dimensions=dimensions)
+    if not meta:
+        return placeholder
+    meta_text = "\n".join(span["spans"][0]["text"] for span in meta)
+    return f"{placeholder}\n\n{meta_text}"
 
 
 def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
@@ -693,10 +741,10 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     the file (JDonaghy/quadraui#3090) -- a real decoded picture on every
     native backend, and, on the TUI, a real picture too when the live
     terminal has confirmed Kitty-protocol graphics support (JDonaghy/
-    quadraui#2576/#3224; Kitty, Ghostty), degrading to `fallback_text`
-    (worded exactly like the binary-file placeholder `preview_lines`
-    already shows for one) on a terminal that hasn't -- this module never
-    branches on which; the backend picks per `_size_kind_placeholder`'s
+    quadraui#2576/#3224; Kitty, Ghostty), degrading to `_image_fallback_text`
+    (the binary-file placeholder `preview_lines` already shows for one,
+    plus the metadata block, #84) on a terminal that hasn't -- this module
+    never branches on which; the backend picks per `_size_kind_placeholder`'s
     own doc. `Image` has no events of its own (`quadraui::Image` is
     `non_interactive!`), so there is no callback to wire here the way
     `grid_leaf`'s `IconGrid` needs one.
@@ -717,7 +765,7 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
                 str(node.path),
                 id=id,
                 fit="Contain",
-                fallback_text=_size_kind_placeholder(node, mime),
+                fallback_text=_image_fallback_text(node, mime),
             )
     return {
         "id": id,
