@@ -12,12 +12,32 @@ __init__` builds -- but importing `quadraui` itself is still unnecessary
 here; every call goes through that handle, never straight at `self.app`.
 `quadrafiles.app` re-exports every public name here; tests keep importing
 them from there.
-"""
+
+Copy/move/duplicate/trash of more than one item (#196) run their real
+filesystem work through `self._task_engine` (`tasks.TaskEngine`) instead of
+on the dispatch thread: `_plan_paste_one`/`_plan_duplicate_one`/
+`_plan_move_one` below are plain functions, deliberately given no `self` --
+`TaskEngine.run`'s own `work` callable runs them on a worker thread, where
+calling into `self.actions` would panic (`QuiAppActions`/`QuiApp` are both
+`#[unsendable]`: the real binding, not just this module's own convention)
+and mutating the live `Node` tree would race whatever the dispatch thread
+is doing between this job's submission and its completion. Each returns a
+`_BatchItem` instead -- what happened, never applied -- and `_apply_batch_item`
+(a method, needing `self` for exactly that `self.actions`/model-tree half)
+is what turns one into the model mutation `_paste_one`/`_move_one`/
+`_duplicate_one` used to make inline, from `FileManager._drain_tasks`, once
+the whole batch's `Task` comes back done. `_trash_many`'s own job is
+thinner: `self.actions.move_to_trash` itself can never move off the
+dispatch thread (same `#[unsendable]` wall), so only its cheap
+`Path.exists()` existence checks do; the actual trash call, `_forget`, the
+toast and the Undo entry stay exactly where they always were, in
+`_finish_trash_many`."""
 
 from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from .fs import (
@@ -33,6 +53,7 @@ from .fs import (
 )
 from .places import Place
 from .search import _search_of, _virtual_of
+from .tasks import Task
 
 # Can a trashed path be put back? `restore_from_trash` is implemented for the
 # freedesktop.org trash spec (Linux/BSD) and the Windows recycle bin, and
@@ -59,6 +80,119 @@ class UndoEntry:
     label: str
     undo: Callable[[], bool]
     redo: Callable[[], bool]
+
+
+@dataclass
+class _BatchItem:
+    """What happened to one entry of a copy/move/duplicate batch, from
+    `TaskEngine`'s own worker thread -- never applied to the model; see the
+    module doc. `source` is always the clipboard/selection `Node` this item
+    was for. On success either `new_node` is set (a fresh copy -- Paste,
+    Duplicate, or a cross-device Move, which can't keep `source`'s own
+    identity) or `moved_in_place` is (a same-device Move: `source` itself
+    was renamed onto `new_path`, under `target_parent`). `trash_old` is the
+    pre-move path a cross-device Move's own original needs sent to the
+    Trash once this item is applied -- the on-disk copy already landed at
+    `new_node.path`, but the stale original is still sitting at that path
+    until `_apply_batch_item` gets to it. `error` means neither of the
+    above happened; whoever applies this batch reports it as `self.
+    message`, the same one-line failure every single-item op already
+    gives."""
+
+    source: Node
+    new_node: Node | None = None
+    moved_in_place: bool = False
+    new_path: Path | None = None
+    target_parent: Node | None = None
+    trash_old: Path | None = None
+    error: str | None = None
+
+
+def _plan_paste_one(node: Node, parent: Node) -> _BatchItem:
+    """The on-disk copy half of a Paste for one clipboard entry, run off
+    the dispatch thread: keeps `node`'s own name unless that would collide
+    (pasting back into its own folder always does), falling back to
+    Duplicate's own "name copy" numbering in that case -- the same choice
+    Finder makes. `FileManager._apply_batch_item` finishes this on the
+    dispatch thread; nothing here touches the model or `self.actions`."""
+    if not node.path.exists():
+        return _BatchItem(node, error=f"{node.name} is no longer there")
+    if (parent.path / node.name).exists():
+        stem = node.name if node.is_dir else node.path.stem
+        suffix = "" if node.is_dir else node.path.suffix
+        new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
+    else:
+        new_name = node.name
+    try:
+        new_node = _copy_entry_to(node, parent.path / new_name, parent)
+    except OSError as exc:
+        return _BatchItem(node, error=f"paste failed: {exc}")
+    return _BatchItem(node, new_node=new_node)
+
+
+def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
+    """`_plan_paste_one`'s own mirror for a multi-row Duplicate (#48, more
+    than one node): `node`'s Finder-style "name copy"/"name copy 2"/...
+    sibling, beside the original. `protected` is `FileManager._protected
+    (node)`, read on the dispatch thread before this batch's `Task` is
+    even submitted -- a pure read, safe either way, but kept off the
+    worker thread anyway so nothing here needs `self` at all."""
+    if protected:
+        return _BatchItem(node, error=f"can't duplicate {node.name or node.path}")
+    parent = node.parent
+    if parent is None:
+        # Unreachable in practice -- `protected` above already covers "no
+        # parent" -- but narrows the type for `parent.path` below rather
+        # than asserting it.
+        return _BatchItem(node, error=f"can't duplicate {node.name or node.path}")
+    stem = node.name if node.is_dir else node.path.stem
+    suffix = "" if node.is_dir else node.path.suffix
+    new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
+    try:
+        new_node = _copy_entry_to(node, parent.path / new_name, parent)
+    except OSError as exc:
+        return _BatchItem(node, error=f"duplicate failed: {exc}")
+    return _BatchItem(node, new_node=new_node)
+
+
+def _plan_move_one(node: Node, parent: Node) -> _BatchItem:
+    """The on-disk move half of a Cut-then-Paste for one clipboard entry,
+    run off the dispatch thread: a same-device move is a real `Path.
+    rename` straight onto `parent` (`moved_in_place=True`, `node` keeps
+    its own identity -- `FileManager._apply_batch_item`'s own in-model
+    update mirrors `_perform_rename`'s); across devices (no atomic rename
+    available) it copies first and flags the original (`trash_old`) for
+    the Trash instead of deleting it outright (the module doc's own "Safe
+    operations only" rule), so a new `Node` is planned instead of the one
+    passed in. An `error` covers a vanished source, a same-name collision
+    at the destination, or an OS failure -- the same three ways `_plan_
+    paste_one` can fail for a plain copy."""
+    if not node.path.exists():
+        return _BatchItem(node, error=f"{node.name} is no longer there")
+    new_path = parent.path / node.name
+    if new_path.exists():
+        try:
+            same_file = new_path.samefile(node.path)
+        except OSError:
+            same_file = False
+        if not same_file:
+            return _BatchItem(node, error=f'"{node.name}" already exists')
+    try:
+        same_device = node.path.stat().st_dev == parent.path.stat().st_dev
+    except OSError:
+        same_device = False
+    old_path = node.path
+    if same_device:
+        try:
+            node.path.rename(new_path)
+        except OSError as exc:
+            return _BatchItem(node, error=f"move failed: {exc}")
+        return _BatchItem(node, moved_in_place=True, new_path=new_path, target_parent=parent)
+    try:
+        new_node = _copy_entry_to(node, new_path, parent)
+    except OSError as exc:
+        return _BatchItem(node, error=f"move failed: {exc}")
+    return _BatchItem(node, new_node=new_node, trash_old=old_path)
 
 
 class _OpsMixin:
@@ -446,23 +580,46 @@ class _OpsMixin:
     def _duplicate_many(self, nodes: list[Node]) -> None:
         """Duplicate (#48) for a multi-row selection: delegates straight to
         `_duplicate` for zero or one node, so a plain click's one-row
-        selection reads exactly as it did before #48. For more than one,
-        every node in the selection gets its own `_duplicate_one` copy, the
-        new copies become the selection, and one combined message reports
-        how many landed -- a node `_duplicate_one` already reported a
-        failure for (protected, an OS error) is simply left out of the new
-        selection rather than aborting the rest of the batch."""
+        selection reads exactly as it did before #48 -- and still runs on
+        the dispatch thread, same as ever: it's one on-disk copy, not a
+        batch worth moving off it. For more than one, every node's own
+        `_plan_duplicate_one` copy (#196) runs through `self._task_engine`
+        instead, off the dispatch thread; `_finish_duplicate_many` is what
+        actually selects the new copies and records the Undo once that
+        batch comes back done."""
         if len(nodes) <= 1:
             self._duplicate(nodes[0] if nodes else None)
             return
-        new_nodes = [n for n in (self._duplicate_one(node) for node in nodes) if n is not None]
+        protected = [self._protected(node) for node in nodes]
+
+        def work(task: Task, report: Callable[[int, int], None]) -> list[_BatchItem]:
+            items = []
+            for i, (node, is_protected) in enumerate(zip(nodes, protected)):
+                if task.cancel.is_set():
+                    break
+                items.append(_plan_duplicate_one(node, is_protected))
+                report(i + 1, 0)
+            return items
+
+        task = self._task_engine.run(self.waker, "Duplicate", work, items_total=len(nodes))
+        task.on_done = self._finish_duplicate_many
+
+    def _finish_duplicate_many(self, task: Task) -> None:
+        """`_duplicate_many`'s own batch, on the dispatch thread once its
+        `Task` is done: every item `_apply_batch_item` could land becomes
+        the new selection, and one combined message reports how many did --
+        a node that failed (protected, an OS error) is simply left out of
+        the new selection rather than aborting the rest of the batch, same
+        as before #196."""
+        items: list[_BatchItem] = task.result or []
+        new_nodes = [n for n in (self._apply_batch_item(item) for item in items) if n is not None]
         if not new_nodes:
-            return  # `_duplicate_one` already left its own failure message
+            return  # `_apply_batch_item` already left its own failure message
         self._set_selection(new_nodes)
-        if len(new_nodes) == len(nodes):
+        if len(new_nodes) == task.items_total:
             self.message = f"duplicated {len(new_nodes)} items"
         else:
-            self.message = f"duplicated {len(new_nodes)} of {len(nodes)} items"
+            self.message = f"duplicated {len(new_nodes)} of {task.items_total} items"
         # One combined Undo for the whole batch -- same "one step, not one
         # per row" choice `_trash_many`'s own toast already makes.
         self._record_undo(
@@ -531,93 +688,69 @@ class _OpsMixin:
         self.model.clipboard_cut = False
         self.message = ""
 
-    def _move_one(self, node: Node, parent: Node) -> Node | None:
-        """The on-disk move `_paste` builds on for one cut clipboard entry:
-        a same-volume move is a real `Path.rename` straight onto `parent`
-        (`node` keeps its own identity, same as `_perform_rename`'s own
-        in-model update); across volumes (no atomic rename available) it
-        copies first (`_copy_entry_to`) and then sends the original to the
-        Trash (the module doc's "Safe operations only" rule -- never a
-        hard delete) rather than deleting it outright, so a new `Node` is
-        returned instead of the one passed in. Returns `None` (with a
-        message) for a vanished source, a same-name collision at the
-        destination, or an OS failure, same three ways `_paste_one` can
-        fail for a plain copy."""
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
+    def _apply_batch_item(self, item: _BatchItem) -> Node | None:
+        """Finishes one `_BatchItem` a paste/duplicate/move batch's worker
+        thread already planned (#196): every `self.actions`/model-tree
+        touch `_plan_paste_one`/`_plan_duplicate_one`/`_plan_move_one`
+        deliberately left undone, now safe to make here, on the dispatch
+        thread `_drain_tasks` always calls this from. `item.error` means
+        neither branch below ran; reports it as `self.message` (the same
+        one-line failure `_paste_one`/`_move_one`/`_duplicate_one` used to
+        give inline) and returns `None`. Otherwise mirrors exactly what
+        those methods used to do once their own on-disk work succeeded:
+        `item.moved_in_place` is `_move_one`'s own same-device branch
+        (`node` keeps its identity, same in-model update `_perform_
+        rename` makes); everything else is a fresh `item.new_node`,
+        already parented where it belongs (`_plan_paste_one`/`_plan_
+        duplicate_one`'s own `parent`, or `_plan_move_one`'s cross-device
+        copy) -- `item.trash_old` is that branch's own stale original,
+        sent to the Trash and forgotten only now that the copy is
+        confirmed to have landed."""
+        if item.error is not None:
+            self.message = item.error
             return None
-        new_path = parent.path / node.name
-        if new_path.exists():
-            try:
-                same_file = new_path.samefile(node.path)
-            except OSError:
-                same_file = False
-            if not same_file:
-                self.message = f'"{node.name}" already exists'
-                return None
-        try:
-            same_device = node.path.stat().st_dev == parent.path.stat().st_dev
-        except OSError:
-            same_device = False
-        old_path = node.path
-        old_parent = node.parent
-        if same_device:
-            try:
-                node.path.rename(new_path)
-            except OSError as exc:
-                self.message = f"move failed: {exc}"
-                return None
-            self._search_results_moved(old_path, new_path)
-            node.path = new_path
+        if item.moved_in_place:
+            node = item.source
+            parent = item.target_parent
+            old_parent = node.parent
+            self._search_results_moved(node.path, item.new_path)
+            node.path = item.new_path
             node.parent = parent
             _reparent_paths(node)
             if old_parent is not None and old_parent.children is not None:
                 old_parent.children = [c for c in old_parent.children if c is not node]
             self._add_child(parent, node)
             return node
-        try:
-            new_node = _copy_entry_to(node, new_path, parent)
-        except OSError as exc:
-            self.message = f"move failed: {exc}"
-            return None
-        self._add_child(parent, new_node)
-        self.actions.move_to_trash(str(old_path))
-        self._forget(node)
+        new_node = item.new_node
+        assert new_node is not None and new_node.parent is not None
+        self._add_child(new_node.parent, new_node)
+        if item.trash_old is not None:
+            self.actions.move_to_trash(str(item.trash_old))
+            self._forget(item.source)
         return new_node
 
-    def _paste_one(self, node: Node, parent: Node) -> Node | None:
-        """The on-disk copy `_paste` builds on for one clipboard entry:
-        keeps `node`'s own name unless that would collide (pasting back
-        into its own folder always does), falling back to Duplicate's own
-        "name copy" numbering in that case -- the same choice Finder makes.
-        Returns `None` (with a message) for a vanished source or an OS
-        failure, same as `_duplicate_one` for its own two failure cases."""
-        if not node.path.exists():
-            self.message = f"{node.name} is no longer there"
-            return None
-        if (parent.path / node.name).exists():
-            stem = node.name if node.is_dir else node.path.stem
-            suffix = "" if node.is_dir else node.path.suffix
-            new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
-        else:
-            new_name = node.name
-        try:
-            new_node = _copy_entry_to(node, parent.path / new_name, parent)
-        except OSError as exc:
-            self.message = f"paste failed: {exc}"
-            return None
-        self._add_child(parent, new_node)
-        return new_node
+    def _drain_tasks(self) -> None:
+        """`TASK_WAKE`: apply every background job (#196) that finished
+        since the last drain, on the dispatch thread -- `self._task_engine.
+        drain()`'s own tail call. Each `Task.on_done` is one of
+        `_finish_paste`/`_finish_duplicate_many`/`_finish_trash_many`,
+        whichever call started it."""
+        for task in self._task_engine.drain():
+            if task.on_done is not None:
+                task.on_done(task)
 
     def _paste(self) -> None:
         """Paste: either a real on-disk copy of everything Copy last
         captured (#48: one node, or a whole multi-row selection), or -- a
         pending Cut (`self.model.clipboard_cut`) -- a real on-disk move of
-        the same set (`_move_one`). Either way the result becomes the
-        selection, same as a single Paste always selected its own new
-        node. A Cut's clipboard empties once this lands: there is nothing
-        left to paste a second time, unlike a Copy's own clipboard, which
-        a repeated Paste reuses on purpose."""
+        the same set. Both run through `self._task_engine` (#196) rather
+        than on this dispatch thread, so this call itself only ever
+        validates the target and starts the job; `_finish_paste` is what
+        actually selects the result and records the Undo, once that job's
+        own `Task` comes back done. A Cut's clipboard still empties only
+        then -- there is nothing left to paste a second time until the
+        move actually lands, unlike a Copy's own clipboard, which a
+        repeated Paste reuses on purpose."""
         nodes = self._clipboard
         if not nodes:
             self.message = "nothing to paste"
@@ -633,12 +766,27 @@ class _OpsMixin:
         if parent.load_error:
             self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
             return
-        if cut:
-            new_nodes = [n for n in (self._move_one(node, parent) for node in nodes) if n is not None]
-        else:
-            new_nodes = [n for n in (self._paste_one(node, parent) for node in nodes) if n is not None]
+
+        def work(task: Task, report: Callable[[int, int], None]) -> list[_BatchItem]:
+            items = []
+            for i, node in enumerate(nodes):
+                if task.cancel.is_set():
+                    break
+                items.append(_plan_move_one(node, parent) if cut else _plan_paste_one(node, parent))
+                report(i + 1, 0)
+            return items
+
+        task = self._task_engine.run(self.waker, "Move" if cut else "Paste", work, items_total=len(nodes))
+        task.on_done = lambda task: self._finish_paste(task, cut)
+
+    def _finish_paste(self, task: Task, cut: bool) -> None:
+        """`_paste`'s own batch, on the dispatch thread once its `Task` is
+        done -- the same final step `_paste` used to take inline, before
+        #196 moved the on-disk half of it onto `self._task_engine`."""
+        items: list[_BatchItem] = task.result or []
+        new_nodes = [n for n in (self._apply_batch_item(item) for item in items) if n is not None]
         if not new_nodes:
-            return  # `_move_one`/`_paste_one` already left its own failure message
+            return  # `_apply_batch_item` already left its own failure message
         if cut:
             self._clipboard = []
             self.model.clipboard_cut = False
@@ -650,12 +798,12 @@ class _OpsMixin:
             self.message = f"moved {len(new_nodes)} items" if cut else f"pasted {len(new_nodes)} items"
         if not cut:
             # One combined Undo for the whole paste -- same "one step"
-            # choice `_duplicate_many` makes for its own batch. A moved
-            # batch pushes no `UndoEntry`: unlike a paste's own copies, a
-            # `_move_one` result can lose its original `Node` identity
-            # (the cross-volume copy-then-trash branch), so there is no
-            # single closure that reverses every item in the batch the
-            # same way.
+            # choice `_finish_duplicate_many` makes for its own batch. A
+            # moved batch pushes no `UndoEntry`: unlike a paste's own
+            # copies, a moved item can lose its original `Node` identity
+            # (`_plan_move_one`'s own cross-device copy-then-trash branch),
+            # so there is no single closure that reverses every item in
+            # the batch the same way.
             self._record_undo(
                 "Paste",
                 undo=lambda: self._undo_create_many(new_nodes, "Paste"),
@@ -708,21 +856,48 @@ class _OpsMixin:
     def _trash_many(self, nodes: list[Node]) -> None:
         """Move to Trash (#48) for a multi-row selection: delegates straight
         to `_trash` for zero or one node, so a plain click's one-row
-        selection reads exactly as it did before #48. For more than one,
-        every still-existing node is trashed and dropped from the model;
-        a vanished one is just dropped, same message `_trash` gives for its
-        own single-node case, reported once for the whole batch rather than
-        once per node. One combined `UndoEntry` (#78) restores every
-        trashed node at once, the same single-step choice `_duplicate_many`/
-        `_paste` make for their own batches."""
+        selection reads exactly as it did before #48 -- and still runs on
+        the dispatch thread, same as ever: one node is one `self.actions.
+        move_to_trash` call, not a batch worth moving off it. For more
+        than one, the existence check for every node runs through
+        `self._task_engine` (#196) instead -- `self.actions.move_to_trash`
+        itself never can (`QuiAppActions` is `#[unsendable]`: calling it
+        off the thread `run_tui()`/`run_native()` own for the whole session
+        panics the PyO3 borrow, not something this app's own code can work
+        around); `_finish_trash_many` is where the real trash call, same as
+        every other model/`self.actions` touch here, still happens, once
+        that existence-check batch comes back done."""
         if len(nodes) <= 1:
             if nodes:
                 self._trash(nodes[0])
             return
+
+        def work(task: Task, report: Callable[[int, int], None]) -> list[bool]:
+            missing_flags = []
+            for i, node in enumerate(nodes):
+                if task.cancel.is_set():
+                    break
+                missing_flags.append(not node.path.exists())
+                report(i + 1, 0)
+            return missing_flags
+
+        task = self._task_engine.run(self.waker, "Move to Trash", work, items_total=len(nodes))
+        task.on_done = lambda task: self._finish_trash_many(task, nodes)
+
+    def _finish_trash_many(self, task: Task, nodes: list[Node]) -> None:
+        """`_trash_many`'s own batch, on the dispatch thread once its `Task`
+        is done: every still-existing node is trashed and dropped from the
+        model; a vanished one is just dropped, same message `_trash` gives
+        for its own single-node case, reported once for the whole batch
+        rather than once per node. One combined `UndoEntry` (#78) restores
+        every trashed node at once, the same single-step choice
+        `_finish_duplicate_many`/`_finish_paste` make for their own
+        batches."""
+        missing_flags: list[bool] = task.result or []
         trashed: list[Node] = []
         missing = 0
-        for node in nodes:
-            if not node.path.exists():
+        for node, is_missing in zip(nodes, missing_flags):
+            if is_missing:
                 missing += 1
                 self._forget(node)
                 continue

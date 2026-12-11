@@ -5,6 +5,7 @@ the dimmed-row rendering a pending Cut puts on `views.details`'s own
 same as the rest of this suite -- see `conftest.py`'s module doc."""
 
 from conftest import find_row as _find_row
+from conftest import settle_tasks
 
 from quadrafiles import FileManager
 from quadrafiles.app import ENTER_KEY, _key_event
@@ -46,6 +47,7 @@ def test_cut_then_paste_moves_the_file_between_folders(sample_tree, h):
 
     fm._navigate(fm._node_for(sample_tree / "alpha"))
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
 
     assert not (sample_tree / "readme.txt").exists(), "Cut must remove the original"
     assert (sample_tree / "alpha" / "readme.txt").read_text() == "hello"
@@ -79,6 +81,7 @@ def test_cut_many_moves_every_selected_item(sample_tree, h):
 
     fm._navigate(fm._node_for(sample_tree / "alpha"))
     fm._paste()
+    settle_tasks(fm)
 
     assert not (sample_tree / "one.txt").exists()
     assert not (sample_tree / "two.txt").exists()
@@ -101,6 +104,7 @@ def test_a_copy_after_a_cut_clears_the_cut_flag(sample_tree, h):
 
     fm._navigate(fm._node_for(sample_tree / "alpha"))
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
 
     assert (sample_tree / "readme.txt").exists(), "a Copy, not a Cut, landed last -- the original stays put"
     assert (sample_tree / "alpha" / "readme.txt").exists()

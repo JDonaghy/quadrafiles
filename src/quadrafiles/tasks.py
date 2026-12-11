@@ -1,0 +1,210 @@
+"""Background execution for copy/move/duplicate/trash (#196): a small
+task/engine abstraction that keeps `_OpsMixin`'s own filesystem work off the
+dispatch thread -- the thread `_handle`/`_dispatch` run on, and the one
+`run_tui()`/`run_native()` block for their whole session (`QuiApp`/
+`QuiAppActions` are both `#[unsendable]`; a `self.actions.*` call from any
+other thread panics the PyO3 borrow the same way a reentrant call from
+inside a handler already does, just with no friendly `ReentrantCallError`
+to catch it -- see `TaskEngine`'s own doc for why that keeps every
+`self.actions`/model-tree mutation on this module's own "apply on the
+dispatch thread" side of the split).
+
+A job runs on its own private asyncio event loop (`TaskEngine._ensure_loop`),
+started lazily on a daemon thread the first time `run` is called: neither
+`run_tui()`/`run_native()` (both block the calling thread inside Rust, per
+their own docs) nor the headless `step()` harness this suite drives through
+(`conftest.py`) ever run an asyncio loop of their own for `asyncio.
+to_thread` to schedule onto, so this engine brings its own rather than
+asking either one to change shape -- `quadraui.aio.async_handler`/`.run()`
+are built for a caller already driving `App` through `await app.
+run_async()`, which this app's `cli.py` does not (and, per `aio.run`'s own
+doc, could not without also wiring real terminal input through `push_event`/
+`push_key_event`, a different, unrelated project).
+
+Progress (bytes/items done out of a batch's own total) is tracked on
+`Task` for a future progress UI (#197) to read -- `quadraui.aio.progress`'s
+own thread-safe, coalescing `report()` is what a `work` callable calls as
+often as it likes from the worker thread `asyncio.to_thread` runs it on;
+only the latest call between two deliveries on the engine's own loop is
+ever applied, the same "a burst coalesces to the last value" story that
+function's own doc tells. `Task.cancel` (a `threading.Event`) is here for
+the same forward-looking reason -- #198 owns actually setting it from a
+Cancel button; `work` already checks it between entries so that wiring
+has nothing left to add to this module.
+
+Completion still reaches the dispatch thread the same way `search.py`'s
+`_search_worker`/`SEARCH_WAKE`/`FileManager._drain_searches` already do it
+for a folder walk: once a job's `work` returns (or raises), the engine
+posts `TASK_WAKE` through the given `QuiAppWaker` -- `post`, not `notify`,
+since this needs a real `{"User": ...}` event queued for `run_tui()`'s own
+loop to wake and dispatch, not `quadraui.aio.run`'s wake-notify hook, which
+nothing here arms. `FileManager._drain_tasks` (the `_handle` branch for
+`TASK_WAKE`) is what actually calls the finished `Task.on_done`, on the
+dispatch thread -- the only place a `work` callable's own result is safe to
+turn into `self.actions.*` calls and model-tree mutations."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from quadraui.aio import progress as _progress
+
+# The `User` payload a finished job's own wake carries -- `FileManager.
+# _handle`'s own `isinstance(event, dict) and event.get("User") == TASK_WAKE`
+# branch, the same shape `SEARCH_WAKE`/`FS_WATCH_WAKE` already use.
+TASK_WAKE = "quadrafiles.tasks"
+
+
+@dataclass
+class Task:
+    """One running (or finished) background job -- this module's own
+    counterpart to `search.SearchState`. `items_total`/`bytes_total` are
+    set once, at `TaskEngine.run`; `items_done`/`bytes_done` are updated
+    only by the coalescing `report()` `TaskEngine.run` builds around this
+    task (never touched directly), from whichever thread `work` itself
+    runs on. `done`/`error`/`result` are written exactly once, right
+    before the engine posts `TASK_WAKE` -- read them only after seeing
+    this task back from `TaskEngine.drain()`, never before."""
+
+    label: str
+    items_total: int = 0
+    bytes_total: int = 0
+    items_done: int = 0
+    bytes_done: int = 0
+    done: bool = False
+    error: str | None = None
+    result: Any = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    # `_OpsMixin`'s own completion closure for this job (its "apply the
+    # result on the dispatch thread" half) -- set by the caller right after
+    # `TaskEngine.run` returns this `Task`, read only by `FileManager.
+    # _drain_tasks` once `done` is true. Kept here, not threaded through
+    # `TaskEngine.drain()`'s own return value, so the engine itself never
+    # needs to know anything about `ops.py`'s own result shapes.
+    on_done: Callable[["Task"], None] | None = field(default=None, repr=False, compare=False)
+
+
+class TaskEngine:
+    """Runs filesystem batches off the dispatch thread -- see the module
+    doc for the full story. One engine per `FileManager`, one private
+    event-loop thread shared by every job it ever runs; `_ensure_loop`
+    starts that thread the first time `run` is actually called, not in
+    `__init__`, so a session that never copies/moves/duplicates/trashes
+    anything never pays for a thread it has no use for."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock = threading.Lock()
+        # Every `Task` this engine has ever started, from `run()` until
+        # `drain()` hands it back: `_pending` while its own `work` hasn't
+        # returned yet, `_done` from then until the next `drain()` call.
+        # `idle()` -- a test's own "wait for the real work, then deliver
+        # its wake" helper (`conftest.settle_tasks`) -- is exactly "both
+        # are empty".
+        self._pending: list[Task] = []
+        self._done: list[Task] = []
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        """The private loop every job's own coroutine runs on, started
+        once and kept running (`run_forever`) for as long as this engine
+        exists -- a daemon thread, so it never keeps the process alive on
+        its own once every other thread has exited."""
+        with self._lock:
+            if self._loop is not None:
+                return self._loop
+            ready = threading.Event()
+            loop_box: list[asyncio.AbstractEventLoop] = []
+
+            def _run() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop_box.append(loop)
+                ready.set()
+                loop.run_forever()
+
+            threading.Thread(target=_run, name="quadrafiles-tasks", daemon=True).start()
+            ready.wait()
+            self._loop = loop_box[0]
+            return self._loop
+
+    def run(
+        self,
+        waker,
+        label: str,
+        work: Callable[[Task, Callable[[int, int], None]], Any],
+        *,
+        items_total: int = 0,
+        bytes_total: int = 0,
+    ) -> Task:
+        """Starts `work(task, report)` on a worker thread for a fresh
+        `Task` (`label`, `items_total`/`bytes_total` -- a future progress
+        UI's own display text), and returns that `Task` right away: this
+        call never blocks on `work` itself. `report(items_done,
+        bytes_done)` is the thread-safe, coalescing callable `work` should
+        call as often as it likes (even from a thread other than the one
+        `work` itself runs on, e.g. a `shutil.copyfileobj` callback) --
+        `quadraui.aio.progress`'s own doc covers the coalescing contract in
+        full. `work` checks `task.cancel` between entries on its own;
+        nothing here sets it (#198's own job).
+
+        Whatever `work` returns lands on `task.result`; an exception it
+        raises is caught here and lands on `task.error` instead (the
+        batch reports its own failure, the same `_search_worker` doc's
+        "it doesn't kill the app" story) -- either way `task.done` is set
+        and `waker.post(TASK_WAKE)` fires exactly once, from the engine's
+        own loop thread. `FileManager._drain_tasks` (on the dispatch
+        thread) is what actually calls `task.on_done` once it sees this
+        task back from `drain()`."""
+        loop = self._ensure_loop()
+        task = Task(label=label, items_total=items_total, bytes_total=bytes_total)
+        with self._lock:
+            self._pending.append(task)
+
+        def _apply_progress(value: tuple[int, int]) -> None:
+            items_done, bytes_done = value
+            task.items_done = items_done
+            task.bytes_done = bytes_done
+
+        async def _job() -> None:
+            report = _progress(waker, _apply_progress)
+
+            def _report(items_done: int, bytes_done: int) -> None:
+                report((items_done, bytes_done))
+
+            try:
+                task.result = await asyncio.to_thread(work, task, _report)
+            except Exception as exc:  # the batch reports its own failure; see the module doc
+                task.error = str(exc) or type(exc).__name__
+            finally:
+                task.done = True
+                with self._lock:
+                    self._pending.remove(task)
+                    self._done.append(task)
+                waker.post(TASK_WAKE)
+
+        asyncio.run_coroutine_threadsafe(_job(), loop)
+        return task
+
+    def drain(self) -> list[Task]:
+        """Every task that finished since the last `drain()` call --
+        `FileManager._drain_tasks`'s own tail call, always on the dispatch
+        thread."""
+        with self._lock:
+            done, self._done = self._done, []
+        return done
+
+    def has_pending(self) -> bool:
+        """Some job's own `work` hasn't returned yet --
+        `conftest.settle_tasks`'s own "wait for the real work to finish,
+        then deliver its wake" poll condition, the one thing a test
+        (running on the dispatch thread itself, same as the real app) can
+        safely check about a job running on this engine's own thread(s).
+        `False` the instant every outstanding `work` call has returned,
+        even if its own `Task` hasn't been drained (`drain()`) yet --
+        that drain is exactly what posting and stepping the wake this
+        helper sends right after is for."""
+        with self._lock:
+            return bool(self._pending)

@@ -18,7 +18,7 @@ below for exactly what's missing; every click-driven test here is
 unaffected."""
 
 import pytest
-from conftest import let_double_click_window_pass, pointer
+from conftest import let_double_click_window_pass, pointer, settle_tasks
 
 from quadrafiles import FileManager
 from quadrafiles.app import DELETE_KEY, DOWN_KEY, MENU_KEY, UNDO_SUPPORTED, _key_event
@@ -143,6 +143,7 @@ def test_duplicate_acts_on_the_full_selection(sample_tree, h):
     _ctrl_click(ui, "beta")
 
     fm.step({"Accelerator": ["fm:accel:duplicate", {"shift": False, "ctrl": False, "alt": False, "cmd": False}]})
+    settle_tasks(fm)
 
     names = {c.name for c in fm.open[fm.active_tab].children}
     assert "alpha copy" in names
@@ -162,6 +163,7 @@ def test_copy_then_paste_pastes_every_selected_item(sample_tree, h):
 
     fm._navigate(fm._node_for(sample_tree / "beta"))
     fm.step({"Accelerator": ["fm:accel:paste", {"shift": False, "ctrl": False, "alt": False, "cmd": False}]})
+    settle_tasks(fm)
 
     names = {c.name for c in fm.open[fm.active_tab].children}
     assert names == {"alpha", "readme.txt"}
@@ -180,6 +182,7 @@ def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(sample_tre
     assert "Move 2 items to the Trash?" in dialog_screen
 
     fm.step(_key_event({"Named": "Enter"}))  # the dialog's default button
+    settle_tasks(fm)
 
     names = {c.name for c in fm.open[fm.active_tab].children}
     assert names == {"alpha"}
@@ -197,6 +200,7 @@ def test_undo_after_a_multi_trash_restores_every_item(sample_tree, h):
     _ctrl_click(ui, "readme.txt")
     fm.step(_key_event(DELETE_KEY))
     fm.step(_key_event({"Named": "Enter"}))
+    settle_tasks(fm)
 
     fm.step({"ToastActionClicked": "undo"})
 

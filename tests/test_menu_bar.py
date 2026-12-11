@@ -10,6 +10,7 @@ from pathlib import Path
 
 from conftest import click as _click
 from conftest import find_row as _find_row
+from conftest import settle_tasks
 
 from quadrafiles import FileManager, keymap
 from quadrafiles.app import (
@@ -254,6 +255,7 @@ def test_edit_paste_pastes_the_copied_file_into_the_browsed_folder(sample_tree):
 
     fm.step(_alt("e"))
     fm.step({"MenuActivated": MENU_EDIT_PASTE_ID})
+    settle_tasks(fm)
 
     assert "readme.txt" in [c.name for c in (fm.open[fm.active_tab].children or [])]
     assert (sample_tree / "alpha" / "readme.txt").exists()

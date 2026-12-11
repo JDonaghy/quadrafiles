@@ -172,6 +172,24 @@ def let_double_click_window_pass() -> None:
     time.sleep(_DOUBLE_CLICK_WINDOW_S)
 
 
+def settle_tasks(fm: FileManager) -> None:
+    """Wait for every in-flight background copy/move/duplicate/trash job
+    (#196, `fm._task_engine`) to finish, then deliver its wake through the
+    waker and let one step apply it -- the same dance `test_search.py`'s
+    own `_settle` already does for a search's worker thread, since a
+    paste/duplicate(-many)/trash(-many) accelerator now only *starts* its
+    own job; whatever it used to do synchronously (the model update, the
+    message, the Undo entry, the toast) only lands once this has run."""
+    from quadrafiles.app import TASK_WAKE
+
+    deadline = time.time() + 5
+    while fm._task_engine.has_pending():
+        assert time.time() < deadline, "background task never finished"
+        time.sleep(0.01)
+    fm.app.qui.waker().post(TASK_WAKE)
+    fm.app.step()
+
+
 def find_row(fm: FileManager, text: str) -> tuple[float, float]:
     """(x, y) of `text`'s first occurrence on the painted screen -- clicking
     here lands inside that row, details-table or tree alike. `click`/
