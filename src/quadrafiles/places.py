@@ -165,7 +165,9 @@ def _mac_sections(home: Path) -> list[PlaceSection]:
     `FileManager.__init__` is what actually hides either one when this
     *session* can't serve it (`drop_unsupported_virtual_places`, run after
     `self.sections` is built) -- not this function, which only knows the
-    host OS, same as every other section here."""
+    host OS, same as every other section here. The home folder sits in
+    Locations, not Favorites -- Finder puts it alongside the boot disk
+    and other volumes, not next to Applications/Desktop/Documents (#182)."""
     sections = [
         PlaceSection(
             "Favorites",
@@ -174,7 +176,6 @@ def _mac_sections(home: Path) -> list[PlaceSection]:
                 Place("Desktop", home / "Desktop", "layout", "▭"),
                 Place("Documents", home / "Documents", "files", "≡"),
                 Place("Downloads", home / "Downloads", "folder", "↓"),
-                Place(home.name, home, "account", "⌂"),
             ])),
         ),
         PlaceSection(
@@ -183,7 +184,10 @@ def _mac_sections(home: Path) -> list[PlaceSection]:
                 Place("iCloud Drive", home / "Library" / "Mobile Documents" / "com~apple~CloudDocs", "sync", "○"),
             ]),
         ),
-        PlaceSection("Locations", _existing(_mac_volumes())),
+        PlaceSection(
+            "Locations",
+            (*_existing([Place(home.name, home, "account", "⌂")]), *_existing(_mac_volumes())),
+        ),
         PlaceSection("Tags", _tag_places()),
     ]
     return [s for s in sections if s.places]
