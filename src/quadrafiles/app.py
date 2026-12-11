@@ -249,7 +249,9 @@ from .fs import (
     FS_WATCH_WAKE,
     Node,
     _FolderSnapshot,
+    _VisibleFolderWatch,
     _copy_entry_to,
+    _expanded_descendants,
     _folder_signature,
     _invalid_rename_name,
     _is_under,
@@ -1021,6 +1023,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # on; see that method's own doc for why this app doesn't start it
         # here unconditionally).
         self._fw_watcher: _FolderSnapshot | None = None
+        # #93: quick-signature baselines for every other watched-but-not-
+        # active-cursor folder (an expanded outline level, an open Miller
+        # column, the preview pane's own folder-summary target) -- see
+        # `_visible_watch_targets`/`_poll_visible_extras`. Lives alongside
+        # `_fw_watcher` (on, off, and reset together by `enable_fs_watch`/
+        # `disable_fs_watch`), kept as its own object rather than folded
+        # into `_fw_watcher` itself since it's quick-signature-only and
+        # keyed by a capped, LRU-evicted set of paths -- see
+        # `_VisibleFolderWatch`'s own doc.
+        self._fw_extra: _VisibleFolderWatch | None = None
         self._fw_thread: tuple[threading.Event, threading.Thread] | None = None
         # `quadraui.app.App` around `_render`'s own layout tree, dispatched
         # through `_handle` for whatever no typed node's own callback claims
@@ -1151,9 +1163,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @active_tab.setter
     def active_tab(self, value: int) -> None:
+        switched = value != self.model.active_tab
         self.model.active_tab = value
         self._focus_grid()
         self._mark_settings_dirty()
+        if switched:
+            self._fs_watch_on_tab_switch()
 
     def _grid_widget_id(self, tab: int) -> str:
         """`tab`'s own grid widget id -- `fm:grid:<tab>` for the list view
@@ -2197,16 +2212,27 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         self._new_tab(node)
 
-    def _refresh(self) -> None:
-        node = self.cursor
-        search = _search_of(node)
-        if search is not None:
-            self._run_search(node, search.query, search.scope, search.root)
-            return
-        virtual = _virtual_of(node)
-        if virtual is not None:
-            self._run_virtual_listing(node, virtual.label, virtual.kind, virtual.tag)
-            return
+    def _reload_node(self, node: Node) -> None:
+        """Re-read `node`'s own immediate children fresh from disk --
+        shared by `_refresh()` (the active tab's own folder, `r`/the
+        active-cursor fs-watch) and `_poll_visible_extras`/
+        `_fs_watch_on_tab_switch` (#93: every other watched folder -- an
+        expanded outline level, a Miller column, the preview pane's own
+        folder-summary target, or a tab reactivated after drifting while
+        inactive). Drops every now-stale tag-color cache entry under
+        `node`'s old or new listing (`_tag_color_for`'s own cache) and
+        surfaces a load error (`_report_load_error`) the same way
+        `_refresh` always has -- neither of those is specific to the
+        active tab. Leaves `self.message`/`self.selected_file` alone;
+        callers that care about those (just `_refresh`, for the active
+        tab) handle them themselves. One exception: if `node` is also the
+        preview pane's own target right now (#93 -- it's exactly the node
+        `_visible_watch_targets`'s own preview-target branch reports),
+        `self._preview_leaf` is rebuilt too -- it's cached from
+        `selected_file` at selection time (`_set_selected_file`'s own
+        doc), so a reload that leaves the selection itself untouched would
+        otherwise leave that cache showing the folder's old item count/
+        names forever."""
         stale_paths = {child.path for child in node.children or ()}
         node.children = None
         ensure_loaded(node, show_hidden=self.show_hidden)
@@ -2218,6 +2244,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # instead of showing whatever was true before this reload.
         for path in stale_paths | {child.path for child in node.children or ()}:
             self._tag_cache.pop(path, None)
+        if node is self.selected_file:
+            self._refresh_preview()
+
+    def _refresh(self) -> None:
+        node = self.cursor
+        search = _search_of(node)
+        if search is not None:
+            self._run_search(node, search.query, search.scope, search.root)
+            return
+        virtual = _virtual_of(node)
+        if virtual is not None:
+            self._run_virtual_listing(node, virtual.label, virtual.kind, virtual.tag)
+            return
+        self._reload_node(node)
         if not node.load_error:
             self.message = f"reloaded {node.name or node.path}"
         if self.selected_file is not None and self.selected_file not in node.children:
@@ -4146,45 +4186,81 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     # Off by default; wired on for a real `--tui`/`--native` session (see
     # cli.py), not here, so a bare `FileManager()` in a script or test never
     # gets a background thread it didn't ask for. Same shape as hot reload,
-    # just watching the active tab's own folder instead of a module's source
-    # file: a daemon thread stats that folder's listing (`_folder_signature`)
-    # on an interval, posts `FS_WATCH_WAKE` through the waker on a change,
-    # and the wake -- dispatched on the run loop's own thread, like every
-    # other event -- re-runs the same `ensure_loaded`/`_report_load_error`
-    # work `r` (`_refresh`) already does. Dependency-free on purpose: polling
-    # one folder's `stat()`s is cheap enough that a real OS-level watcher
-    # (inotify/FSEvents/ReadDirectoryChangesW, e.g. the `watchdog` package)
-    # isn't worth this app's first runtime dependency beyond `quadraui`
-    # itself for a first pass -- revisit if the interval ever needs to drop
-    # low enough for that tradeoff to flip.
+    # just watching folders instead of a module's source file: a daemon
+    # thread stats their listings on an interval, posts `FS_WATCH_WAKE`
+    # through the waker on a change, and the wake -- dispatched on the run
+    # loop's own thread, like every other event -- re-runs the same
+    # `ensure_loaded`/`_report_load_error` work `r` (`_refresh`) already does.
+    # Dependency-free on purpose: polling a folder's `stat()`s is cheap
+    # enough that a real OS-level watcher (inotify/FSEvents/
+    # ReadDirectoryChangesW, e.g. the `watchdog` package) isn't worth this
+    # app's first runtime dependency beyond `quadraui` itself for a first
+    # pass -- revisit if the interval ever needs to drop low enough for that
+    # tradeoff to flip.
     #
-    # Scope matches `_refresh()`'s own: only the active tab's folder, not
-    # every open tab or every loaded-but-not-shown `Node`. Switching tabs or
-    # drilling into a subfolder moves the watch there on the very next tick
-    # (`_fs_watch_loop` re-reads `self.cursor.path` each time, not a path
-    # captured once at `enable_fs_watch` time). `_FolderSnapshot` keeps one
-    # baseline per path rather than just the most recent one, so landing on
-    # a folder this session hasn't watched before (a plain navigation) takes
-    # a silent first baseline instead of reading as "changed" -- a
-    # navigation must not itself trigger `_refresh()`, which would stomp the
-    # selection `_go_up`/`_navigate(select=...)` just set (see
-    # `tests/test_navigation.py`). A folder watched before and revisited
-    # still compares against its own last-known listing, so an edit made
-    # while a different tab was active is caught the moment this one
-    # becomes active again.
+    # Two watchers, two fidelities (#93):
+    #
+    # `_fw_watcher` (`_FolderSnapshot`) is the active tab's own cursor only,
+    # full-fidelity (a per-entry `stat()` pass below `_FULL_STAT_WATCH_LIMIT`)
+    # -- exactly today's pre-#93 scope, unchanged. `_fw_extra`
+    # (`_VisibleFolderWatch`) is everything else this frame's active tab
+    # actually paints a folder listing for -- every outline level expanded
+    # in list view, every open column in columns view, the preview pane's
+    # own folder-summary target -- quick-signature only
+    # (`_visible_watch_targets`/`_poll_visible_extras`), since there can be
+    # many of these in play at once where there is only ever one cursor.
+    # Switching tabs or drilling into a subfolder moves `_fw_watcher`'s own
+    # watch there on the very next tick (`_fs_watch_loop` re-reads
+    # `self.cursor.path` each time, not a path captured once at
+    # `enable_fs_watch` time); `_visible_watch_targets` is recomputed fresh
+    # every poll for the same reason.
+    #
+    # Every *other* open tab is not polled at all, continuously or
+    # otherwise -- it isn't on screen, so there is nothing to repaint even
+    # if it's stale. Instead it catches up the moment it's actually made
+    # active (`_fs_watch_on_tab_switch`, from the `active_tab` setter,
+    # reading `self.cursor` *after* the switch already landed -- never an
+    # index captured before it, which an in-between list mutation like
+    # `_close_tab`/`_reorder_tabs` could invalidate): a signature compare
+    # against whatever that folder's baseline was the last time *it* was
+    # active (kept fresh the whole time by the same polling every active
+    # tab gets), reloading only if it drifted while inactive.
+    # `_FolderSnapshot`/`_VisibleFolderWatch` both keep one baseline per
+    # path rather than just the most recently watched one, so landing on a
+    # folder this session hasn't watched before (a plain navigation, or a
+    # tab's very first activation) takes a silent first baseline instead
+    # of reading as "changed" -- a navigation must not itself trigger a
+    # reload, which would stomp the selection `_go_up`/
+    # `_navigate(select=...)` just set (see `tests/test_navigation.py`).
 
     def enable_fs_watch(self, interval: float | None = 1.0) -> None:
-        """Watch the active tab's own folder for changes made outside this
-        app (Finder, another terminal, `rm`/`mv`, ...) and refresh it the
-        same way `r` already does. With `interval` (seconds) a daemon
-        thread checks the folder and wakes the event loop on a change, so a
-        running `run_tui()`/`run_native()` session picks an external edit up
-        with no input; with `interval=None` nothing happens until
-        `fs_watch_if_changed()` is called (the shape tests use). Calling
-        this again restarts the watch."""
+        """Watch every folder this frame's active tab actually shows --
+        its own cursor, any expanded outline level, any open column, the
+        previewed folder's own summary (#93) -- for changes made outside
+        this app (Finder, another terminal, `rm`/`mv`, ...), and refresh
+        whichever of those drifted the same way `r` already does for the
+        cursor itself. Every other open tab catches up the moment it's
+        activated instead of being polled while inactive. With `interval`
+        (seconds) a daemon thread checks and wakes the event loop on a
+        change, so a running `run_tui()`/`run_native()` session picks an
+        external edit up with no input; with `interval=None` nothing
+        happens until `fs_watch_if_changed()` is called (the shape tests
+        use). Calling this again restarts the watch."""
         self.disable_fs_watch()
         self._fw_watcher = _FolderSnapshot()
         self._fw_watcher.snapshot(self.cursor.path)
+        self._fw_extra = _VisibleFolderWatch()
+        # Baseline every folder already visible right now (#93), the same
+        # "arriving isn't an edit" first-snapshot `_fw_watcher` just took
+        # for the cursor above -- `_VisibleFolderWatch.changed`'s own
+        # silent-first-sight behavior only covers a folder *becoming*
+        # visible after the watch is already running (a later expand, a
+        # deeper column, a new preview target); without this, a folder
+        # already open when `enable_fs_watch` is called would have no
+        # baseline until the first poll *after* an edit, and that very
+        # poll would just silently arm one instead of reporting the edit.
+        for node in self._visible_watch_targets():
+            self._fw_extra.snapshot(node.path)
         if interval is not None:
             stop = threading.Event()
             thread = threading.Thread(
@@ -4204,32 +4280,118 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             thread.join(timeout=2.0)
             self._fw_thread = None
         self._fw_watcher = None
+        self._fw_extra = None
+
+    def _visible_watch_targets(self) -> list[Node]:
+        """Every folder (#93) besides the active cursor itself (already
+        covered, full-fidelity, by `self._fw_watcher`) that this frame's
+        active tab actually paints a listing for: each outline level
+        expanded under the cursor (`_expanded_descendants` -- `Node.
+        expanded` only ever gets set by list view's own disclosure
+        triangles, so this is naturally empty while in icon/gallery view,
+        or in list view with nothing expanded), each open column in
+        columns view (`columns._column_folders`), and the preview pane's
+        own folder-summary target, when it's showing one. A search/
+        virtual-listing (#164) tab contributes no outline/column targets
+        -- there is no real folder behind either to watch -- but can
+        still contribute a preview target (a search hit can name a real
+        directory)."""
+        targets: list[Node] = []
+        cursor = self.cursor
+        if _search_of(cursor) is None and _virtual_of(cursor) is None:
+            if self.view_mode == "columns":
+                targets.extend(n for n in columns._column_folders(self) if n is not cursor)
+            else:
+                targets.extend(_expanded_descendants(cursor))
+        preview_target = self.selected_file
+        if (
+            self.preview_visible
+            and preview_target is not None
+            and preview_target.is_dir
+            and preview_target is not cursor
+        ):
+            targets.append(preview_target)
+        return targets
+
+    def _poll_visible_extras(self) -> bool:
+        """Compare+reload every `_visible_watch_targets()` folder against
+        `self._fw_extra`'s own quick-signature baseline, reloading
+        (`_reload_node`) and re-arming the baseline for each one that
+        drifted. Returns whether anything changed, same `bool` convention
+        `fs_watch_if_changed` already has for the active cursor. A no-op
+        (returns `False`) with fs-watch off."""
+        if self._fw_extra is None:
+            return False
+        changed_any = False
+        for node in self._visible_watch_targets():
+            if self._fw_extra.changed(node.path):
+                self._reload_node(node)
+                self._fw_extra.snapshot(node.path)
+                changed_any = True
+        return changed_any
+
+    def _fs_watch_on_tab_switch(self) -> None:
+        """#93: the half of fs-watch that covers every open tab besides
+        whichever one just became active -- called from the `active_tab`
+        setter right after the switch lands, so `self.cursor` already
+        names the tab being entered. If that folder drifted from its own
+        last-known baseline while it sat inactive, reload it now, before
+        this frame paints it, rather than silently showing stale content
+        until the next unrelated reload. A tab that was active before got
+        its baseline kept fresh the whole time by the ordinary continuous
+        polling every active tab gets, so this only ever actually reloads
+        something on a real external edit made while this specific tab
+        sat inactive; a tab that's never been active before (just opened)
+        has no baseline yet and reads as unchanged, same "arriving isn't
+        an edit" rule `_FolderSnapshot.changed` already follows. A no-op
+        with fs-watch off, or for a search/virtual-listing tab (no real
+        folder behind either to baseline)."""
+        if self._fw_watcher is None:
+            return
+        node = self.cursor
+        if _search_of(node) is not None or _virtual_of(node) is not None:
+            return
+        if self._fw_watcher.changed(node.path):
+            self._reload_node(node)
+            self._fw_watcher.snapshot(node.path)
+            if self.selected_file is not None and self.selected_file not in node.children:
+                self._set_selected_file(None)
 
     def _fs_watch_loop(self, waker, interval: float, stop: threading.Event) -> None:
-        """Post `FS_WATCH_WAKE` on every tick the active folder's listing
-        differs from the last-seen baseline. Reads `self._fw_watcher`/
-        `self.cursor.path` fresh each tick rather than anything captured at
-        `enable_fs_watch` time, the same "always reflects whatever the
-        handler currently has" story `FileManager._watch_loop` follows for
-        hot reload -- a tab switch or drill-down mid-session moves the watch
-        with no extra wiring. Posting per tick instead of once per distinct
-        change is the same safety net `_watch_loop`'s own doc describes: a
-        wake a backend drops or coalesces still gets a fresh one next tick,
-        since `changed()` stays `True` until something actually re-arms the
-        baseline (`fs_watch_if_changed`). `self.cursor` reads `self.open`/
-        `self.active_tab`, both mutated on the run loop's own thread (e.g.
-        `_close_tab`); the tiny window between the two mutations could raise
-        `IndexError` here, which would otherwise kill this daemon thread for
-        the rest of the session, so a tick that hits any transient error
-        just waits for the next one instead of propagating."""
+        """Post `FS_WATCH_WAKE` on every tick anything `_fw_watcher`/
+        `_fw_extra` is watching differs from its last-seen baseline. Reads
+        `self._fw_watcher`/`self._fw_extra`/`self.cursor.path` fresh each
+        tick rather than anything captured at `enable_fs_watch` time, the
+        same "always reflects whatever the handler currently has" story
+        `FileManager._watch_loop` follows for hot reload -- a tab switch or
+        drill-down mid-session moves the watch with no extra wiring.
+        Posting per tick instead of once per distinct change is the same
+        safety net `_watch_loop`'s own doc describes: a wake a backend
+        drops or coalesces still gets a fresh one next tick, since
+        `changed()` stays `True` until something actually re-arms the
+        baseline (`fs_watch_if_changed`). Only *compares* here, never
+        reloads -- `changed()` on both watchers is read-only once a path
+        has a baseline (`_VisibleFolderWatch.changed`'s own doc), so this
+        is safe to run concurrently with the run loop's own thread; the
+        actual reload (`_poll_visible_extras`/`_refresh`, which mutate
+        `Node`s the render path reads) only ever happens from
+        `fs_watch_if_changed`, dispatched on the run loop's own thread like
+        every other event. `self.cursor` reads `self.open`/`self.active_tab`,
+        both mutated on the run loop's own thread (e.g. `_close_tab`); the
+        tiny window between the two mutations could raise `IndexError`
+        here, which would otherwise kill this daemon thread for the rest
+        of the session, so a tick that hits any transient error just waits
+        for the next one instead of propagating."""
         while not stop.wait(interval):
             watcher = self._fw_watcher
+            extra = self._fw_extra
             if watcher is None:
                 continue
             try:
-                if _search_of(self.cursor) is not None or _virtual_of(self.cursor) is not None:
-                    continue  # a search/virtual-listing (#164) tab's listing isn't a folder to watch
-                changed = watcher.changed(self.cursor.path)
+                cursor_is_folder = _search_of(self.cursor) is None and _virtual_of(self.cursor) is None
+                changed = cursor_is_folder and watcher.changed(self.cursor.path)
+                if not changed and extra is not None:
+                    changed = any(extra.changed(n.path) for n in self._visible_watch_targets())
             except Exception:
                 continue
             if changed:
@@ -4237,17 +4399,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def fs_watch_if_changed(self) -> bool:
         """Refresh the active folder when the watcher noticed a change since
-        the last check, else `False`. Needs `enable_fs_watch()` first."""
+        the last check, and reload any other watched folder
+        (`_poll_visible_extras`, #93) that drifted too. Returns whether
+        anything changed. Needs `enable_fs_watch()` first."""
         if self._fw_watcher is None:
             raise RuntimeError("enable_fs_watch() has not been called")
-        if _search_of(self.cursor) is not None or _virtual_of(self.cursor) is not None:
-            return False
-        path = self.cursor.path
-        if not self._fw_watcher.changed(path):
-            return False
-        self._fw_watcher.snapshot(path)
-        self._refresh()
-        return True
+        changed_any = False
+        if _search_of(self.cursor) is None and _virtual_of(self.cursor) is None:
+            path = self.cursor.path
+            if self._fw_watcher.changed(path):
+                self._fw_watcher.snapshot(path)
+                self._refresh()
+                changed_any = True
+        if self._poll_visible_extras():
+            changed_any = True
+        return changed_any
 
     # --- render + handle -----------------------------------------------------
 
