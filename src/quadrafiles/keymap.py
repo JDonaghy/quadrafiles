@@ -33,7 +33,8 @@ backend doesn't understand (no physical Cmd key off macOS, no terminal
 that forwards Cmd at all -- see the TUI-degradation note again), so an
 inapplicable registration just never fires; `context()` only matters for
 *display* (the menu's `key_equivalent`, the help overlay's TUI column) and
-for the one exception called out on `COPY_ACCEL_ID`'s own doc.
+for the two exceptions called out on `COPY_ACCEL_ID`/`CUT_ACCEL_ID`'s own
+doc.
 
 Universal `KeyBinding` variants (`quadraui.wire.KeyBinding`'s bare
 `Literal['Copy', 'Paste', 'Find', 'Close', 'Undo', 'Redo', 'Quit', ...]`
@@ -49,15 +50,23 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 issue this module implements wrote out cell by cell.
 
 Commands whose feature has not landed in this app yet (multi-select/Mark,
-Select All, Cut, opening the menu bar itself rather than a row's context
-menu) are simply absent here, not wired to an inert chord -- see the
-issue's own "Commands whose feature has not landed yet" rule. "Quick Look"
-(#81) is not on that list, but it has no row here either, and never will:
-it is a bare Space, and this module's own "No row here binds a bare
-letter, digit or space" rule (below) still holds -- `app.py`'s
-`FileManager._type_select` claims it directly instead
-(`FileManager._toggle_quick_look`), the same way type-to-select itself
-already claims every other bare printable key.
+Select All, opening the menu bar itself rather than a row's context menu)
+are simply absent here, not wired to an inert chord -- see the issue's own
+"Commands whose feature has not landed yet" rule. "Quick Look" (#81) is
+not on that list, but it has no row here either, and never will: it is a
+bare Space, and this module's own "No row here binds a bare letter, digit
+or space" rule (below) still holds -- `app.py`'s `FileManager._type_select`
+claims it directly instead (`FileManager._toggle_quick_look`), the same way
+type-to-select itself already claims every other bare printable key.
+"Cut" is *not* on that list any more either: `fm:accel:cut` below gives it
+the OS-native chord off a mac-native build (Cmd-X, matching `fm:accel:
+copy`'s own `cmd+c`) and the universal `ctrl+x` elsewhere -- the TUI
+column uses the same `ctrl+x`, no real terminal keyboard sending a Cmd-
+anything (the module's own "TUI degradation" note). `fm:accel:paste`
+already handles both halves: a pending Cut moves the clipboard's own
+nodes into the target folder on the next Paste instead of copying them
+(`ops._OpsMixin._paste`'s own doc) -- there is no separate "Paste as
+Move" command.
 "Redo" is *not* on that list any more either: `fm:accel:redo` below gives
 it the universal `Redo` `KeyBinding` on MAC (Finder's own Cmd-Shift-Z,
 matching `fm:accel:undo`'s own `Undo` there) but a literal `ctrl+y` on
@@ -132,7 +141,7 @@ def context() -> str:
 # The universal `KeyBinding` names this table uses -- see the module doc.
 # Passed to `register_accelerator`/a menu's `key_equivalent` as a bare
 # string rather than wrapped in `{"Literal": ...}`.
-_UNIVERSAL = frozenset({"Copy", "Paste", "Find", "Close", "Undo", "Redo", "Quit"})
+_UNIVERSAL = frozenset({"Copy", "Cut", "Paste", "Find", "Close", "Undo", "Redo", "Quit"})
 
 # What the installed quadraui build's own generic (non-native) renderer
 # shows for each universal name -- confirmed empirically against the
@@ -144,6 +153,11 @@ _UNIVERSAL = frozenset({"Copy", "Paste", "Find", "Close", "Undo", "Redo", "Quit"
 # lets it render the right text for whichever backend is actually live.
 _UNIVERSAL_DISPLAY = {
     "Copy": "Ctrl+C",
+    # Same "Ctrl+<letter>" pattern `Copy`'s own entry already confirmed
+    # empirically, not independently re-confirmed against a native build
+    # (none runs headless in this environment) -- the one entry here that
+    # is an assumption rather than a measurement.
+    "Cut": "Ctrl+X",
     "Paste": "Ctrl+V",
     "Find": "Ctrl+F",
     "Close": "Ctrl+W",
@@ -452,6 +466,21 @@ COMMANDS: tuple[Command, ...] = (
         tui=("Copy",),
     ),
     Command(
+        "fm:accel:cut",
+        "Cut",
+        run=lambda fm: fm._cut_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
+        accelerators=(
+            # Same split `fm:accel:copy` already uses, for the same reason
+            # (`CUT_ACCEL_ID`'s own doc): `ctrl+x` for a non-mac context,
+            # dropped outright on an actual mac-native build so only the
+            # universal `Cut` below (`cmd+x` there) fires.
+            Accel("fm:accel:cut", "ctrl+x", (WIN_LINUX, TUI)),
+            Accel("fm:accel:cut_cmd", "Cut", (MAC, WIN_LINUX, TUI)),
+        ),
+        tui=("ctrl+x",),
+    ),
+    Command(
         "fm:accel:paste",
         "Paste",
         run=lambda fm: fm._paste(),
@@ -696,3 +725,10 @@ LITERAL_CHAR_ACCEL_IDS: dict[str, str] = {
 # to choose" this early (`__init__`, before either run call) -- see the
 # module doc's own context() note.
 COPY_ACCEL_ID = "fm:accel:copy"
+
+# `CUT_ACCEL_ID`: `app.py`'s registration loop drops this one id outright
+# too, on an actual mac-native build -- the exact same AppKit
+# `register_accelerator("ctrl+x")`-binds-to-Cmd-X-anyway collision
+# `COPY_ACCEL_ID`'s own doc already describes, just for Cut's own
+# ctrl+x/cmd+x pair instead of Copy's ctrl+c/cmd+c.
+CUT_ACCEL_ID = "fm:accel:cut"

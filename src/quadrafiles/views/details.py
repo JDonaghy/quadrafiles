@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 import mimetypes
 import sys
+from pathlib import Path
 from typing import Callable
 
 from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
@@ -1020,6 +1021,7 @@ def _tree_row_cells(
     where_for: Callable[[Node], str] | None,
     modified_width_chars: float | None,
     muted_fg: dict | None,
+    cut_paths: frozenset[Path] = frozenset(),
 ) -> list[dict]:
     """One `TreeTableControllerNode`'s own `cells`, in the same column
     order and with the same Name-cell marker/tag-dot/extension-hiding
@@ -1038,13 +1040,15 @@ def _tree_row_cells(
     `details_table`'s own `"decoration": "Muted"` gives a flat row.
     `muted_fg` is `None` for a direct caller (`--dump`, most tests) that
     never passes one -- those rows paint with the theme's own default
-    color, same as before `node.hidden` existed."""
+    color, same as before `node.hidden` existed. `cut_paths` dims the same
+    way for a node a pending Cut is about to move out of here on the next
+    Paste -- empty for a direct caller that never passes one."""
     display_name = _display_name(node, show_extensions=show_extensions, collisions=collisions)
     if nerd_fonts_enabled:
         name = f"{_codicon_glyph(node)} {display_name}"
     else:
         name = display_name
-    fg = muted_fg if node.hidden else None
+    fg = muted_fg if (node.hidden or node.path in cut_paths) else None
     dot = _tag_dot_span(tag_color_for(node)) if tag_color_for is not None else None
     name_spans = [dot] if dot is not None else []
     name_spans.append({"text": name, "fg": fg, "bg": None})
@@ -1081,6 +1085,7 @@ def _tree_table_node(
     sort_reverse: bool,
     by_id: dict[str, Node],
     expanded_ids: list[str],
+    cut_paths: frozenset[Path] = frozenset(),
 ) -> dict:
     """`node` as a `TreeTableControllerNode` (#132), recording it into
     `by_id` -- keyed by `str(node.path)`, the same stable row id
@@ -1120,6 +1125,7 @@ def _tree_table_node(
             where_for=where_for,
             modified_width_chars=modified_width_chars,
             muted_fg=muted_fg,
+            cut_paths=cut_paths,
         ),
     }
     if node.is_dir:
@@ -1142,6 +1148,7 @@ def _tree_table_node(
                     sort_reverse=sort_reverse,
                     by_id=by_id,
                     expanded_ids=expanded_ids,
+                    cut_paths=cut_paths,
                 )
                 for child in _tree_sort_children(node.children, sort_col, sort_reverse)
             ]
@@ -1213,6 +1220,7 @@ def _list_leaf(
     by_id: dict[str, Node] = {}
     expanded_ids: list[str] = []
     top_collisions = _extension_collisions(folder.children or [])
+    cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
     # `search` here is `grid_leaf`'s own `search or virtual` -- a `SearchState`
     # or a `VirtualListing` (#164, Recents/a tag); both carry `.finished`,
     # which is all this needs.
@@ -1252,6 +1260,7 @@ def _list_leaf(
                 sort_reverse=fm.sort_reverse,
                 by_id=by_id,
                 expanded_ids=expanded_ids,
+                cut_paths=cut_paths,
             )
             for child in windowed_children
         ]
@@ -1528,6 +1537,7 @@ def icon_grid_table(
     _dispatch`'s own `"IconGrid"` branch for that reason."""
     items = []
     collisions = _extension_collisions(folder.children or [])
+    cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
     for child in children:
         label = _display_name(child, show_extensions=show_extensions, collisions=collisions)
         item = {
@@ -1535,7 +1545,7 @@ def icon_grid_table(
             "icon": FOLDER_ICON if child.is_dir else FILE_ICON,
             "label": _styled_text(label),
         }
-        if child.hidden:
+        if child.hidden or child.path in cut_paths:
             item["decoration"] = "Muted"
         if where_for is not None:
             item["detail"] = _styled_text(where_for(child))

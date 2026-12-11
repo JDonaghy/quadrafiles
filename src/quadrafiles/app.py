@@ -1066,15 +1066,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._apply_system_theme()
         # Every chord `keymap.COMMANDS` carries, registered unconditionally
         # (`keymap.py`'s own doc on why registration itself stays lenient).
-        # One exception: `keymap.COPY_ACCEL_ID` (`ctrl+c`) is dropped on an
-        # actual mac-native build, so only the universal `Copy` chord --
-        # `cmd+c` there -- fires Copy, the "Ctrl-C no longer also copies on
-        # macOS native" fix; see that constant's own doc for the one case
-        # registration itself, not just display, needs `keymap.context()`.
+        # Two exceptions: `keymap.COPY_ACCEL_ID` (`ctrl+c`) and
+        # `keymap.CUT_ACCEL_ID` (`ctrl+x`) are both dropped on an actual
+        # mac-native build, so only their own universal `Copy`/`Cut` chord
+        # -- `cmd+c`/`cmd+x` there -- fires, the "Ctrl-C/Ctrl-X no longer
+        # also copy/cut on macOS native" fix; see those constants' own doc
+        # for the one case registration itself, not just display, needs
+        # `keymap.context()`.
         mac_native = keymap.context() == keymap.MAC
+        mac_skipped_accel_ids = (keymap.COPY_ACCEL_ID, keymap.CUT_ACCEL_ID)
         for cmd in keymap.COMMANDS:
             for accel in cmd.accelerators:
-                if mac_native and accel.id == keymap.COPY_ACCEL_ID:
+                if mac_native and accel.id in mac_skipped_accel_ids:
                     continue
                 try:
                     self.app.qui.register_accelerator(
