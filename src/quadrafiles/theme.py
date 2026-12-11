@@ -119,7 +119,11 @@ _VSCODE_DARK_THEME = {
     "surface_bg": "#252526",
     "surface_fg": "#cccccc",
     "accent_bg": "#007acc",
-    "accent_fg": "#ffffff",
+    # Lighter than `accent_bg`, not pure white -- `Theme::focus_ring_color()`
+    # (quadraui) tracks this field by default, so a stark white here paints
+    # a stark white ring wherever one shows (`_FOCUS_RING_WIDTH`'s own doc
+    # covers the "off by default" half; this is the "themed" half).
+    "accent_fg": "#4da6ff",
     "selected_bg": "#264f78",
     "selection_bg": "#264f78",
     "hover_bg": "#2a2d2e",
@@ -144,7 +148,9 @@ _VSCODE_LIGHT_THEME = {
     "surface_bg": "#f3f3f3",
     "surface_fg": "#424242",
     "accent_bg": "#005fb8",
-    "accent_fg": "#ffffff",
+    # Darker than `accent_bg`, not pure white -- see the dark theme's own
+    # `accent_fg` doc above.
+    "accent_fg": "#0b4f91",
     "selected_bg": "#add6ff",
     "selection_bg": "#add6ff",
     "hover_bg": "#e8e8e8",
@@ -162,6 +168,17 @@ _VSCODE_LIGHT_THEME = {
     "scrollbar_thumb": "#c2c2c2",
     "scrollbar_track": "#f3f3f3",
 }
+
+
+# The focus ring (`Backend::draw_focus_ring`, keyed off `Theme::
+# focus_ring_color()`, which tracks `accent_fg` above) paints around
+# whichever widget holds keyboard focus. quadraui draws it on by default;
+# this app turns it off by default instead, via `Style.focus_ring_width`, a
+# `set_style` field -- a width of `0` is the one documented way to suppress
+# a `Style` field's own drawing (same convention `border_width`/
+# `backdrop_opacity` use) rather than anything keyed off focus-visibility.
+# `_ThemeMixin._apply_focus_ring_style` applies it once, at startup.
+_FOCUS_RING_WIDTH = 0.0
 
 
 def _theme_overrides(dark: bool) -> dict:
@@ -234,6 +251,16 @@ class _ThemeMixin:
         self.app.qui.set_theme(_theme_overrides(dark))
         self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
         self._muted_fg = _muted_fg_color(dark)
+
+    def _apply_focus_ring_style(self) -> None:
+        """Suppress the focus ring by default (`_FOCUS_RING_WIDTH`'s own
+        doc). Called once, from `__init__`, same top-level-only story as
+        `_set_theme` -- but unlike that method, not gated on
+        `_apply_system_theme`'s `system_theme()` read succeeding: this
+        app's own light/dark palette is skipped when that call raises
+        `InternalError` (no OS preference to read), and suppressing the
+        ring should not be skipped along with it."""
+        self.app.qui.set_style({"focus_ring_width": _FOCUS_RING_WIDTH})
 
     def set_nerd_fonts(self, enabled: bool) -> None:
         """Paint codicon glyphs (sidebar places, row markers) instead

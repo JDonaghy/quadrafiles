@@ -144,6 +144,43 @@ def test_system_theme_changed_applies_live_through_the_real_run_loop(sample_tree
     assert status_bg_after != status_bg_before, "status bar didn't repaint light"
 
 
+# --- focus ring -----------------------------------------------------------
+
+
+def test_focus_ring_is_off_by_default(sample_tree):
+    """`Style.focus_ring_width` must come up at `0` regardless of whether
+    the OS theme read succeeds -- see `_apply_focus_ring_style`'s own doc
+    on why this isn't folded into `_set_theme`."""
+    fm = FileManager(sample_tree, width=60, height=20)
+    assert fm.app.qui.style()["focus_ring_width"] == 0
+
+
+def test_focus_ring_is_off_by_default_even_without_a_system_theme(sample_tree, monkeypatch):
+    """Same as above, but with `system_theme()` unsupported (no
+    `$COLORFGBG`) -- the one path where `_set_theme` itself never runs."""
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    fm = FileManager(sample_tree, width=60, height=20)
+    assert fm.app.qui.style()["focus_ring_width"] == 0
+
+
+def test_dark_theme_accent_fg_is_not_stark_white(sample_tree, monkeypatch):
+    """`Theme::focus_ring_color()` (quadraui) tracks `accent_fg` by default,
+    so painting it pure white would paint a stark white ring wherever one
+    ever shows -- this app's own palette must pick something themed
+    instead, even with the ring off by default (a future per-widget
+    override, or a user turning it back on, should not land back on
+    white)."""
+    monkeypatch.setenv("COLORFGBG", "15;0")  # system is dark
+    fm = FileManager(sample_tree, width=60, height=20)
+    assert fm.app.qui.theme()["accent_fg"] != {"r": 255, "g": 255, "b": 255, "a": 255}
+
+
+def test_light_theme_accent_fg_is_not_stark_white(sample_tree, monkeypatch):
+    monkeypatch.setenv("COLORFGBG", "0;15")  # system is light
+    fm = FileManager(sample_tree, width=60, height=20)
+    assert fm.app.qui.theme()["accent_fg"] != {"r": 255, "g": 255, "b": 255, "a": 255}
+
+
 # --- keybindings (C15) ---------------------------------------------------
 
 
