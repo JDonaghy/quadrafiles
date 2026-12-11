@@ -1061,6 +1061,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # session, clicked or not, left needing an app-side fallback.
         self.app.qui.set_focus(f"fm:grid:{self.active_tab}")
         self.refresh_tooltip_delay()
+        self._apply_focus_ring_style()
         self._refresh_preview()  # frame 0 ran with the placeholder capacity above
         self._apply_system_theme()
         # Every chord `keymap.COMMANDS` carries, registered unconditionally
