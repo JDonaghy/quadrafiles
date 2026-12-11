@@ -296,6 +296,69 @@ def test_an_edit_to_an_expanded_level_keeps_a_nested_expanded_level_open(tmp_pat
         fm.disable_fs_watch()
 
 
+def test_edits_to_an_expanded_level_and_its_nested_level_in_one_poll_both_show_up(tmp_path):
+    """`alpha` and `alpha/nested` both expanded, both edited before a
+    single poll: the nested level's own new file must still show, and
+    stay shown on a later poll with nothing new on disk."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "nested").mkdir()
+    (tmp_path / "alpha" / "nested" / "deep.txt").write_text("deep")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.step(_key_event(DOWN_KEY))  # selects "alpha"
+        fm.step(_key_event(RIGHT_KEY))  # expand alpha
+        fm.step(_key_event(DOWN_KEY))  # selects "nested"
+        fm.step(_key_event(RIGHT_KEY))  # expand nested
+        assert "deep.txt" in fm.app.screen()
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "sibling.txt").write_text("hi")
+        (tmp_path / "alpha" / "nested" / "nested_new.txt").write_text("hi")
+
+        assert fm.fs_watch_if_changed() is True
+        screen = fm.app.screen()
+        assert "sibling.txt" in screen
+        assert "nested_new.txt" in screen, "nested level left stale by the ancestor's reload"
+        assert "deep.txt" in screen
+
+        alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+        nested = next(c for c in alpha.children if c.name == "nested")
+        assert nested.expanded is True
+        assert {c.name for c in nested.children} == {"deep.txt", "nested_new.txt"}
+        fm.fs_watch_if_changed()
+        assert "nested_new.txt" in fm.app.screen()
+    finally:
+        fm.disable_fs_watch()
+
+
+def test_edits_to_two_open_columns_in_one_poll_both_show_up(tmp_path):
+    """Columns view: `alpha`'s and `alpha/inner`'s own columns both
+    change before one poll; the deeper column must show its new file."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "inner").mkdir()
+    (tmp_path / "alpha" / "inner" / "f.txt").write_text("x")
+    fm = FileManager(tmp_path, width=160, height=30, sections=[])
+    try:
+        fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+        fm.step({"List": ["fm:col:0", {"SelectionChanged": {"idx": 0}}]})  # select alpha
+        fm.step({"List": ["fm:col:1", {"SelectionChanged": {"idx": 0}}]})  # select inner
+        assert fm.selected_file is not None and fm.selected_file.name == "inner"
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "sibling.txt").write_text("hi")
+        (tmp_path / "alpha" / "inner" / "inner_new.txt").write_text("hi")
+
+        assert fm.fs_watch_if_changed() is True
+        screen = fm.app.screen()
+        assert "sibling.txt" in screen
+        assert "inner_new.txt" in screen, "deeper column left stale by the ancestor's reload"
+        alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+        inner = next(c for c in alpha.children if c.name == "inner")
+        assert {c.name for c in inner.children} == {"f.txt", "inner_new.txt"}
+    finally:
+        fm.disable_fs_watch()
+
+
 def test_an_edit_that_reloads_a_selected_rows_folder_rebinds_the_selection(tmp_path):
     """Regression (#93 review): in columns view, the column chain reads
     `fm.selected_file`'s own `parent` pointers (`views/columns.py`'s
