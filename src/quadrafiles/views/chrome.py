@@ -680,7 +680,17 @@ def address_bar(fm, index: int, folder) -> Node:
     string-`action_id` branches with on-node callbacks), so each callback
     here -- not `_handle` -- is what must run the post-dispatch work
     `_after_event` does (native-chrome priming, the window-title resync,
-    the quit check)."""
+    the quit check).
+
+    The breadcrumb row itself is a deliberate choice independent of where
+    the search field ends up living: besides the path display, it is the
+    only chrome that carries per-crumb navigation (`on_click`), the
+    sibling-folder jump menu (`on_crumb_menu`), and the "Go to Folder"
+    entry point (`on_edit_request`) -- affordances a native title bar has
+    no room for. Finder's own equivalent view drops the breadcrumb path
+    because its search field already lives in the title bar and crumb
+    navigation is a secondary gesture there; this app keeps the row
+    regardless, since those three affordances have nowhere else to go."""
     if fm.edit_mode == "goto":
         return _goto_field_leaf(fm, index)
     search = _search_of(folder)
