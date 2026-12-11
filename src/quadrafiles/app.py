@@ -856,6 +856,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             forward=[[] for _ in open_nodes],
             active_tab=active_tab,
             view_modes=view_modes,
+            tab_column_overrides=[[None, None, None, None] for _ in open_nodes],
             sort_col=active_view.sort_col if active_view else 0,
             sort_reverse=active_view.sort_reverse if active_view else False,
             sort_user_set=active_view.sort_user_set if active_view else False,
@@ -1353,7 +1354,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @property
     def column_overrides(self) -> list[float | None]:
-        return self.model.column_overrides
+        """The active tab's own pinned column widths
+        (`Model.tab_column_overrides[active_tab]`) -- per-tab, like
+        `view_mode`."""
+        return self.model.tab_column_overrides[self.active_tab]
 
     @property
     def edit_mode(self) -> str | None:
@@ -1789,6 +1793,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.back.insert(at, [])
         self.forward.insert(at, [])
         self.model.view_modes.insert(at, "list")
+        self.model.tab_column_overrides.insert(at, list(self.column_overrides))
         self._apply_folder_view(node, tab=at)  # before `active_tab` moves -- see that method's own doc
         self.active_tab = at
         self._set_selected_file(None)
@@ -2214,6 +2219,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         self._cancel_listings_in([self.open[index], *self.back[index], *self.forward[index]])
         del self.open[index], self.back[index], self.forward[index], self.model.view_modes[index]
+        del self.model.tab_column_overrides[index]
         if self.active_tab > index or self.active_tab >= len(self.open):
             self.active_tab = max(0, self.active_tab - 1)  # setter already marks #83's settings dirty
         else:
@@ -2221,8 +2227,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _reorder_tabs(self, from_index: int, to_index: int) -> None:
         """`chrome.tab_bar`'s own `on_reorder`: a tab drag completed
-        (`TabReordered`). Moves every one of the four parallel per-tab
-        lists (`open`, `back`, `forward`, `model.view_modes`) the same way
+        (`TabReordered`). Moves every one of the five parallel per-tab
+        lists (`open`, `back`, `forward`, `model.view_modes`,
+        `model.tab_column_overrides`) the same way
         `_close_tab` keeps them in lockstep, then slides `active_tab`
         along with whichever tab it was pointing at -- the same index
         math a plain list element move needs regardless of what the
@@ -2231,7 +2238,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         n = len(self.open)
         if not (0 <= from_index < n) or not (0 <= to_index < n) or from_index == to_index:
             return
-        for lst in (self.open, self.back, self.forward, self.model.view_modes):
+        for lst in (self.open, self.back, self.forward, self.model.view_modes, self.model.tab_column_overrides):
             lst.insert(to_index, lst.pop(from_index))
         active = self.active_tab
         if active == from_index:
@@ -2773,11 +2780,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.sort_user_set = True
         self.table_focus = True
 
-    def _on_column_resized(self, col: int, width: float) -> None:
+    def _on_column_resized(self, col: int, width: float, tab: int | None = None) -> None:
         """A real column-divider drag (`DataTableEvent::ColumnResized`):
-        pin that column to its new width -- `column_overrides` is
-        app-global, same as `sort_col`/`sort_reverse` above, so a resize in
-        one tab's table resizes every tab's. Engine-reported `col` is
+        pin that column to its new width in tab `tab` only (the table
+        that raised it; the active tab when `None`) -- column widths are
+        per-tab (`Model.tab_column_overrides`), so every other open tab
+        keeps its own. Engine-reported `col` is
         always in range for this table's own column count; the bounds
         check is defensive, not expected to ever fail.
 
@@ -2786,9 +2794,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own idx-to-id move. Called from the list view's own `TreeTable`
         (`views.details._list_leaf`, quadraui 0.17.0/#3291's own
         `ColumnResized` binding)."""
-        if 0 <= col < len(self.column_overrides):
-            self.column_overrides[col] = width
-        elif col == len(self.column_overrides):
+        overrides = self.column_overrides
+        if tab is not None and 0 <= tab < len(self.model.tab_column_overrides):
+            overrides = self.model.tab_column_overrides[tab]
+        if 0 <= col < len(overrides):
+            overrides[col] = width
+        elif col == len(overrides):
             self._where_width = width  # a search tab's own Where column (#56)
 
     def _type_select(self, char: str) -> None:
@@ -3923,6 +3934,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._remove_favorite(node if isinstance(node, Path) else node.path)
         elif item_id == "open":
             self._open_with_os(node)
+        elif item_id == "open_in_new_tab":
+            resolved = self._resolve_result(node)
+            if resolved is not None:
+                self._open(resolved)
         elif item_id == "reveal":
             self._reveal_in_os(node)
         elif item_id == "get_info":

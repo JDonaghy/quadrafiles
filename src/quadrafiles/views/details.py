@@ -400,9 +400,9 @@ def details_table(
     doc: "App should update `column_overrides[col]`") -- one entry per
     column, `None` leaving that column's own `width` spec (the `Flex`
     ratios below) in effect, a `float` pinning it to that many surface
-    units instead. Shared globally across every tab's own table (like
-    `ratio`/`sort_col`, not per-tab), so resizing a column in one tab
-    resizes it everywhere -- defaults to no overrides at all for a direct
+    units instead. A caller passes the painted tab's own list
+    (`Model.tab_column_overrides` is per-tab) -- defaults to no overrides
+    at all for a direct
     caller (`--dump`, a test) that never passes one. `tag_color_for` (#54)
     is `FileManager._tag_color_for`, or `None` for a direct caller that
     doesn't care about tags -- when given, it leads the Name cell with
@@ -900,7 +900,9 @@ def _grid_pane_width_cells(fm) -> float:
     return remainder
 
 
-def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
+def _modified_column_width_cells(
+    fm, *, extra_column: bool, overrides: list[float | None] | None = None
+) -> float:
     """How many *character cells* the Modified column actually has to
     paint into right now -- `column_overrides[_MODIFIED_COLUMN_INDEX]`
     if the user has dragged that column to a pinned width, else this
@@ -927,8 +929,12 @@ def _modified_column_width_cells(fm, *, extra_column: bool) -> float:
     "fit", and the engine would truncate it mid-value on every native
     backend -- see `_grid_pane_width_cells`'s own doc for why
     underestimating the character count here is always safe, same as
-    underestimating the pixel width was."""
-    overrides = list(fm.column_overrides)
+    underestimating the pixel width was.
+
+    `overrides` is the painted tab's own pinned widths
+    (`Model.tab_column_overrides[index]`); `None` reads the active tab's
+    (`fm.column_overrides`)."""
+    overrides = list(fm.column_overrides if overrides is None else overrides)
     weights = list(_COLUMN_FLEX_WEIGHTS)
     if extra_column:
         overrides.append(getattr(fm, "_where_width", None))
@@ -991,7 +997,11 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
     return start, count
 
 
-def _tree_columns(where_for: Callable[[Node], str] | None) -> list[dict]:
+def _tree_columns(
+    where_for: Callable[[Node], str] | None,
+    overrides: list[float | None] | None = None,
+    where_width: float | None = None,
+) -> list[dict]:
     """The `TreeTableController`'s own `columns` -- the same four (plus a
     search tab's Where, #56) `details_table` paints, minus its own manual
     ▲/▼ title marker: that marker only exists there because the raw
@@ -999,7 +1009,13 @@ def _tree_columns(where_for: Callable[[Node], str] | None) -> list[dict]:
     `details_table`'s own doc) -- `_list_leaf`'s `TreeTable` call passes
     `sort=` instead, and the engine paints the header's own sort arrow
     from that directly, so baking a second one into the title here would
-    just double it up."""
+    just double it up.
+
+    `overrides` is the painted tab's own pinned widths (one per base
+    column, `None` for unpinned) and `where_width` the Where column's;
+    a pinned column paints at exactly that width in the viewport's native
+    unit (`{"Native": w}`, the same unit `ColumnResized` reports), every
+    other column keeps its Flex share of what's left."""
     columns = [
         {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
         {"title": "Size", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[1]}, "align": "Right"},
@@ -1008,6 +1024,12 @@ def _tree_columns(where_for: Callable[[Node], str] | None) -> list[dict]:
     ]
     if where_for is not None:
         columns.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
+    pinned = list(overrides or [])
+    if where_for is not None:
+        pinned.append(where_width)
+    for column, width in zip(columns, pinned):
+        if width is not None:
+            column["width"] = {"Native": float(width)}
     return columns
 
 
@@ -1224,7 +1246,10 @@ def _list_leaf(
     # `search` here is `grid_leaf`'s own `search or virtual` -- a `SearchState`
     # or a `VirtualListing` (#164, Recents/a tag); both carry `.finished`,
     # which is all this needs.
-    modified_width_chars = _modified_column_width_cells(fm, extra_column=search is not None)
+    tab_overrides = fm.model.tab_column_overrides[index]
+    modified_width_chars = _modified_column_width_cells(
+        fm, extra_column=search is not None, overrides=tab_overrides
+    )
     empty_note = None if search is None else ("(searching…)" if not search.finished else "(no results)")
     # `fm._visible_children` already applies `fm.sort_col`/`fm.sort_reverse`
     # (and the live filter) -- `_folders_first` only needs to pin
@@ -1323,7 +1348,7 @@ def _list_leaf(
         fm._after_event()
 
     def on_column_resized(col: int, width: float) -> None:
-        fm._on_column_resized(col, width)
+        fm._on_column_resized(col, width, tab=index)
         fm._after_event()
 
     def on_rows_requested(start: int, count: int) -> None:
@@ -1350,7 +1375,7 @@ def _list_leaf(
     )
 
     return TreeTable(
-        _tree_columns(where_for),
+        _tree_columns(where_for, tab_overrides, getattr(fm, "_where_width", None)),
         nodes,
         id=f"fm:grid:{index}",
         selected_id=selected_id,
