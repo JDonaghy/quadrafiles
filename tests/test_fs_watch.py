@@ -262,6 +262,72 @@ def test_an_external_add_inside_an_open_column_shows_up_on_a_poll(tmp_path):
         fm.disable_fs_watch()
 
 
+def test_an_edit_to_an_expanded_level_keeps_a_nested_expanded_level_open(tmp_path):
+    """Regression (#93 review): `alpha` and `alpha/nested` are both
+    expanded, then an external edit lands directly inside `alpha` (not
+    `nested`) -- exactly the `_reload_node` call that replaces every one
+    of `alpha`'s own children with brand-new, `expanded=False` `Node`s.
+    Without carrying `nested`'s own `expanded`/`children` across that
+    reload, `alpha/nested` would silently collapse even though nothing
+    ever touched it directly."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "nested").mkdir()
+    (tmp_path / "alpha" / "nested" / "deep.txt").write_text("deep")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.step(_key_event(DOWN_KEY))  # selects "alpha" (the only entry)
+        fm.step(_key_event(RIGHT_KEY))  # expand alpha
+        fm.step(_key_event(DOWN_KEY))  # selects "nested"
+        fm.step(_key_event(RIGHT_KEY))  # expand nested
+        assert "deep.txt" in fm.app.screen()
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "sibling.txt").write_text("hi")  # edits alpha itself
+
+        assert fm.fs_watch_if_changed() is True
+        screen = fm.app.screen()
+        assert "sibling.txt" in screen
+        assert "deep.txt" in screen, "the nested outline level silently collapsed on reload"
+
+        alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+        nested = next(c for c in alpha.children if c.name == "nested")
+        assert nested.expanded is True
+    finally:
+        fm.disable_fs_watch()
+
+
+def test_an_edit_that_reloads_a_selected_rows_folder_rebinds_the_selection(tmp_path):
+    """Regression (#93 review): in columns view, the column chain reads
+    `fm.selected_file`'s own `parent` pointers (`views/columns.py`'s
+    `_column_chain`). An external edit to the *parent* column's own
+    folder (not the selected row's own folder) replaces every one of its
+    children with fresh `Node`s (`_reload_node`) -- `selected_file` must
+    follow onto the new object with the same path, not keep pointing at
+    the orphaned old one that `alpha.children` no longer holds."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "inner").mkdir()
+    (tmp_path / "alpha" / "inner" / "f.txt").write_text("x")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+        fm.step({"List": ["fm:col:0", {"SelectionChanged": {"idx": 0}}]})  # select alpha
+        fm.step({"List": ["fm:col:1", {"SelectionChanged": {"idx": 0}}]})  # select inner
+        old_inner = fm.selected_file
+        assert old_inner is not None and old_inner.name == "inner"
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "sibling.txt").write_text("hi")  # edits alpha, not "inner"
+
+        assert fm.fs_watch_if_changed() is True
+        alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+        assert fm.selected_file is not old_inner, "selection still points at the orphaned Node"
+        assert fm.selected_file is not None and fm.selected_file.name == "inner"
+        assert any(c is fm.selected_file for c in alpha.children)
+        assert fm.selected_files == [fm.selected_file]
+    finally:
+        fm.disable_fs_watch()
+
+
 def test_visible_folder_watch_caps_its_watched_set_and_drops_the_oldest(tmp_path):
     """`_VisibleFolderWatch` (#93) never grows past `maxsize`: once a
     folder beyond that cap gets touched, the least-recently-touched one
