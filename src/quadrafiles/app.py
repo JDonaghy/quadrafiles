@@ -2219,24 +2219,51 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_fs_watch_on_tab_switch` (#93: every other watched folder -- an
         expanded outline level, a Miller column, the preview pane's own
         folder-summary target, or a tab reactivated after drifting while
-        inactive). Drops every now-stale tag-color cache entry under
-        `node`'s old or new listing (`_tag_color_for`'s own cache) and
-        surfaces a load error (`_report_load_error`) the same way
-        `_refresh` always has -- neither of those is specific to the
-        active tab. Leaves `self.message`/`self.selected_file` alone;
-        callers that care about those (just `_refresh`, for the active
-        tab) handle them themselves. One exception: if `node` is also the
-        preview pane's own target right now (#93 -- it's exactly the node
-        `_visible_watch_targets`'s own preview-target branch reports),
-        `self._preview_leaf` is rebuilt too -- it's cached from
+        inactive). `load_children` always replaces every child with a
+        brand new `Node`, `expanded=False` and unloaded, so a bare reload
+        would silently collapse any outline level nested under `node` (or
+        drop a Miller column reading off one of those stale children) --
+        for each new child that lines up by path with one of the old
+        ones, this carries that old child's `expanded` flag and already-
+        loaded `children` across, repointing each carried grandchild's own
+        `parent` at the new child in its place, so a deeper expanded level
+        (or loaded column) stays exactly as it was. Skips carrying a
+        listing that errored (`load_error`) -- that's `children = []` with
+        nothing really loaded, and the fresh child deserves its own
+        attempt, not a frozen failure. Also rebinds `self.selected_file`/
+        `self.model.selected_files` (and the columns-view chain riding on
+        `selected_file`) from whichever old child they pointed at onto its
+        new replacement by path, or drops the selection if that path is
+        gone -- the same drop `_refresh` already does for the active
+        cursor's own reload, just reached from inside the shared helper so
+        every other caller gets it too. Drops every now-stale tag-color
+        cache entry under `node`'s old or new listing (`_tag_color_for`'s
+        own cache) and surfaces a load error (`_report_load_error`) the
+        same way `_refresh` always has -- neither of those is specific to
+        the active tab. Leaves `self.message` alone; `_refresh` (the only
+        caller that cares) sets that itself. One exception: if `node` is
+        also the preview pane's own target right now (#93 -- it's exactly
+        the node `_visible_watch_targets`'s own preview-target branch
+        reports), `self._preview_leaf` is rebuilt too -- it's cached from
         `selected_file` at selection time (`_set_selected_file`'s own
         doc), so a reload that leaves the selection itself untouched would
         otherwise leave that cache showing the folder's old item count/
         names forever."""
-        stale_paths = {child.path for child in node.children or ()}
+        old_by_path = {child.path: child for child in node.children or ()}
+        stale_paths = set(old_by_path)
         node.children = None
         ensure_loaded(node, show_hidden=self.show_hidden)
         self._report_load_error(node)
+        for new_child in node.children or ():
+            old_child = old_by_path.get(new_child.path)
+            if old_child is None or not (old_child.is_dir and new_child.is_dir):
+                continue
+            new_child.expanded = old_child.expanded
+            if old_child.children is not None and not old_child.load_error:
+                new_child.children = old_child.children
+                for grandchild in new_child.children:
+                    grandchild.parent = new_child
+        self._rebind_stale_selection(old_by_path, node.children or ())
         # A Finder tag set outside this app (or outside this session) has
         # nothing to do with the directory listing itself, so nothing else
         # here would notice it -- drop every child's cached tag color
@@ -2246,6 +2273,50 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._tag_cache.pop(path, None)
         if node is self.selected_file:
             self._refresh_preview()
+
+    def _rebind_stale_selection(self, old_by_path: dict[Path, Node], new_children: "list[Node] | tuple[Node, ...]") -> None:
+        """`_reload_node`'s own helper: `selected_file`/`selected_files`
+        may be holding one of `node`'s *old* direct children -- the exact
+        `Node` object `old_by_path` maps by path, now replaced in
+        `node.children` by a fresh one of the same path. Repoint the
+        selection at that fresh replacement, or clear it if the path is
+        gone, so neither is left pointing at a `Node` orphaned from the
+        tree (the regression this guards: in columns view, the column
+        chain reads straight off `selected_file`'s own `parent` pointers --
+        `views/columns.py`'s `_column_chain` -- so an orphaned selection
+        there paints the wrong row highlighted one column up while the
+        next column still shows the orphan's own stale listing). A no-op
+        for a selection that isn't one of `node`'s old children at all --
+        this only ever touches entries this exact reload actually
+        replaced, which is also why this is the *only* place that drops a
+        stale selection after a reload: a cruder "is it still a direct
+        child of the node I just reloaded" check in the caller would
+        wrongly clear a selection that lives in a deeper column (Miller
+        view can select several levels below `node`) even though this
+        already repointed it correctly above."""
+        new_by_path = {child.path: child for child in new_children}
+
+        def rebind(candidate: Node | None) -> Node | None:
+            if candidate is None or old_by_path.get(candidate.path) is not candidate:
+                return candidate
+            return new_by_path.get(candidate.path)
+
+        rebound = rebind(self.model.selected_file)
+        selection_changed = rebound is not self.model.selected_file
+        if selection_changed:
+            self.model.selected_file = rebound
+        rebound_files = [f for f in (rebind(f) for f in self.model.selected_files) if f is not None]
+        if rebound_files != self.model.selected_files:
+            self.model.selected_files = rebound_files
+        if selection_changed:
+            # Same post-selection-change refresh `_set_selected_file` always
+            # runs -- otherwise the preview pane's own cached leaf
+            # (`_preview_leaf`) and the Quick Look overlay (if open) would
+            # keep showing whatever the orphaned `Node` used to say even
+            # though the selection itself now correctly reads as cleared or
+            # repointed.
+            self._refresh_preview()
+            self._refresh_quick_look()
 
     def _refresh(self) -> None:
         node = self.cursor
@@ -2257,11 +2328,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if virtual is not None:
             self._run_virtual_listing(node, virtual.label, virtual.kind, virtual.tag)
             return
+        # `_reload_node` already drops (or repoints) a selection that was
+        # one of `node`'s own old children (`_rebind_stale_selection`) --
+        # a plain "is it still in `node.children`" check here on top of
+        # that would be wrong in columns view, where `selected_file` can
+        # be several levels below `node`, not just a direct child of it.
         self._reload_node(node)
         if not node.load_error:
             self.message = f"reloaded {node.name or node.path}"
-        if self.selected_file is not None and self.selected_file not in node.children:
-            self._set_selected_file(None)
 
     def _close_tab(self, index: int) -> None:
         """Close tab `index` -- unless it's the last one: like Explorer's,
@@ -4352,10 +4426,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if _search_of(node) is not None or _virtual_of(node) is not None:
             return
         if self._fw_watcher.changed(node.path):
+            # `_reload_node` already repoints (or drops) a selection that
+            # was one of `node`'s own old direct children -- see
+            # `_rebind_stale_selection` -- so there is no extra "is it
+            # still there" check to do here.
             self._reload_node(node)
             self._fw_watcher.snapshot(node.path)
-            if self.selected_file is not None and self.selected_file not in node.children:
-                self._set_selected_file(None)
 
     def _fs_watch_loop(self, waker, interval: float, stop: threading.Event) -> None:
         """Post `FS_WATCH_WAKE` on every tick anything `_fw_watcher`/
