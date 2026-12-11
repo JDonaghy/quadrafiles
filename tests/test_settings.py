@@ -7,7 +7,7 @@ import sys
 import time
 
 from quadrafiles import FileManager
-from quadrafiles.app import SEARCH_WAKE, PlaceSection, VirtualPlace
+from quadrafiles.app import SEARCH_WAKE, TRAY_MENU_QUIT_ID, PlaceSection, VirtualPlace
 from quadrafiles.settings import (
     FolderView,
     Settings,
@@ -106,6 +106,55 @@ def test_sort_and_a_second_tab_survive_a_quit_and_restart(sample_tree, tmp_path)
 
     assert [str(n.path) for n in restarted.open] == [str(alpha), str(alpha)]
     assert restarted.sort_col == 1
+
+
+def test_a_change_inside_the_debounce_window_survives_a_tray_quit(sample_tree, tmp_path):
+    """A sort change made right after another write is held back by
+    `_mark_settings_dirty`'s debounce; quitting through the tray's own Quit
+    item (not Ctrl-Q) must still write it before the app exits."""
+    settings_file = tmp_path / "settings.json"
+    sections = sample_sections(sample_tree)
+
+    fm = FileManager(sample_tree, sections=sections, settings_path=settings_file)
+    fm._settings_last_save = time.monotonic()  # a write just happened
+    fm._on_header_clicked(1)  # Size column -- inside the debounce window
+    assert load_settings(settings_file)[0].folders.get(str(sample_tree), FolderView()).sort_col != 1
+
+    fm.step({"ContextMenuItemActivated": TRAY_MENU_QUIT_ID})
+
+    assert fm._quit_requested is True
+    restarted = FileManager(sections=sections, settings_path=settings_file)
+    assert restarted.sort_col == 1
+
+
+def test_a_change_inside_the_debounce_window_survives_closing_the_native_window(sample_tree, monkeypatch):
+    """The OS close button just returns from `run_native` -- no
+    `_request_quit` -- so `cli.main` itself must write the change the
+    debounce held back."""
+    from quadrafiles import cli
+    import quadraui
+
+    built: list[FileManager] = []
+
+    class Recording(FileManager):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    def _close_window(self, *args, **kwargs):
+        fm = built[0]
+        fm._settings_last_save = time.monotonic()  # a write just happened
+        fm._on_header_clicked(1)  # Size column -- inside the debounce window
+
+    monkeypatch.setattr(cli, "FileManager", Recording)
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "gtk")
+    monkeypatch.setattr(quadraui.QuiApp, "run_native", _close_window)
+
+    assert cli.main([str(sample_tree), "--native"]) == 0
+
+    built[0].disable_fs_watch()
+    settings_file = built[0]._settings_path
+    assert load_settings(settings_file)[0].folders[str(sample_tree)].sort_col == 1
 
 
 def test_a_corrupt_settings_file_starts_with_defaults_and_shows_a_status_message(sample_tree, tmp_path):
