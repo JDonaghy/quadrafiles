@@ -1627,10 +1627,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         #83's persisted state: snapshots it into `self._settings` right
         away (so a read of `self._settings` is never stale, even between
         writes) and writes it to disk unless the last write was too
-        recent (`_SETTINGS_SAVE_DEBOUNCE_S`'s own doc) -- `_request_quit`
-        unconditionally flushes whatever this skipped before the run loop
-        actually unwinds, so nothing made right before quitting is lost
-        waiting on this gap."""
+        recent (`_SETTINGS_SAVE_DEBOUNCE_S`'s own doc). Whatever this skips
+        is still written on the way out: `_request_quit` (Ctrl-Q/⌘Q and
+        the tray's Quit) flushes before the run loop unwinds, and `cli.main`
+        flushes again in a `finally` once `run_tui`/`run_native` return by
+        any route (window close button, Ctrl-C)."""
         self._sync_settings_snapshot()
         self._settings_dirty = True
         if time.monotonic() - self._settings_last_save >= _SETTINGS_SAVE_DEBOUNCE_S:
@@ -2257,8 +2258,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.active_tab = index
 
     def _request_quit(self) -> None:
-        """Ctrl-Q/⌘Q (`fm:accel:quit`), same flag the tray's own Quit item
-        sets (`_on_menu_item`'s `TRAY_MENU_QUIT_ID` branch): ask the real
+        """Ctrl-Q/⌘Q (`fm:accel:quit`) and the tray's own Quit item
+        (`_on_menu_item`'s `TRAY_MENU_QUIT_ID` branch): ask the real
         run loop to unwind. `_handle` cannot raise `_Quit` mid-dispatch (a
         handler runs inside the engine's own borrow), so this only records
         the intent; `_after_event` is what actually raises it, once
@@ -3904,7 +3905,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.actions.open_path(str(Path.home()))
             return
         if item_id == TRAY_MENU_QUIT_ID:
-            self._quit_requested = True
+            self._request_quit()
             return
         target = self._menu_target
         self._menu_target = None

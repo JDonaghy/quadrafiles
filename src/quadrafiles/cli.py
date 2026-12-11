@@ -131,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
             fm.app.run_tui()
         except _Quit:
             pass
+        finally:
+            # Ctrl-C, or any exit `_request_quit` never saw: write whatever
+            # change the settings debounce is still holding back.
+            fm._flush_settings()
     elif "--native" in flags:
         _wrap_quit(fm)  # OS window: AppKit / GTK / Win32 per the built feature
         fm.live_title = True  # `run_native(title=...)` sets the initial one
@@ -152,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
             # instructions; print it plainly, no traceback.
             sys.stderr.write(f"quadrafiles: {exc}\n")
             return 2
+        finally:
+            # The OS close button returns from `run_native` without going
+            # through `_request_quit`: write whatever change the settings
+            # debounce is still holding back.
+            fm._flush_settings()
     else:
         _run_headless(fm)  # Python owns the loop; prints the final screen
     return 0
