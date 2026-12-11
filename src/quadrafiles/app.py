@@ -4864,9 +4864,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # quit check was removed): nothing is open here already --
             # `_handle_edit_key`/the engine's own modal capture claim
             # Escape first while the filter/rename box or an overlay is up
-            # (see those paths' own doc) -- so the one thing left to
-            # cancel is the current selection.
-            if self.selected_file is not None:
+            # (see those paths' own doc) -- so what's left to cancel here
+            # is a pending Cut (dimmed rows, `_clear_cut`'s own doc) ahead
+            # of the current selection: a Cut is the more surprising state
+            # to leave hanging, so it takes precedence when both are set.
+            if self.model.clipboard_cut:
+                self._clear_cut()
+            elif self.selected_file is not None:
                 self._set_selected_file(None)
         elif self.table_focus and len(name) == 1:
             # Every other single-character key this table cares about

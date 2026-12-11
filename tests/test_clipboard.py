@@ -9,6 +9,8 @@ from conftest import find_row as _find_row
 from quadrafiles import FileManager
 from quadrafiles.app import ENTER_KEY, _key_event
 
+ESCAPE_KEY = {"Named": "Escape"}
+
 
 def _open_root_tab(fm: FileManager) -> None:
     fm.step(_key_event(ENTER_KEY))
@@ -112,6 +114,22 @@ def test_cut_with_nothing_selected_reports_a_message_and_does_not_raise(sample_t
 
     assert "select something" in fm.message
     assert fm.model.clipboard_cut is False
+
+
+def test_escape_clears_a_pending_cut(sample_tree, h):
+    (sample_tree / "readme.txt").write_text("hello")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+    _select(ui, "readme.txt")
+    fm.step(_accel("fm:accel:cut_cmd"))
+    assert fm.model.clipboard_cut is True
+
+    fm.step(_key_event(ESCAPE_KEY))
+
+    assert fm.model.clipboard_cut is False
+    assert fm._clipboard == []
+    assert (sample_tree / "readme.txt").exists(), "Escape clears the cut, it doesn't paste it"
 
 
 def test_clear_cut_drops_the_pending_cut_without_pasting(sample_tree, h):
