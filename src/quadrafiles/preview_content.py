@@ -139,26 +139,45 @@ def archive_kind(name: str) -> str | None:
     return None
 
 
-def archive_entry_names(path: Path, kind: str) -> list[str] | None:
+def archive_entry_names(path: Path, kind: str, *, limit: int | None = None) -> list[str] | None:
     """Every entry path inside the zip/tar archive at `path`, or `None`
     on anything that isn't actually a readable archive of that `kind`
     (corrupt file, a `.zip`-named file that isn't really one) -- the
     caller falls back to the ordinary binary-file size/type placeholder
-    then, same as any other unreadable file."""
+    then, same as any other unreadable file.
+
+    `zipfile.namelist()` only reads the central directory, so the zip
+    path is always cheap regardless of `limit`. A tar has no such index:
+    `TarFile.getnames()` walks (and for a compressed tar, decompresses)
+    every member to build its list, which can freeze the UI for minutes
+    on a multi-GB archive since this runs synchronously on every
+    selection change. So the tar path iterates the archive's own stream
+    (`for member in tf`) and stops as soon as `limit` names have been
+    collected, reading only as far into the archive as the preview can
+    ever show."""
     try:
         if kind == "zip":
             with zipfile.ZipFile(path) as zf:
-                return zf.namelist()
+                names = zf.namelist()
+                return names if limit is None else names[:limit]
         with tarfile.open(path) as tf:
-            return tf.getnames()
+            names = []
+            for member in tf:
+                names.append(member.name)
+                if limit is not None and len(names) >= limit:
+                    break
+            return names
     except (OSError, zipfile.BadZipFile, tarfile.TarError, EOFError):
         return None
 
 
 def archive_entry_lines(path: Path, kind: str, *, capacity: int) -> list[dict] | None:
     """`archive_entry_names`, styled and capped to `capacity` rows -- or
-    `None` when the archive couldn't be read at all."""
-    names = archive_entry_names(path, kind)
+    `None` when the archive couldn't be read at all. Asks for one more
+    name than `capacity` so `_cap_rows` can tell "exactly `capacity`
+    entries" apart from "more than that", without ever reading further
+    into the archive than that one extra member."""
+    names = archive_entry_names(path, kind, limit=capacity + 1)
     if names is None:
         return None
     if not names:
