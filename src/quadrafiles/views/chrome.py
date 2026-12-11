@@ -513,6 +513,16 @@ def tab_bar(fm) -> Node:
 # breadcrumb chain/action-id shape without going through a live render.
 CRUMB_ACTION_PREFIX = "fm:crumb:"
 
+# The address row's own `‹`/`›` Back/Forward buttons -- the one mouse path
+# those two have left once the toolbar row that used to carry them was
+# dropped (the keyboard chords and the Go menu's own "Back"/"Forward"
+# items still reach the identical `Command`, `keymap.BY_ID["fm:accel:
+# back"/"fm:accel:forward"]`). Finder puts them at the left of its own
+# path bar; this app follows, ahead of the breadcrumbs/search field either
+# kind of tab otherwise starts with.
+ADDR_BACK_ACTION = "fm:addr:back"
+ADDR_FORWARD_ACTION = "fm:addr:forward"
+
 
 def _folder_chain(folder) -> list:
     """`folder`'s own ancestor chain, oldest (the filesystem root) first,
@@ -536,7 +546,32 @@ def _breadcrumb_crumbs(fm, folder) -> list[dict]:
     return [{"text": fm._folder_label(crumb)} for crumb in _folder_chain(folder)]
 
 
-def _segment(fm, text: str, *, accent: bool = False, bold: bool = False, action_id: str | None = None) -> dict:
+def _nav_segments(fm, index: int) -> list[dict]:
+    """The two `‹`/`›` segments every tab's own address bar leads with
+    (`ADDR_BACK_ACTION`/`ADDR_FORWARD_ACTION`'s own doc). Dimmed and
+    unclickable (`_segment`'s own `dim` kwarg, no `action_id`) once
+    `fm.back`/`fm.forward` -- `index`'s own tab, not necessarily the
+    active one, though every call site today only ever passes that --
+    has nothing on its stack, the same "nothing to click, don't paint it
+    clickable" rule `_menu_bar`'s own `enabled=` kwargs already follow
+    for Undo/Redo."""
+    can_back = bool(fm.back[index])
+    can_forward = bool(fm.forward[index])
+    return [
+        _segment(fm, " ‹ ", dim=not can_back, action_id=ADDR_BACK_ACTION if can_back else None),
+        _segment(fm, " › ", dim=not can_forward, action_id=ADDR_FORWARD_ACTION if can_forward else None),
+    ]
+
+
+def _segment(
+    fm,
+    text: str,
+    *,
+    accent: bool = False,
+    bold: bool = False,
+    dim: bool = False,
+    action_id: str | None = None,
+) -> dict:
     """One `StatusBarSegment`: styled text with the colors
     `FileManager._apply_system_theme`/its `SystemThemeChanged` handling
     most recently picked for the current OS light/dark preference (see
@@ -545,10 +580,14 @@ def _segment(fm, text: str, *, accent: bool = False, bold: bool = False, action_
     everywhere but the preview header's close control and the address
     bar's own clickable segments, makes the segment clickable -- a click
     raises a `StatusBar`/`SegmentClicked` event carrying it back, which a
-    typed `StatusBar`'s own `on_segment_click` receives directly."""
+    typed `StatusBar`'s own `on_segment_click` receives directly. `dim`
+    (`_nav_segments`'s own Back/Forward buttons, greyed out with nothing
+    to go to) paints `fm._muted_fg` in place of the usual fg -- a caller
+    using it should also leave `action_id` unset, since nothing here stops
+    a dimmed segment from still being clickable."""
     segment = {
         "text": text,
-        "fg": fm._status_accent if accent else fm._status_fg,
+        "fg": fm._muted_fg if dim else (fm._status_accent if accent else fm._status_fg),
         "bg": fm._status_bg,
         "bold": bold,
     }
@@ -572,16 +611,18 @@ def _search_field_segment(fm, folder) -> dict:
     return _segment(fm, " ⌕ Search ", action_id=SEARCH_FIELD_ACTION)
 
 
-def address_bar_segments(fm, folder) -> dict:
+def address_bar_segments(fm, folder, index: int | None = None) -> dict:
     """`{"left_segments": [...], "right_segments": [...]}` for one tab's
-    address bar. A search tab's scope toggle (#56, Finder's own "Search:
-    This Mac | <folder>" bar, each scope a clickable segment) has no
-    `Breadcrumbs` field to carry it, so that case stays a `StatusBar`
-    `chrome.address_bar` renders directly. The plain-folder-chain case
-    below renders through a typed `Breadcrumbs` there instead
-    (JDonaghy/quadraui#2452/#3093) -- this function still builds the
-    equivalent `StatusBar`-shaped segments for it too, purely for
-    `tests/test_navigation.py`'s own
+    address bar, `_nav_segments`' own `‹`/`›` Back/Forward pair always
+    leading `left_segments` (`index` defaults to `fm.active_tab`, the only
+    tab any call site below actually renders). A search tab's scope
+    toggle (#56, Finder's own "Search: This Mac | <folder>" bar, each
+    scope a clickable segment) has no `Breadcrumbs` field to carry it, so
+    that case stays a `StatusBar` `chrome.address_bar` renders directly.
+    The plain-folder-chain case below renders through a typed
+    `Breadcrumbs` there instead (JDonaghy/quadraui#2452/#3093) -- this
+    function still builds the equivalent `StatusBar`-shaped segments for
+    it too, purely for `tests/test_navigation.py`'s own
     `test_the_address_bar_shows_the_path_as_breadcrumbs`/
     `tests/test_sidebar.py`'s own
     `test_clicking_a_place_shows_it_in_the_active_tab`, which call this
@@ -589,6 +630,9 @@ def address_bar_segments(fm, folder) -> dict:
     render; `_breadcrumb_crumbs` is what the real `Breadcrumbs` render
     path uses. Only the active tab's crumbs are live; the others aren't
     on screen."""
+    if index is None:
+        index = fm.active_tab
+    nav = _nav_segments(fm, index)
     search = _search_of(folder)
     if search is not None:
         scopes = [(SEARCH_SCOPE_FOLDER, f'"{fm._folder_label(search.root)}"')]
@@ -608,7 +652,7 @@ def address_bar_segments(fm, folder) -> dict:
                     action_id=None if active else f"{SEARCH_SCOPE_ACTION_PREFIX}{scope}",
                 )
             )
-        return {"left_segments": segments, "right_segments": [_search_field_segment(fm, folder)]}
+        return {"left_segments": nav + segments, "right_segments": [_search_field_segment(fm, folder)]}
     chain = _folder_chain(folder)
     segments = []
     for depth, crumb in enumerate(chain):
@@ -623,7 +667,7 @@ def address_bar_segments(fm, folder) -> dict:
                 action_id=None if last else f"{CRUMB_ACTION_PREFIX}{depth}",
             )
         )
-    return {"left_segments": segments, "right_segments": [_search_field_segment(fm, folder)]}
+    return {"left_segments": nav + segments, "right_segments": [_search_field_segment(fm, folder)]}
 
 
 def _goto_field_leaf(fm, index: int) -> Node:
@@ -660,27 +704,50 @@ def _goto_field_leaf(fm, index: int) -> Node:
     )
 
 
+def _on_nav_click(fm, clicked_id: str) -> bool:
+    """`ADDR_BACK_ACTION`/`ADDR_FORWARD_ACTION` -> `fm._go_back`/
+    `fm._go_forward`, shared by both of `address_bar`'s own
+    `on_segment_click` callbacks below so the `‹`/`›` buttons behave the
+    same regardless of which tab shape they're leading. `True` once
+    `clicked_id` was one of these two, so a caller whose own segments
+    carry other ids of their own (the search tab's scope toggle) knows
+    whether it still needs to handle the click itself."""
+    if clicked_id == ADDR_BACK_ACTION:
+        fm._go_back()
+        return True
+    if clicked_id == ADDR_FORWARD_ACTION:
+        fm._go_forward()
+        return True
+    return False
+
+
 def address_bar(fm, index: int, folder) -> Node:
-    """Tab `index`'s own address bar. While "Go to Folder" (#76) is open
-    for the active tab, this is just `_goto_field_leaf` -- a one-row path
-    field, no crumbs or search field at all. Otherwise: a search tab
-    (#56) is a typed `StatusBar`, its scope toggle/search field both
+    """Tab `index`'s own address bar, `‹`/`›` Back/Forward buttons always
+    leading it (`ADDR_BACK_ACTION`/`ADDR_FORWARD_ACTION`'s own doc) --
+    Finder's own toolbar position, now that there is no toolbar row left
+    to carry them. While "Go to Folder" (#76) is open for the active tab,
+    this is just `_goto_field_leaf` -- a one-row path field, no crumbs,
+    search field or nav buttons at all. Otherwise: a search tab (#56) is
+    a typed `StatusBar`, its scope toggle/search field both
     `SegmentClicked` through one `on_segment_click` -- `Breadcrumbs` has
-    no field for either (`address_bar_segments`'s own doc). A plain
-    folder tab is a typed `Breadcrumbs` for the path (`on_click`, a
-    `CrumbClicked`; `on_edit_request`, a click on the crumbs' own empty
-    trailing space, opens the same "Go to Folder" field; `on_crumb_menu`,
-    a crumb right-click, opens its sibling-folder dropdown --
+    no field for either (`address_bar_segments`'s own doc), so the nav
+    buttons ride in the same segment list there, `address_bar_segments`'s
+    own `_nav_segments` prefix. A plain folder tab is a typed
+    `Breadcrumbs` for the path (`on_click`, a `CrumbClicked`;
+    `on_edit_request`, a click on the crumbs' own empty trailing space,
+    opens the same "Go to Folder" field; `on_crumb_menu`, a crumb
+    right-click, opens its sibling-folder dropdown --
     `FileManager._start_goto`/`_on_crumb_menu`'s own docs) in a `Row`
     beside a second, single-segment `StatusBar` carrying just the search
     field (`_search_field_segment`) pinned to the bar's own right edge
-    (`size="content"`) while `Breadcrumbs` takes the rest (`size="1fr"`).
-    Either way, `App._dispatch` claims the click before `fm._handle` ever
-    runs (the module doc's own note on replacing `_dispatch`'s old
-    string-`action_id` branches with on-node callbacks), so each callback
-    here -- not `_handle` -- is what must run the post-dispatch work
-    `_after_event` does (native-chrome priming, the window-title resync,
-    the quit check).
+    (`size="content"`), and a third, leading `StatusBar` carrying the nav
+    buttons (`_nav_segments`, also `size="content"`) -- `Breadcrumbs`
+    takes whatever's left (`size="1fr"`). Either way, `App._dispatch`
+    claims the click before `fm._handle` ever runs (the module doc's own
+    note on replacing `_dispatch`'s old string-`action_id` branches with
+    on-node callbacks), so each callback here -- not `_handle` -- is what
+    must run the post-dispatch work `_after_event` does (native-chrome
+    priming, the window-title resync, the quit check).
 
     The breadcrumb row itself is a deliberate choice independent of where
     the search field ends up living: besides the path display, it is the
@@ -695,14 +762,15 @@ def address_bar(fm, index: int, folder) -> Node:
         return _goto_field_leaf(fm, index)
     search = _search_of(folder)
     if search is not None:
-        segments = address_bar_segments(fm, folder)
+        segments = address_bar_segments(fm, folder, index)
 
         def on_segment_click(clicked_id: str) -> None:
-            if clicked_id == SEARCH_FIELD_ACTION:
-                if fm.edit_mode is None:
-                    fm._start_search()
-            elif clicked_id.startswith(SEARCH_SCOPE_ACTION_PREFIX):
-                fm._set_search_scope(clicked_id[len(SEARCH_SCOPE_ACTION_PREFIX):])
+            if not _on_nav_click(fm, clicked_id):
+                if clicked_id == SEARCH_FIELD_ACTION:
+                    if fm.edit_mode is None:
+                        fm._start_search()
+                elif clicked_id.startswith(SEARCH_SCOPE_ACTION_PREFIX):
+                    fm._set_search_scope(clicked_id[len(SEARCH_SCOPE_ACTION_PREFIX):])
             fm._after_event()
 
         return StatusBar(
@@ -731,7 +799,18 @@ def address_bar(fm, index: int, folder) -> Node:
             fm._start_search()
         fm._after_event()
 
+    def on_nav_click(clicked_id: str) -> None:
+        _on_nav_click(fm, clicked_id)
+        fm._after_event()
+
     return Row(
+        StatusBar(
+            _nav_segments(fm, index),
+            [],
+            id=f"fm:addr:{index}:nav",
+            on_segment_click=on_nav_click,
+            size="content",
+        ),
         Breadcrumbs(
             _breadcrumb_crumbs(fm, folder),
             id=f"fm:addr:{index}",

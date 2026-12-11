@@ -713,6 +713,20 @@ LITERAL_CHAR_ACCEL_IDS: dict[str, str] = {
     "fm:accel:filter": "/",
 }
 
+# X1/X2 ("Back"/"Forward" on a five-button mouse) -- a raw `MouseDown`
+# button name, not a keyboard chord, so it never goes through
+# `register_accelerator`/`Accel` above; `app.py`'s `_dispatch` looks the
+# wire button name up here and runs the same `Command` a keyboard chord or
+# the Go menu already would, so Back/Forward still has exactly one
+# implementation regardless of which input reached it. Most terminals
+# never forward a side-button press at all (this module's own TUI-
+# degradation note), so this table is really only reachable off a native
+# build -- the keyboard chords above stay the TUI path.
+MOUSE_NAV_BUTTON_COMMAND_ID: dict[str, str] = {
+    "X1": "fm:accel:back",
+    "X2": "fm:accel:forward",
+}
+
 # `COPY_ACCEL_ID`: `app.py`'s registration loop drops this one id outright
 # when `context() == MAC` -- the one case in this table where *registering*
 # (not just displaying) actually needs to tell contexts apart, because an

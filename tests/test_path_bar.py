@@ -123,7 +123,12 @@ def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_pat
     search_x = line.find("⌕")
     assert search_x > 0
 
-    ui.click_at(float(search_x - 5), 1.0)
+    # `search_x - 1` is still the search field's own one-column left
+    # margin (clicking it opens the search field, not "Go to Folder"),
+    # and the crumb text itself starts a few columns further left than
+    # that -- `search_x - 3` sits in the middle of the breadcrumbs' own
+    # empty trailing space either side leaves.
+    ui.click_at(float(search_x - 3), 1.0)
 
     assert fm.edit_mode == "goto"
     assert fm.edit_text == str(tmp_path)
@@ -152,7 +157,8 @@ def test_a_click_on_the_crumbs_empty_space_is_dropped_while_renaming(tmp_path, h
     line = ui.screen().splitlines()[1]
     search_x = line.find("⌕")
     assert search_x > 0
-    ui.click_at(float(search_x - 5), 1.0)
+    # See the sibling test's own comment on why this is `- 3`, not `- 5`.
+    ui.click_at(float(search_x - 3), 1.0)
 
     assert fm.edit_mode == "rename"
     assert fm.rename_target is renaming
