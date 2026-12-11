@@ -4539,6 +4539,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self.table_focus = True
             return
 
+        if "MouseDown" in event:
+            # X1/X2 ("Back"/"Forward" on a five-button mouse) fire from
+            # anywhere in the window, not just the address row's own `‹`/`›`
+            # buttons (`views.chrome._nav_segments`'s own doc) -- there is
+            # no toolbar any more for a mouse-only gesture to land on, and a
+            # real pointer never sends this button while hovering a widget
+            # that would rather claim it itself (no `Tree`/`TreeTable`
+            # `on_click` resolves X1/X2 into anything of its own). Dropped
+            # while a dialog/context menu is already up, the same guard
+            # `_on_accelerator` applies to its own global chords.
+            button = event["MouseDown"].get("button")
+            command_id = keymap.MOUSE_NAV_BUTTON_COMMAND_ID.get(button)
+            if (
+                command_id is not None
+                and self._delete_target is None
+                and self._menu_target is None
+            ):
+                keymap.BY_ID[command_id].run(self)
+                return
+
         if "MouseUp" in event:
             # A real right-click on an actual row now resolves into its own
             # `DataTable/ContextMenuRequested` (`_on_row_context_menu_requested`'s
