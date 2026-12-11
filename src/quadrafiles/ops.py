@@ -474,11 +474,14 @@ class _OpsMixin:
     def _copy(self, node: Node | None) -> None:
         """Copy: remembers `node` in the in-app clipboard (see `__init__`'s
         own doc on why this isn't the real OS clipboard yet). Doesn't clear
-        on a subsequent Paste, so one Copy can seed several folders."""
+        on a subsequent Paste, so one Copy can seed several folders. Always
+        clears a pending Cut: the clipboard holds one or the other, never
+        both, same as a real OS clipboard's own copy/cut distinction."""
         if node is None:
             self.message = "select something to copy"
             return
         self._clipboard = [node]
+        self.model.clipboard_cut = False
         self.message = f"copied {node.name}"
 
     def _copy_many(self, nodes: list[Node]) -> None:
@@ -491,7 +494,96 @@ class _OpsMixin:
             self._copy(nodes[0] if nodes else None)
             return
         self._clipboard = list(nodes)
+        self.model.clipboard_cut = False
         self.message = f"copied {len(nodes)} items"
+
+    def _cut(self, node: Node | None) -> None:
+        """Cut: like `_copy`, but marks the clipboard so the next Paste
+        moves `node` into the target folder instead of copying it, and
+        empties the clipboard once that Paste lands (there is nothing left
+        to cut a second time). Rendered dimmed until then -- `views.
+        details`'s own `cut_paths`, read straight off `self._clipboard`/
+        `self.model.clipboard_cut`."""
+        if node is None:
+            self.message = "select something to cut"
+            return
+        self._clipboard = [node]
+        self.model.clipboard_cut = True
+        self.message = f"cut {node.name}"
+
+    def _cut_many(self, nodes: list[Node]) -> None:
+        """Cut for a multi-row selection -- `_copy_many`'s own mirror."""
+        if len(nodes) <= 1:
+            self._cut(nodes[0] if nodes else None)
+            return
+        self._clipboard = list(nodes)
+        self.model.clipboard_cut = True
+        self.message = f"cut {len(nodes)} items"
+
+    def _clear_cut(self) -> None:
+        """Drops a pending Cut without pasting it: Escape's own undo for
+        the dim `_cut`/`_cut_many` just put on those rows. A no-op once the
+        clipboard holds a Copy instead (nothing dimmed to clear) or is
+        already empty."""
+        if not self.model.clipboard_cut:
+            return
+        self._clipboard = []
+        self.model.clipboard_cut = False
+        self.message = ""
+
+    def _move_one(self, node: Node, parent: Node) -> Node | None:
+        """The on-disk move `_paste` builds on for one cut clipboard entry:
+        a same-volume move is a real `Path.rename` straight onto `parent`
+        (`node` keeps its own identity, same as `_perform_rename`'s own
+        in-model update); across volumes (no atomic rename available) it
+        copies first (`_copy_entry_to`) and then sends the original to the
+        Trash (the module doc's "Safe operations only" rule -- never a
+        hard delete) rather than deleting it outright, so a new `Node` is
+        returned instead of the one passed in. Returns `None` (with a
+        message) for a vanished source, a same-name collision at the
+        destination, or an OS failure, same three ways `_paste_one` can
+        fail for a plain copy."""
+        if not node.path.exists():
+            self.message = f"{node.name} is no longer there"
+            return None
+        new_path = parent.path / node.name
+        if new_path.exists():
+            try:
+                same_file = new_path.samefile(node.path)
+            except OSError:
+                same_file = False
+            if not same_file:
+                self.message = f'"{node.name}" already exists'
+                return None
+        try:
+            same_device = node.path.stat().st_dev == parent.path.stat().st_dev
+        except OSError:
+            same_device = False
+        old_path = node.path
+        old_parent = node.parent
+        if same_device:
+            try:
+                node.path.rename(new_path)
+            except OSError as exc:
+                self.message = f"move failed: {exc}"
+                return None
+            self._search_results_moved(old_path, new_path)
+            node.path = new_path
+            node.parent = parent
+            _reparent_paths(node)
+            if old_parent is not None and old_parent.children is not None:
+                old_parent.children = [c for c in old_parent.children if c is not node]
+            self._add_child(parent, node)
+            return node
+        try:
+            new_node = _copy_entry_to(node, new_path, parent)
+        except OSError as exc:
+            self.message = f"move failed: {exc}"
+            return None
+        self._add_child(parent, new_node)
+        self.actions.move_to_trash(str(old_path))
+        self._forget(node)
+        return new_node
 
     def _paste_one(self, node: Node, parent: Node) -> Node | None:
         """The on-disk copy `_paste` builds on for one clipboard entry:
@@ -518,14 +610,19 @@ class _OpsMixin:
         return new_node
 
     def _paste(self) -> None:
-        """Paste: a real on-disk copy of everything Copy last captured
-        (#48: one node, or a whole multi-row selection), into the folder
-        currently browsed. The new copies become the selection, same as a
-        single Paste always selected its own new node."""
+        """Paste: either a real on-disk copy of everything Copy last
+        captured (#48: one node, or a whole multi-row selection), or -- a
+        pending Cut (`self.model.clipboard_cut`) -- a real on-disk move of
+        the same set (`_move_one`). Either way the result becomes the
+        selection, same as a single Paste always selected its own new
+        node. A Cut's clipboard empties once this lands: there is nothing
+        left to paste a second time, unlike a Copy's own clipboard, which
+        a repeated Paste reuses on purpose."""
         nodes = self._clipboard
         if not nodes:
             self.message = "nothing to paste"
             return
+        cut = self.model.clipboard_cut
         parent = self.cursor
         if _search_of(parent) is not None:
             self.message = "can't paste into search results"
@@ -536,22 +633,34 @@ class _OpsMixin:
         if parent.load_error:
             self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
             return
-        new_nodes = [n for n in (self._paste_one(node, parent) for node in nodes) if n is not None]
+        if cut:
+            new_nodes = [n for n in (self._move_one(node, parent) for node in nodes) if n is not None]
+        else:
+            new_nodes = [n for n in (self._paste_one(node, parent) for node in nodes) if n is not None]
         if not new_nodes:
-            return  # `_paste_one` already left its own failure message
+            return  # `_move_one`/`_paste_one` already left its own failure message
+        if cut:
+            self._clipboard = []
+            self.model.clipboard_cut = False
         if len(new_nodes) == 1:
             self._set_selected_file(new_nodes[0])
-            self.message = f"pasted {new_nodes[0].name}"
+            self.message = f"moved {new_nodes[0].name}" if cut else f"pasted {new_nodes[0].name}"
         else:
             self._set_selection(new_nodes)
-            self.message = f"pasted {len(new_nodes)} items"
-        # One combined Undo for the whole paste -- same "one step" choice
-        # `_duplicate_many` just made for its own batch.
-        self._record_undo(
-            "Paste",
-            undo=lambda: self._undo_create_many(new_nodes, "Paste"),
-            redo=lambda: self._redo_create_many(new_nodes, "Paste"),
-        )
+            self.message = f"moved {len(new_nodes)} items" if cut else f"pasted {len(new_nodes)} items"
+        if not cut:
+            # One combined Undo for the whole paste -- same "one step"
+            # choice `_duplicate_many` makes for its own batch. A moved
+            # batch pushes no `UndoEntry`: unlike a paste's own copies, a
+            # `_move_one` result can lose its original `Node` identity
+            # (the cross-volume copy-then-trash branch), so there is no
+            # single closure that reverses every item in the batch the
+            # same way.
+            self._record_undo(
+                "Paste",
+                undo=lambda: self._undo_create_many(new_nodes, "Paste"),
+                redo=lambda: self._redo_create_many(new_nodes, "Paste"),
+            )
 
     def _on_toast_action(self, action_id: str) -> None:
         """An action button on a toast was clicked: `undo` runs the same

@@ -172,6 +172,13 @@ class Model:
     # of them back in) -- empty, not `None`, means nothing's been copied.
     clipboard: list["Node"] = field(default_factory=list)
 
+    # Whether `clipboard` holds a Cut (move on the next Paste, and clears
+    # itself once that Paste lands) rather than a Copy (paste leaves it in
+    # place, so one Copy can seed several folders). Meaningless once
+    # `clipboard` is empty. A Cut row renders dimmed until it's pasted or
+    # the cut is cleared (Escape, or a fresh Copy/Cut over it).
+    clipboard_cut: bool = False
+
     # Undo/Redo (#78): every reversible action (rename, new folder,
     # duplicate, paste, move to trash) pushes one `UndoEntry` onto
     # `undo_stack` -- `ops._OpsMixin._record_undo`'s own doc -- and clears
