@@ -1,7 +1,11 @@
 """Black-box coverage for live filesystem watching: an external change to the
 active tab's own folder (another process adding, removing, or rewriting an
 entry -- Finder, a terminal, `rm`/`mv`, ...) shows up without the user
-pressing `r`.
+pressing `r`. Also covers #93's own extension of that: every other folder
+visible on screen right now (an expanded outline level, an open Miller
+column, the preview pane's own folder summary) gets the same treatment, and
+every *inactive* tab catches up the moment it's activated instead of being
+polled while out of sight.
 
 Mirrors `test_hot_reload.py`'s shape: `enable_fs_watch(interval=None)` is the
 synchronous path exercised directly here, and a couple of tests cover the
@@ -16,8 +20,10 @@ from pathlib import Path
 
 import pytest
 
+from conftest import row_id
 from quadrafiles import FileManager
-from quadrafiles.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, _key_event
+from quadrafiles.app import DOWN_KEY, ENTER_KEY, FS_WATCH_WAKE, MENU_VIEW_COLUMNS_ID, RIGHT_KEY, _key_event
+from quadrafiles.fs import _VisibleFolderWatch
 
 
 def _accel(accel_id: str) -> dict:
@@ -147,3 +153,128 @@ def test_enable_disable_cycle_starts_and_stops_the_watcher_thread(fm):
 def test_fs_watch_if_changed_without_enabling_first_raises(fm):
     with pytest.raises(RuntimeError):
         fm.fs_watch_if_changed()
+
+
+# --- #93: every visible folder, not just the active one ---------------------
+
+
+def test_an_external_add_inside_a_nested_expanded_outline_level_shows_up_on_a_poll(tmp_path):
+    """Two outline levels deep (#132's own disclosure triangles nest): the
+    active tab's own cursor (the root) never notices this edit -- it
+    touches neither the root's own listing nor its immediate child
+    `alpha`'s, only `alpha/nested`'s own, two levels down -- so this only
+    passes through `_visible_watch_targets`'s own recursive walk
+    (`fs._expanded_descendants`), not the cursor's existing full-fidelity
+    watch (`FileManager._fw_watcher`, unrelated to #93)."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "nested").mkdir()
+    (tmp_path / "alpha" / "nested" / "deep.txt").write_text("deep")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.step(_key_event(DOWN_KEY))  # selects "alpha" (the only entry)
+        fm.step(_key_event(RIGHT_KEY))  # expand alpha
+        fm.step(_key_event(DOWN_KEY))  # selects "nested"
+        fm.step(_key_event(RIGHT_KEY))  # expand nested
+        assert "deep.txt" in fm.app.screen()
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "nested" / "new_from_outside.txt").write_text("hi")
+
+        assert fm.fs_watch_if_changed() is True
+        assert "new_from_outside.txt" in fm.app.screen()
+    finally:
+        fm.disable_fs_watch()
+
+
+def test_a_file_added_to_an_inactive_tabs_folder_appears_once_that_tab_is_activated(fm, sample_tree):
+    """`beta` opened in its own tab, then left for the root tab: while
+    `beta`'s tab sits inactive it is not polled at all (#93's own "refresh
+    on activation, not by polling"), but switching back to it must still
+    catch an edit made while it was out of sight."""
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "beta")}}]})
+    fm.step(_accel("fm:accel:new_tab"))  # beta, in its own tab (now active)
+    assert fm.active_tab == 1 and fm.cursor.name == "beta"
+    fm.enable_fs_watch(interval=None)
+    fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 0}}]})  # back to the root tab
+    assert fm.active_tab == 0
+
+    (sample_tree / "beta" / "new_from_outside.txt").write_text("hi")
+
+    fm.step({"TabBar": ["fm:tabs", {"TabActivated": {"index": 1}}]})  # reactivate beta's tab
+
+    assert fm.active_tab == 1
+    assert "new_from_outside.txt" in fm.app.screen()
+
+
+def test_an_external_add_inside_the_previewed_folder_refreshes_its_summary(tmp_path):
+    """The preview pane's own folder-summary target (#84/#93): selecting a
+    folder two levels under the cursor (so the cursor's own existing
+    full-fidelity watch can't be what's noticing this) and adding a file
+    inside it externally must update the summary's "N items"/name list --
+    not just `Node.children` itself, which `_reload_node` always
+    refreshes, but also the preview pane's own cached leaf
+    (`FileManager._preview_leaf`), which stays stale unless the reload
+    path explicitly rebuilds it (see `_reload_node`'s own doc)."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "nested").mkdir()
+    (tmp_path / "alpha" / "nested" / "deep.txt").write_text("deep")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.preview_visible = True
+        fm.step(_key_event(DOWN_KEY))  # selects "alpha"
+        fm.step(_key_event(RIGHT_KEY))  # expand alpha
+        fm.step(_key_event(DOWN_KEY))  # selects (and previews) "nested"
+        assert fm.selected_file is not None and fm.selected_file.name == "nested"
+        assert "1 item" in fm.app.screen()
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "nested" / "new_from_outside.txt").write_text("hi")
+
+        assert fm.fs_watch_if_changed() is True
+        assert "new_from_outside.txt" in fm.app.screen()
+        assert "2 items" in fm.app.screen()
+    finally:
+        fm.disable_fs_watch()
+
+
+def test_an_external_add_inside_an_open_column_shows_up_on_a_poll(tmp_path):
+    """Columns view (#50): the active cursor's own column (column 0)
+    notices nothing here -- the edit is two columns deep, inside
+    `alpha/inner`'s own column, not `alpha`'s -- so this only passes
+    through `_visible_watch_targets`'s own `columns._column_folders`
+    branch."""
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / "inner").mkdir()
+    (tmp_path / "alpha" / "inner" / "f.txt").write_text("x")
+    fm = FileManager(tmp_path, width=140, height=30, sections=[])
+    try:
+        fm.step({"MenuActivated": MENU_VIEW_COLUMNS_ID})
+        fm.step({"List": ["fm:col:0", {"SelectionChanged": {"idx": 0}}]})  # select alpha
+        fm.step({"List": ["fm:col:1", {"SelectionChanged": {"idx": 0}}]})  # select inner
+        assert fm.selected_file is not None and fm.selected_file.name == "inner"
+        fm.enable_fs_watch(interval=None)
+
+        (tmp_path / "alpha" / "inner" / "new_from_outside.txt").write_text("hi")
+
+        assert fm.fs_watch_if_changed() is True
+        assert "new_from_outside.txt" in fm.app.screen()
+    finally:
+        fm.disable_fs_watch()
+
+
+def test_visible_folder_watch_caps_its_watched_set_and_drops_the_oldest(tmp_path):
+    """`_VisibleFolderWatch` (#93) never grows past `maxsize`: once a
+    folder beyond that cap gets touched, the least-recently-touched one
+    (never the one just added) is the one dropped."""
+    watch = _VisibleFolderWatch(maxsize=2)
+    first, second, third = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    for folder in (first, second, third):
+        folder.mkdir()
+
+    watch.snapshot(first)
+    watch.snapshot(second)
+    assert set(watch._signatures) == {first, second}
+
+    watch.snapshot(third)  # over the cap -- "first" is the oldest, untouched since
+
+    assert set(watch._signatures) == {second, third}

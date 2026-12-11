@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -100,6 +101,29 @@ class Node:
     def subdirs(self) -> list["Node"]:
         """Loaded child directories in display order (empty if not loaded)."""
         return [c for c in (self.children or ()) if c.is_dir]
+
+
+def _expanded_descendants(node: Node) -> list[Node]:
+    """Every directory under `node` (any depth) with `expanded=True`,
+    found by walking only already-loaded children -- same shape
+    `views.details._tree_table_node` walks to build the `TreeTable`'s own
+    `expanded` id list, just returning the `Node`s themselves rather than
+    their ids. Used by `FileManager._visible_watch_targets` (#93) to find
+    every outline level the details list view currently has open, so
+    `enable_fs_watch` can watch each one, not just the active tab's own
+    top-level folder. `node` itself is never included -- a caller that
+    also wants `node` watched (the active tab's own cursor) already
+    covers that separately, on its own full-fidelity terms
+    (`FileManager._fw_watcher`)."""
+    found: list[Node] = []
+    for child in node.children or ():
+        if not child.is_dir:
+            continue
+        if child.expanded:
+            found.append(child)
+        if child.children is not None:
+            found.extend(_expanded_descendants(child))
+    return found
 
 
 def _safe_size(path: Path) -> int | None:
@@ -487,6 +511,59 @@ class _FolderSnapshot:
             # hidden-only change already doesn't above the limit.
             return _folder_signature(path) != prev_full
         return quick != prev_quick
+
+
+# Hard cap on how many folders `FileManager._fw_extra` (#93) watches at
+# once, across every expanded outline level, open Miller column, and
+# preview-pane folder-summary target the active tab currently has in
+# play -- a session with many outline levels expanded (or that's walked
+# through many columns/previews over time) could otherwise grow this
+# set, and the per-tick `stat()` cost it pays, without bound. Beyond
+# this many, `_VisibleFolderWatch.changed`/`.snapshot` drop the least-
+# recently-touched baseline to make room for a new one -- same "most-
+# recently-useful wins" tradeoff `_FULL_STAT_WATCH_LIMIT` makes for a
+# single huge folder, just across folders instead of within one. A
+# folder that's still actually visible gets re-touched every tick (see
+# `FileManager._visible_watch_targets`), so it never ages out on its
+# own -- only a folder that stopped being visible (collapsed, a column
+# dropped, a different row previewed) can ever be the oldest one.
+_MAX_WATCHED_FOLDERS = 64
+
+
+class _VisibleFolderWatch:
+    """Baselines for every folder `FileManager` watches besides the active
+    tab's own cursor (`_FolderSnapshot` above already covers that one,
+    full-fidelity) -- each expanded outline level, each open column-view
+    column, and the preview pane's own folder-summary target (#93).
+    Quick-signature only (`_folder_quick_signature`): cheap enough to
+    take every tick against however many of these are in play at once,
+    unlike `_FolderSnapshot`'s optional full per-entry pass. Capped at
+    `_MAX_WATCHED_FOLDERS`, oldest (least-recently touched) baseline
+    dropped first once that cap is exceeded -- see its own doc."""
+
+    def __init__(self, maxsize: int = _MAX_WATCHED_FOLDERS) -> None:
+        self._maxsize = maxsize
+        self._signatures: "OrderedDict[Path, tuple[int, int] | None]" = OrderedDict()
+
+    def changed(self, path: Path) -> bool:
+        """`True` when `path`'s quick listing differs from its last-
+        recorded baseline. A `path` with no baseline yet takes one now
+        (also moving it to the back of the eviction queue) and reports no
+        change, same "arriving isn't an edit" rule `_FolderSnapshot.changed`
+        follows."""
+        if path not in self._signatures:
+            self.snapshot(path)
+            return False
+        return _folder_quick_signature(path) != self._signatures[path]
+
+    def snapshot(self, path: Path) -> None:
+        """Record (or re-arm) `path`'s current quick signature as its
+        baseline, moving it to the back of the eviction queue (the most
+        recently touched), then drops the oldest entries past `maxsize`."""
+        self._signatures.pop(path, None)
+        self._signatures[path] = _folder_quick_signature(path)
+        while len(self._signatures) > self._maxsize:
+            self._signatures.popitem(last=False)
 
 
 def _is_under(path: Path, ancestor: Path) -> bool:
