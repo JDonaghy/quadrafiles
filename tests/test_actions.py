@@ -135,6 +135,7 @@ def test_context_menu_open_and_reveal_do_not_raise(sample_tree):
     assert "Reveal" not in fm.app.screen()
 
     fm.step(_key_event(MENU_KEY))
+    fm.step(_key_event(DOWN_KEY))  # past "Open in New Tab" (alpha is a folder)
     fm.step(_key_event(DOWN_KEY))  # down to "Reveal"
     fm.step(_key_event(ENTER_KEY))
     assert fm._menu_target is None

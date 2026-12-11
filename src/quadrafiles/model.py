@@ -121,7 +121,15 @@ class Model:
     # `FileManager._sync_settings_snapshot`) and restores it from there on
     # arrival at that same folder (`FileManager._apply_folder_view`), not
     # on arrival at any other.
-    column_overrides: list[float | None] = field(default_factory=lambda: [None, None, None, None])
+    # Pinned details-column widths (Name/Size/Modified/Kind), one list per
+    # open tab -- another parallel per-tab list alongside `open`/`back`/
+    # `forward`/`view_modes`, kept in lockstep by `_new_tab`/`_close_tab`/
+    # `_reorder_tabs`. `None` leaves that column on its Flex share; a
+    # number is a width in the viewport's native unit, pinned by a real
+    # divider drag (`FileManager._on_column_resized`) on that tab's own
+    # table only. A new tab starts from a copy of the tab it was opened
+    # from, then diverges.
+    tab_column_overrides: list[list[float | None]] = field(default_factory=lambda: [[None, None, None, None]])
     # None | "filter" | "rename" | "search" | "goto": which box is open --
     # the bottom panel for the first three, the address bar's own crumbs
     # swapped for a one-row path field for "goto" (#76's "Go to Folder",

@@ -71,17 +71,19 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     for a right-click that lands on nothing at all (the listing's own
     empty space) -- `node` there has no real row of its own, so none of
     this module's single-target actions (Open/Reveal/Rename/Duplicate/
-    Copy/Tags) apply. Item order keeps "Open"/"Reveal" first, same
-    positions `tests/test_actions.py` already pins down, with the newer
-    items after them and "Move to Trash" still last. "Tags" (#54) is a
+    Copy/Tags) apply. Item order keeps "Open" first and "Reveal" right
+    after it (or after "Open in New Tab", which only a folder gets), with
+    the newer items after them and "Move to Trash" still last. "Tags" (#54) is a
     submenu right after "Get Info", same adjacency real Finder's own
     context menu has, and only appears at all while `fm._tags_supported`
     -- hidden on Windows/Linux, same "no equivalent metadata" story
     `_NullTagReader` is for. "Paste" only appears once a copy has
     actually put something in `fm._clipboard`, same as Finder graying it
     out (here: leaving it off) otherwise."""
-    items = [
-        {"id": "open", "label": _styled_text("Open")},
+    items = [{"id": "open", "label": _styled_text("Open")}]
+    if node.is_dir:
+        items.append({"id": "open_in_new_tab", "label": _styled_text("Open in New Tab")})
+    items += [
         {"id": "reveal", "label": _styled_text("Reveal")},
         {"id": "get_info", "label": _styled_text("Get Info")},
     ]

@@ -1,9 +1,9 @@
 """Black-box coverage for the details grid's column resize: dragging a
 header divider pins that column's width (`DataTableEvent::ColumnResized`'s
-own contract -- "App should update column_overrides[col]"), shared globally
-across every open tab's own table, the same way `sort_col`/`ratio` already
-are. Driven through the `h` harness fixture's own `screen_lines()`/
-`dispatch()` -- there is no harness verb for a divider drag yet, so this
+own contract -- "App should update column_overrides[col]") in the tab it
+was dragged in only (`tests/test_tabs.py` covers the per-tab side).
+Driven through the `h` harness fixture's own `screen_lines()`/`dispatch()`
+-- there is no harness verb for a divider drag yet, so this
 still locates the divider itself, but the position comes from what painted,
 not a literal coordinate, and the gesture goes through the harness like
 everything else in this file."""
@@ -72,25 +72,6 @@ def test_a_resize_survives_a_filter_and_a_re_render(sample_tree, h):
     fm._cancel_edit()
 
     assert fm.column_overrides[0] == width
-
-
-def test_resizing_in_one_tab_resizes_the_other_tabs_table_too(sample_tree, h):
-    """`column_overrides` is app-global, like `sort_col`/`ratio` -- a resize
-    made while tab 1 is active must show up in tab 0's own painted table
-    too, not just stay local to the table it was dragged on."""
-    fm = FileManager(sample_tree)
-    ui = h(fm)
-    _open_root_tab(fm)
-    fm._open()  # a second tab on the same folder; it becomes active
-    assert fm.active_tab == 1
-
-    _drag_divider(ui, 0, 10.0)
-    divider_in_tab_1 = _divider_x(ui, 0)
-
-    fm.active_tab = 0
-    divider_in_tab_0 = _divider_x(ui, 0)
-
-    assert divider_in_tab_0 == divider_in_tab_1
 
 
 def test_direct_callers_that_pass_no_overrides_get_the_plain_flex_columns(sample_tree):
