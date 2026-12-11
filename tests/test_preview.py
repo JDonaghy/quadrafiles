@@ -10,12 +10,15 @@ other feature tranches' tests."""
 
 import os
 import struct
+import zipfile
 import zlib
 from pathlib import Path
 
 from conftest import activate_child as _activate_child
+from conftest import click as _click
+from conftest import find_row as _find_row
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, preview_content
 from quadrafiles.app import DELETE_KEY, ENTER_KEY, PREVIEW_MAX_BYTES, _key_event
 
 
@@ -208,3 +211,66 @@ def test_trashing_the_previewed_file_falls_back_to_the_placeholder(sample_tree):
 
     screen = fm.app.screen()
     assert "No file selected." in screen
+
+
+def test_selecting_a_folder_shows_its_item_count_and_children(sample_tree):
+    """#84: a folder no longer previews as "Select a file to preview it." --
+    it gets its own summary (item count, then the first children). A plain
+    click (`_select_detail`) only *selects* a row, unlike `_activate_child`
+    on a folder, which would navigate the tab into it instead."""
+    folder = sample_tree / "gamma"
+    folder.mkdir()
+    (folder / "one.txt").write_text("1")
+    (folder / "two.txt").write_text("2")
+    (folder / "three.txt").write_text("3")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+
+    _click(fm, *_find_row(fm, "gamma"))
+
+    screen = fm.app.screen()
+    assert "3 items" in screen, f"preview missing item count:\n{screen}"
+    assert "one.txt" in screen, f"preview missing a child's name:\n{screen}"
+
+
+def test_selecting_a_zip_lists_its_entries(sample_tree):
+    """#84: an archive (zip/tar) previews as its own entry list, not a bare
+    byte-count placeholder."""
+    zip_path = sample_tree / "archive.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("one.txt", "hello")
+        zf.writestr("nested/two.txt", "world")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+
+    _activate_child(fm, "archive.zip")
+
+    screen = fm.app.screen()
+    assert "one.txt" in screen, f"preview missing a zip entry:\n{screen}"
+    assert "nested/two.txt" in screen, f"preview missing a nested zip entry:\n{screen}"
+
+
+def test_python_file_preview_is_syntax_highlighted(sample_tree):
+    """#84: with pygments installed (the optional `preview` extra), a code
+    file's preview carries real per-token colors, not one uncolored span
+    per line -- checked on the built leaf's own spans (`fm._preview_leaf`),
+    the same direct-call style `test_selecting_a_valid_image_builds_a_real_image_leaf`
+    above already uses for a leaf the headless backend can't paint either."""
+    if not preview_content.PYGMENTS_AVAILABLE:
+        import pytest
+
+        pytest.skip("pygments (the `preview` extra) isn't installed")
+    (sample_tree / "code.py").write_text("def f(x):\n    return x + 1\n")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+
+    _activate_child(fm, "code.py")
+
+    lines = fm._preview_leaf["text_display"]["lines"]
+    colors = {
+        tuple(span["fg"].values())
+        for line in lines
+        for span in line["spans"]
+        if span["fg"] is not None
+    }
+    assert len(colors) >= 2, f"expected at least two distinct colors, got {colors}"

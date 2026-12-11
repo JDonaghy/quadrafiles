@@ -234,9 +234,11 @@ from . import __version__
 # `fmt.py` (display formatting), `fs.py` (the lazily-scanned model + fs-watch),
 # `search.py` (the search worker), `places.py` (per-OS sidebar places),
 # `favorites.py` (user-pinned sidebar places, #163), `tags.py` (macOS color
-# tags). None of those six modules imports `quadraui`; every name below is
-# imported here purely so `from quadrafiles.app import ...` and
-# `enable_hot_reload`'s module-`__dict__` snapshot keep working unchanged.
+# tags), `preview_content.py` (folder/archive/syntax-highlighted preview
+# content + the Kind/Size/Created/Modified metadata block, #84). None of
+# those seven modules imports `quadraui`; every name below is imported here
+# purely so `from quadrafiles.app import ...` and `enable_hot_reload`'s
+# module-`__dict__` snapshot keep working unchanged.
 from .fmt import (
     human_folder_size,
     human_kind,
@@ -325,6 +327,18 @@ from .tags import (
     _TAG_RGB,
     _KMD_USER_TAGS_XATTR,
     _XATTR_BIN,
+)
+from .preview_content import (
+    FOLDER_PREVIEW_MAX_CHILDREN,
+    PYGMENTS_AVAILABLE,
+    archive_entry_lines,
+    archive_entry_names,
+    archive_kind,
+    folder_summary_lines,
+    highlighted_lines,
+    image_dimensions,
+    metadata_lines,
+    supports_truecolor,
 )
 
 # `ops.py` (file actions), `theme.py` (system theme + Nerd Font detection)
