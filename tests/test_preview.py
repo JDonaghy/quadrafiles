@@ -8,11 +8,15 @@ quadraui's own decoder can't handle) in the third (preview) region of the
 frame, driven headlessly through `FileManager.step` exactly like the
 other feature tranches' tests."""
 
+import io
 import os
 import struct
+import tarfile
 import zipfile
 import zlib
 from pathlib import Path
+
+import pytest
 
 from conftest import activate_child as _activate_child
 from conftest import click as _click
@@ -233,7 +237,6 @@ def test_selecting_a_folder_shows_its_item_count_and_children(sample_tree):
     assert "one.txt" in screen, f"preview missing a child's name:\n{screen}"
 
 
-
 def test_previewing_a_folder_leaves_it_unloaded_in_the_model(sample_tree):
     """The folder summary reads the folder without loading it into the
     model, so the list view's lazy expand (`children is None`) still treats
@@ -249,6 +252,7 @@ def test_previewing_a_folder_leaves_it_unloaded_in_the_model(sample_tree):
     assert "1 item" in fm.app.screen()
     gamma = next(c for c in fm.cursor.children if c.name == "gamma")
     assert gamma.children is None
+
 
 def test_selecting_a_zip_lists_its_entries(sample_tree):
     """#84: an archive (zip/tar) previews as its own entry list, not a bare
@@ -267,16 +271,86 @@ def test_selecting_a_zip_lists_its_entries(sample_tree):
     assert "nested/two.txt" in screen, f"preview missing a nested zip entry:\n{screen}"
 
 
+def test_selecting_a_tar_lists_its_entries(sample_tree):
+    """#84: a `.tar.gz` previews as its own entry list too, not just `.zip`."""
+    tar_path = sample_tree / "archive.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        for name, data in (("one.txt", b"hello"), ("nested/two.txt", b"world")):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, fileobj=io.BytesIO(data))
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+
+    _activate_child(fm, "archive.tar.gz")
+
+    screen = fm.app.screen()
+    assert "one.txt" in screen, f"preview missing a tar entry:\n{screen}"
+    assert "nested/two.txt" in screen, f"preview missing a nested tar entry:\n{screen}"
+
+
+def test_archive_entry_names_stops_reading_a_tar_at_the_limit(tmp_path):
+    """#84 (blocking review finding): `TarFile.getnames()` walks (and for a
+    compressed tar, decompresses) every member to build its list, which can
+    freeze the UI for minutes on a multi-GB archive since this runs
+    synchronously on every selection change. `archive_entry_names`'s `limit`
+    must stop iterating the archive's own stream rather than reading it all
+    and slicing afterward -- checked here by tracking how many members
+    `TarFile.next()` is actually asked for."""
+    tar_path = tmp_path / "big.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        for i in range(10):
+            info = tarfile.TarInfo(name=f"member-{i}.txt")
+            info.size = 0
+            tf.addfile(info)
+
+    seen_members: set[int] = set()
+    real_next = tarfile.TarFile.next
+
+    def counting_next(self):
+        member = real_next(self)
+        if member is not None:
+            seen_members.add(id(member))
+        return member
+
+    tarfile.TarFile.next = counting_next
+    try:
+        names = preview_content.archive_entry_names(tar_path, "tar", limit=3)
+    finally:
+        tarfile.TarFile.next = real_next
+
+    assert names == ["member-0.txt", "member-1.txt", "member-2.txt"]
+    # `TarFile.__iter__` re-asks `next()` for the already-read first member
+    # (it's how it re-yields the member its own constructor peeked at), so
+    # the real distinct-member count is one higher than `limit` -- still far
+    # short of all 10, which is the point: it never reads the whole archive.
+    assert len(seen_members) <= 4, f"expected to stop near the limit, read {len(seen_members)} distinct members"
+
+
+def test_archive_entry_lines_truncates_a_long_tar_listing(tmp_path):
+    """#84: `archive_entry_lines` caps a tar listing the same way it caps a
+    zip one, with the same "… (truncated)" marker `_cap_rows` uses
+    elsewhere."""
+    tar_path = tmp_path / "many.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        for i in range(5):
+            info = tarfile.TarInfo(name=f"member-{i}.txt")
+            info.size = 0
+            tf.addfile(info)
+
+    rows = preview_content.archive_entry_lines(tar_path, "tar", capacity=3)
+
+    texts = [row["spans"][0]["text"] for row in rows]
+    assert texts == ["member-0.txt", "member-1.txt", "… (truncated)"]
+
+
 def test_python_file_preview_is_syntax_highlighted(sample_tree):
     """#84: with pygments installed (the optional `preview` extra), a code
     file's preview carries real per-token colors, not one uncolored span
     per line -- checked on the built leaf's own spans (`fm._preview_leaf`),
     the same direct-call style `test_selecting_a_valid_image_builds_a_real_image_leaf`
     above already uses for a leaf the headless backend can't paint either."""
-    if not preview_content.PYGMENTS_AVAILABLE:
-        import pytest
-
-        pytest.skip("pygments (the `preview` extra) isn't installed")
+    pytest.importorskip("pygments")
     (sample_tree / "code.py").write_text("def f(x):\n    return x + 1\n")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
