@@ -4393,11 +4393,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (`_reload_node`) and re-arming the baseline for each one that
         drifted. Returns whether anything changed, same `bool` convention
         `fs_watch_if_changed` already has for the active cursor. A no-op
-        (returns `False`) with fs-watch off."""
+        (returns `False`) with fs-watch off.
+
+        Targets reload deepest-first: `_reload_node` on an ancestor
+        replaces each descendant `Node` with a fresh one that shares the
+        old one's `children` list, so a descendant reloaded *after* its
+        ancestor would only refresh the orphaned old object, never the
+        live one now in the tree. Reloading the descendant first lets the
+        ancestor's reload carry the already-fresh listing across."""
         if self._fw_extra is None:
             return False
         changed_any = False
-        for node in self._visible_watch_targets():
+        targets = sorted(self._visible_watch_targets(), key=lambda n: len(n.path.parts), reverse=True)
+        seen: set[int] = set()
+        for node in targets:
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
             if self._fw_extra.changed(node.path):
                 self._reload_node(node)
                 self._fw_extra.snapshot(node.path)
