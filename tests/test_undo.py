@@ -9,6 +9,7 @@ table the issue adds."""
 
 import pytest
 from conftest import activate_child as _activate_child
+from conftest import settle_tasks
 
 from quadrafiles import FileManager, ops
 from quadrafiles.app import (
@@ -225,6 +226,7 @@ def test_undo_paste_removes_the_pasted_copy(sample_tree):
     fm._navigate(fm._node_for(sample_tree / "alpha"))
 
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
     assert (sample_tree / "alpha" / "readme.txt").exists()
 
     _undo(fm)
@@ -242,6 +244,7 @@ def test_redo_paste_recreates_the_pasted_copy(sample_tree):
     fm._copy(fm._node_for(sample_tree / "readme.txt"))
     fm._navigate(fm._node_for(sample_tree / "alpha"))
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
     _undo(fm)
     assert not (sample_tree / "alpha" / "readme.txt").exists()
 

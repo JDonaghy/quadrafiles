@@ -5,6 +5,7 @@ doc). `test_actions.py` keeps the original Open/Reveal/Move to Trash
 coverage; this file is the "fuller context menu" VISION.md backlog item."""
 
 from conftest import pointer as _pointer
+from conftest import settle_tasks
 from quadraui.testing import Harness
 
 from quadrafiles import FileManager
@@ -168,6 +169,7 @@ def test_copy_then_paste_into_a_different_folder_keeps_the_name(sample_tree, h):
 
     fm._navigate(fm._node_for(sample_tree / "alpha"))
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
 
     assert "readme.txt" in _names(fm)
     assert (sample_tree / "alpha" / "readme.txt").read_text() == "hello"
@@ -183,6 +185,7 @@ def test_paste_into_the_same_folder_numbers_like_duplicate(sample_tree, h):
 
     fm.step(_accel("fm:accel:copy_cmd"))
     fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
 
     assert "readme copy.txt" in _names(fm)
 

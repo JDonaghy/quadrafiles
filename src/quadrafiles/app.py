@@ -353,6 +353,7 @@ from .ops import (
     UndoEntry,
     _OpsMixin,
 )
+from .tasks import TASK_WAKE, TaskEngine
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
@@ -913,6 +914,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # branch `_commit_edit` takes resets it immediately.
         self._hidden_rename_confirmed = False
         self._toast_seq = 0  # makes each toast's id unique
+        # Copy/move/duplicate/trash of more than one item (#196) run their
+        # real filesystem work through this instead of on the dispatch
+        # thread -- `ops.py`'s own module doc. One engine for this
+        # `FileManager`'s whole lifetime; it starts no thread of its own
+        # until the first batch actually runs (`TaskEngine._ensure_loop`).
+        self._task_engine = TaskEngine()
         # Tray's `Quit` item (C13), and `_request_quit` (Ctrl-Q/⌘Q,
         # `fm:accel:quit`), can't raise `_Quit` themselves -- that
         # exception only means anything to `_after_event`'s own
@@ -4421,7 +4428,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
         whatever event no typed node's own callback claimed first (a
-        global key, a search/fs-watch wake, a raw `Tree`/
+        global key, a search/fs-watch/background-task wake, a raw `Tree`/
         `SplitDividerDragged` event, a `TabActivated`/`TabClosed` that
         outran `chrome.tab_bar`'s own registration (that branch's own
         doc), or the one variant a typed `IconGrid` node leaves
@@ -4460,6 +4467,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if isinstance(event, dict) and event.get("User") == FS_WATCH_WAKE:
             if self._fw_watcher is not None:
                 self.fs_watch_if_changed()
+            return
+        if isinstance(event, dict) and event.get("User") == TASK_WAKE:
+            self._drain_tasks()  # #196: apply whatever background copy/move/duplicate/trash job just finished
             return
         self._dispatch(event)
         self._after_event()
