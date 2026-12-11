@@ -233,6 +233,23 @@ def test_selecting_a_folder_shows_its_item_count_and_children(sample_tree):
     assert "one.txt" in screen, f"preview missing a child's name:\n{screen}"
 
 
+
+def test_previewing_a_folder_leaves_it_unloaded_in_the_model(sample_tree):
+    """The folder summary reads the folder without loading it into the
+    model, so the list view's lazy expand (`children is None`) still treats
+    it as unread and goes through ChildrenRequested on first expand."""
+    folder = sample_tree / "gamma"
+    folder.mkdir()
+    (folder / "one.txt").write_text("1")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+
+    _click(fm, *_find_row(fm, "gamma"))
+
+    assert "1 item" in fm.app.screen()
+    gamma = next(c for c in fm.cursor.children if c.name == "gamma")
+    assert gamma.children is None
+
 def test_selecting_a_zip_lists_its_entries(sample_tree):
     """#84: an archive (zip/tar) previews as its own entry list, not a bare
     byte-count placeholder."""

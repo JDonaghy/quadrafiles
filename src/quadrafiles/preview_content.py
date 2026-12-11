@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path
 
 from .fmt import human_kind, human_mtime, human_size
-from .fs import Node, ensure_loaded
+from .fs import Node, load_children
 
 try:  # pygments is the optional `preview` extra, not a hard dependency
     from pygments import lex as _pygments_lex
@@ -69,15 +69,44 @@ def _item_count_text(count: int) -> str:
     return "1 item" if count == 1 else f"{count} items"
 
 
+_listing_cache: tuple[tuple[str, int, bool], list[Node]] | None = None
+
+
+def folder_listing(node: Node, *, show_hidden: bool = False) -> list[Node]:
+    """`node`'s immediate children for the preview pane, without loading
+    them into the model: an already-loaded `node.children` is reused as-is,
+    otherwise a shallow one-level scan goes into a detached copy of `node`,
+    so `node.children` stays `None` and the list view's lazy-expand path
+    (`children is None` -> ChildrenRequested) still sees it as unread. The
+    last detached scan is memoized on (path, directory mtime, show_hidden),
+    so re-rendering the same selection doesn't re-read the folder every
+    frame, while an added/removed entry (which bumps the mtime) does."""
+    global _listing_cache
+    if not node.is_dir:
+        return []
+    if node.children is not None:
+        return node.children
+    try:
+        mtime_ns = node.path.stat().st_mtime_ns
+    except OSError:
+        return []
+    key = (str(node.path), mtime_ns, show_hidden)
+    if _listing_cache is not None and _listing_cache[0] == key:
+        return _listing_cache[1]
+    detached = Node(name=node.name, path=node.path, is_dir=True)
+    load_children(detached, show_hidden=show_hidden)
+    children = detached.children or []
+    _listing_cache = (key, children)
+    return children
+
+
 def folder_summary_lines(node: Node, *, show_hidden: bool = False) -> list[dict]:
     """"N items", the folder's own shallow size (the sum of its direct
     file children's already-known `size_bytes` -- computed lazily here,
     on demand, never recursively into a subfolder), and the first
-    `FOLDER_PREVIEW_MAX_CHILDREN` child names. `ensure_loaded` is a cheap
-    no-op if `node` is already expanded elsewhere (the tree, a prior
-    preview); otherwise a real but shallow, one-level `iterdir`."""
-    ensure_loaded(node, show_hidden=show_hidden)
-    children = node.children or []
+    `FOLDER_PREVIEW_MAX_CHILDREN` child names, read via `folder_listing`
+    (which never loads children into the model node itself)."""
+    children = folder_listing(node, show_hidden=show_hidden)
     rows = [_styled(_item_count_text(len(children)))]
     file_sizes = [c.size_bytes for c in children if not c.is_dir and c.size_bytes is not None]
     if file_sizes:
@@ -154,7 +183,7 @@ def metadata_lines(node: Node, *, dimensions: tuple[int, int] | None = None) -> 
     except OSError:
         return []
     if node.is_dir:
-        size_line = f"Contains: {_item_count_text(len(node.children or []))}"
+        size_line = f"Contains: {_item_count_text(len(folder_listing(node)))}"
     else:
         size_line = f"Size: {human_size(st.st_size)}"
     created = getattr(st, "st_birthtime", st.st_ctime)
