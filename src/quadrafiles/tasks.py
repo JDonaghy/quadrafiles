@@ -49,9 +49,11 @@ turn into `self.actions.*` calls and model-tree mutations."""
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from quadraui.aio import progress as _progress
@@ -276,3 +278,50 @@ def progress_summary(task: Task) -> str:
     if rate <= 0:
         return f"{percent}%"
     return f"{percent}% · ETA {_human_eta(remaining / rate)}"
+
+
+def start_folder_size_task(engine: TaskEngine, waker, path: Path) -> Task:
+    """Starts a background recursive byte count of `path` on `engine` --
+    the Get Info/Properties panel's own live folder size (#90), unlike
+    the shallow direct-children-only count the preview pane's own
+    `preview_content.folder_summary_lines` and the details grid's own
+    `Kind`/`Contains` column already show. A plain `os.walk` (symlinked
+    subdirectories are never followed -- `os.walk`'s own default, same
+    "don't risk a cycle" choice every other tree walk in this app already
+    makes) rather than `ops.recursive_size`'s own separate function: this
+    is the one and only caller, so the walk lives right here next to the
+    `Task`/`report` plumbing it needs, instead of a thin wrapper in
+    `ops.py` that would just call back into this module anyway. `report`
+    is called once per directory level (its own entries all counted
+    together), not once per file -- a folder with thousands of small
+    files would otherwise coalesce most of those calls away for nothing
+    (`Task`'s own doc on `report`'s coalescing contract) while still
+    costing one Python-level call per file. `task.cancel` is checked the
+    same way every other job's own `work` callable here does, even though
+    nothing in this app's own UI offers a Cancel for this particular job
+    yet -- `TaskEngine.run`'s own contract leaves every `Task` with a
+    working `cancel` regardless, so honoring it costs nothing and keeps
+    this job consistent with every sibling that already does. A
+    permission error on an individual file (`stat()` raising) is skipped
+    rather than failing the whole walk -- the same "best-effort size, not
+    an all-or-nothing read" story the shallow folder-summary count already
+    tells for its own per-child `size_bytes`; a directory the walk itself
+    can't read (`os.walk`'s own `onerror`) is silently dropped from the
+    total for the same reason."""
+
+    def work(task: Task, report: Callable[[int, int], None]) -> int:
+        total = 0
+        count = 0
+        for root, _dirs, files in os.walk(path, onerror=lambda exc: None):
+            if task.cancel.is_set():
+                break
+            for name in files:
+                try:
+                    total += os.lstat(os.path.join(root, name)).st_size
+                except OSError:
+                    continue
+                count += 1
+            report(count, total)
+        return total
+
+    return engine.run(waker, "Get Info size", work, items_total=0)

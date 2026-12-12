@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -57,7 +58,7 @@ from .fs import (
 )
 from .places import Place
 from .search import _search_of, _virtual_of
-from .tasks import Task
+from .tasks import Task, start_folder_size_task
 
 # Can a trashed path be put back? `restore_from_trash` is implemented for the
 # freedesktop.org trash spec (Linux/BSD) and the Windows recycle bin, and
@@ -448,6 +449,58 @@ def _run_in_terminal(actions, argv: list[str]) -> bool:
         return False
     run(argv)
     return True
+
+
+# --- Get Info/Properties' own Locked/Read-only checkbox (#90) --------------
+#
+# Real Finder's "Locked" and real Explorer's "Read-only" are the same user-
+# facing idea -- "don't let this change" -- backed by different bits:
+# `chflags uchg` (`stat.UF_IMMUTABLE`, surfaced on `os.stat_result.st_flags`,
+# a macOS/BSD-only field) on a Mac, `FILE_ATTRIBUTE_READONLY` on Windows.
+# Neither Linux nor this app's own CI host exposes an immutable-flag syscall
+# to Python without `ioctl`/`chattr` (a different, unrelated project), so
+# everywhere else this falls back to the owner-write bit -- the same "no
+# write permission" story a plain `ls -l`/Explorer's own Read-only checkbox
+# already tells on a non-mac host. `os.chmod` already turns that same write
+# bit into a real Windows `FILE_ATTRIBUTE_READONLY` toggle on its own (the
+# `os.chmod` docs: "only the `stat.S_IWRITE` ... flag is taken into
+# account"), so the Windows branch needs no `ctypes`/`SetFileAttributesW`
+# call of its own either.
+
+
+def is_locked(path: Path) -> bool:
+    """Whether `path` is currently Locked/Read-only -- `False` on a
+    `stat()` failure (a path that vanished) rather than raising, so the
+    panel's own checkbox just shows unchecked instead of blowing up the
+    whole render."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if sys.platform == "darwin":
+        return bool(getattr(st, "st_flags", 0) & stat.UF_IMMUTABLE)
+    if sys.platform == "win32":
+        return not bool(st.st_mode & stat.S_IWRITE)
+    return not bool(st.st_mode & stat.S_IWUSR)
+
+
+def set_locked(path: Path, locked: bool) -> None:
+    """Flips `path`'s own Locked/Read-only bit -- see the module comment
+    above for which one, per host. Raises `OSError` on failure
+    (permission denied, a path that vanished) -- the same "report rather
+    than silently not apply" contract `_OpsMixin._set_tag_color` already
+    follows for its own `self._tag_reader.set`; `_OpsMixin._toggle_locked`
+    is what actually catches it."""
+    st = path.stat()
+    if sys.platform == "darwin":
+        flags = st.st_flags
+        flags = (flags | stat.UF_IMMUTABLE) if locked else (flags & ~stat.UF_IMMUTABLE)
+        os.chflags(path, flags)
+        return
+    mode = st.st_mode
+    bit = stat.S_IWRITE if sys.platform == "win32" else stat.S_IWUSR
+    mode = (mode & ~bit) if locked else (mode | bit)
+    os.chmod(path, mode)
 
 
 class _OpsMixin:
@@ -1622,3 +1675,53 @@ class _OpsMixin:
             parent.children = []
         if child not in parent.children:
             parent.children = sorted([*parent.children, child], key=_sort_key)
+
+    def _toggle_locked(self, node: Node) -> None:
+        """Get Info/Properties' own Locked checkbox (#90): flips `node`'s
+        Locked/Read-only bit through `set_locked`, reporting (rather than
+        applying) a failed write the same way `_set_tag_color` already
+        does for its own `self._tag_reader.set`. `_refresh_preview`
+        rebuilds the panel from the new on-disk state right away, rather
+        than optimistically flipping a cached bool, so a failed write
+        (read-only filesystem, insufficient permission) shows the
+        checkbox exactly as it really is, not as the click wished it
+        were."""
+        try:
+            set_locked(node.path, not is_locked(node.path))
+        except OSError as exc:
+            self.message = f"couldn't change {node.name}'s locked state: {exc}"
+            return
+        self._refresh_preview()
+
+    def _request_folder_size(self, node: Node) -> None:
+        """Starts a background recursive byte count of `node` for Get
+        Info/Properties' own live folder-size field (#90) --
+        `tasks.start_folder_size_task`'s own doc for why that walk runs
+        off the dispatch thread. A no-op once `self._info_size_cache`
+        already has this path's total, or while a job for it is already
+        running (`self._info_size_tasks`): `FileManager._refresh_preview`
+        calls this on every repaint of the panel while it's open on a
+        folder, including the repaint `_finish_folder_size` itself
+        triggers once the job is actually done, so this guard is what
+        keeps that from starting the same walk over and over."""
+        key = str(node.path)
+        if key in self._info_size_cache or key in self._info_size_tasks:
+            return
+        task = start_folder_size_task(self._task_engine, self.waker, node.path)
+        task.on_done = lambda task: self._finish_folder_size(key, task)
+        self._info_size_tasks[key] = task
+
+    def _finish_folder_size(self, key: str, task: Task) -> None:
+        """`_request_folder_size`'s own `Task.on_done`, on the dispatch
+        thread once the recursive walk is done: caches the total (an
+        `OSError`-free walk; `task.error` means the walk's own `work`
+        callable itself raised, vanishingly unlikely since `os.walk`'s
+        `onerror` already swallows a per-directory read failure, but
+        handled the same "the batch reports its own failure, nothing here
+        pretends it succeeded" way every other `Task.on_done` in this
+        file already does) and repaints the panel so it stops reading
+        `self._info_size_cache` as "still counting…"."""
+        self._info_size_tasks.pop(key, None)
+        if task.error is None:
+            self._info_size_cache[key] = task.result or 0
+        self._refresh_preview()

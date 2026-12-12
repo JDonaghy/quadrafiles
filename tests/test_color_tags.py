@@ -23,7 +23,6 @@ from quadrafiles.app import (
     DOWN_KEY,
     ENTER_KEY,
     MENU_KEY,
-    RIGHT_KEY,
     TAG_COLOR_NAMES,
     _TAG_DOT_GLYPH,
     _key_event,
@@ -47,15 +46,15 @@ def _accel(accel_id: str) -> dict:
 
 
 def _open_tag_picker_from_get_info(fm: FileManager) -> None:
-    """Get Info is already open with its default ("OK") button focused;
-    `Right` moves focus to "Tags…", `Enter` activates it -- a *real*
-    key-driven resolve, same as every other dialog test in this repo uses
-    (`Escape`/`Enter`), unlike a raw `MessageDialogResolved` push: only a
-    real resolve has the backend's own widget actually remove the dialog,
-    so pushing the event directly would leave Get Info's own box stacked
-    underneath the picker that opens on top of it."""
-    fm.step(_key_event(RIGHT_KEY))
-    fm.step(_key_event(ENTER_KEY))
+    """Get Info/Properties (#90) is already open, docked in the preview
+    column, with its own "Tags: <color>" row painted somewhere on screen
+    -- a real click there (`FileManager._open_tag_picker`'s own doc)
+    opens the picker, same as a real user would reach it; unlike the old
+    modal dialog's "Right then Enter to its own Tags… button" this
+    replaced, the panel is non-modal, so there is no dialog of its own to
+    resolve first."""
+    x, y = _find_row(fm, "Tags:")
+    _click(fm, x, y)
 
 
 def _pick_tag(fm: FileManager, color: str | None) -> None:
@@ -138,8 +137,7 @@ def test_get_info_shows_the_current_tag_and_a_tags_button(sample_tree):
 
     fm.step(_accel("fm:accel:get_info_cmd"))
     screen = fm.app.screen()
-    assert "Tag: Blue" in screen
-    assert "Tags" in screen
+    assert "Tags: Blue" in screen
 
 
 def test_get_info_tags_button_opens_a_picker_with_every_color(sample_tree):

@@ -190,9 +190,9 @@ def archive_entry_lines(path: Path, kind: str, *, capacity: int) -> list[dict] |
 
 def metadata_lines(node: Node, *, dimensions: tuple[int, int] | None = None) -> list[dict]:
     """Kind/Size-or-item-count/Modified/Created(/Dimensions) -- the same
-    vocabulary `app.py`'s own Get Info dialog (`FileManager.
-    _request_get_info`) already uses, reused rather than duplicated, for
-    the metadata block painted under the preview pane's own content.
+    vocabulary the Get Info/Properties panel (`views/info.py`) also uses,
+    reused rather than duplicated, for the metadata block painted under
+    the preview pane's own content.
     `[]` on a `stat()` failure (a file that vanished between selection
     and render) rather than raising -- the preview's own content already
     handles that case with its own placeholder; the metadata block

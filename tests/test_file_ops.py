@@ -1,8 +1,9 @@
 """F6d black-box tests: the context menu's newer items -- New Folder,
-Duplicate, Copy/Paste, and Get Info -- driven headlessly through
-`FileManager.step` (deferred-action drain included, see `app.py`'s module
-doc). `test_actions.py` keeps the original Open/Reveal/Move to Trash
-coverage; this file is the "fuller context menu" VISION.md backlog item."""
+Duplicate, and Copy/Paste -- driven headlessly through `FileManager.step`
+(deferred-action drain included, see `app.py`'s module doc).
+`test_actions.py` keeps the original Open/Reveal/Move to Trash coverage;
+`test_get_info.py` covers Get Info/Properties (#90); this file is the
+"fuller context menu" VISION.md backlog item."""
 
 from conftest import pointer as _pointer
 from conftest import settle_tasks
@@ -213,49 +214,6 @@ def test_context_menu_paste_item_only_appears_after_a_copy(sample_tree, h):
     fm.step(_accel("fm:accel:copy_cmd"))
     fm.step(_key_event(MENU_KEY))
     assert "Paste" in fm.app.screen()
-
-
-# --- Get Info --------------------------------------------------------------
-
-
-def test_get_info_shows_kind_size_dates_and_permissions(sample_tree, h):
-    (sample_tree / "readme.txt").write_text("hello world")
-    fm = FileManager(sample_tree)
-    ui = h(fm)
-    _open_root_tab(fm)
-    _select(ui, "readme.txt")
-
-    fm.step(_accel("fm:accel:get_info_cmd"))
-
-    screen = fm.app.screen()
-    assert "readme.txt" in screen
-    assert "Kind: Plain Text" in screen
-    assert "Size: 11 B" in screen
-    assert "Modified:" in screen
-    assert "Created:" in screen
-    assert "Permissions:" in screen
-
-
-def test_get_info_on_a_folder_shows_an_item_count_instead_of_a_size(sample_tree, h):
-    fm = FileManager(sample_tree)
-    ui = h(fm)
-    _open_root_tab(fm)
-    _select(ui, "alpha")
-
-    fm.step(_accel("fm:accel:get_info_cmd"))
-
-    screen = fm.app.screen()
-    assert "Kind: Folder" in screen
-    assert "Contains: 1 items" in screen
-
-
-def test_get_info_with_nothing_selected_reports_a_message_and_does_not_raise(sample_tree):
-    fm = FileManager(sample_tree)
-    _open_root_tab(fm)
-
-    fm.step(_accel("fm:accel:get_info_cmd"))
-
-    assert "select something" in fm.message
 
 
 # --- context menu contents --------------------------------------------------

@@ -218,7 +218,6 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from stat import filemode
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
@@ -375,7 +374,7 @@ from .ops import (
 # macOS host) only ever reaches that live attribute on `ops` itself, same
 # as it already does for the handful of `_OpsMixin` methods that read
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
-from .tasks import TASK_WAKE, TaskEngine
+from .tasks import TASK_WAKE, Task, TaskEngine
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
@@ -414,7 +413,7 @@ from .keymap import _NATIVE_BACKEND
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, columns, details, gallery, overlays, preview, sidebar
+from .views import chrome, columns, details, gallery, info, overlays, preview, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -841,11 +840,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._favorite_paths = load_favorites(self._favorites_path)
         self._refresh_favorites()
         self._tag_cache: dict[Path, str | None] = {}  # path -> last-read tag color, see `_tag_color_for`
-        # Which node a resolved Get Info dialog's own tag button (#54)
-        # should apply to -- set right before that dialog opens, same
-        # "only meaningful while its own dialog is up" story `_delete_target`
-        # already has for the trash confirm.
-        self._get_info_target: Node | None = None  # always single -- #48's multi Get Info has no Tags… button
+        # The Get Info/Properties panel (#90, `views/info.py`): whether it's
+        # docked in the preview column right now, swapping in for the
+        # ordinary quick preview there (`_refresh_preview`'s own doc). No
+        # "which node(s) it targets" field alongside it -- unlike the old
+        # modal dialog's `_get_info_target`, the panel always reads the live
+        # `self.selected_files` instead of a frozen target, so there is
+        # nothing else to store.
+        self._info_visible = False
+        # Recursive folder sizes the panel's own background job
+        # (`tasks.start_folder_size_task`) has already finished counting,
+        # keyed by `str(path)` -- `_OpsMixin._request_folder_size`/
+        # `_finish_folder_size`'s own doc. `_info_size_tasks` is the same
+        # key's own in-flight `Task`, while one is still running, so a
+        # re-render of the panel on the same folder never starts a second
+        # walk of it.
+        self._info_size_cache: dict[str, int] = {}
+        self._info_size_tasks: dict[str, Task] = {}
         self._roots: dict[str, Node] = {}  # filesystem anchor -> its model root (see `_node_for`)
         # #83: loaded before any `_node_for` call below, so a restored
         # `show_hidden` is already in effect for the very first listing
@@ -948,8 +959,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # before `_OpsMixin._show_conflict_dialog`/`_show_error_dialog`
         # shows its own `message_dialog`, consumed by the matching
         # `MessageDialogResolved`/mnemonic key. Only one of the two is ever
-        # set at a time, same "one dialog at a time" story `_delete_target`/
-        # `_get_info_target` already tell.
+        # set at a time, same "one dialog at a time" story `_delete_target`
+        # already tells.
         self._pending_conflict: _PendingConflict | None = None
         self._pending_error: _PendingError | None = None
         # `_OpsMixin._begin_replace`'s own one-shot continuation (#198): set
@@ -1916,13 +1927,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return max(1, self._tree_capacity() - 2)
 
     def _refresh_preview(self) -> None:
-        """Rebuild the cached preview-pane leaf from `self.selected_file`.
-        Reading, decoding and line-splitting a file is I/O, and every other
-        piece of state `_render` reads is computed here in the handler, not
-        inside the render callback itself (the native backends in particular
-        repaint far more often than the TUI) -- so this runs once, whenever
-        the selection changes, rather than every frame."""
-        self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
+        """Rebuild the cached preview-pane leaf: the Get Info/Properties
+        panel (`views/info.py`) built from the live `self.selected_files`
+        while `self._info_visible` is True (#90) -- every call here, not
+        just the first one that opened it, so the panel always reflects
+        whatever is selected *now*, never a frozen snapshot of whatever
+        was selected when it opened -- else the ordinary quick preview of
+        `self.selected_file`, same as before #90. Reading, decoding and
+        line-splitting a file is I/O, and every other piece of state
+        `_render` reads is computed here in the handler, not inside the
+        render callback itself (the native backends in particular repaint
+        far more often than the TUI) -- so this runs once, whenever the
+        selection (or, for the panel, anything else it reads) changes,
+        rather than every frame."""
+        if self._info_visible:
+            self._preview_leaf = info.info_leaf(
+                self, self.selected_files, capacity=self._preview_content_capacity()
+            )
+        else:
+            self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
 
     def _refresh_quick_look(self) -> None:
         """Repaints the Quick Look overlay (#81, `views.preview`) from
@@ -2463,8 +2486,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         command, two columns) that a `DataTable` behind it still holding
         real engine focus corrupts its own text layout by painting its own
         left border straight through the dialog on top of it -- the same
-        risk `_request_get_info`/`_request_hidden_rename_confirm`/
-        `_request_delete` each guard against for their own body text.
+        risk `_request_hidden_rename_confirm`/`_request_delete` each guard
+        against for their own body text.
         `_on_dialog_resolved` hands focus back to the grid once the dialog
         closes."""
         self.actions.set_focus(_NO_FOCUS_ID)
@@ -3648,6 +3671,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.edit_text = ""
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
+        if was_renaming and self._info_visible:
+            # `_perform_rename` mutates `node.name`/`.path` in place rather
+            # than replacing the node (so the tree/details listing reflects
+            # it with no reload) -- `self.selected_file` is still the exact
+            # same object, so nothing else here would otherwise tell the Get
+            # Info/Properties panel (#90) its own Name/Where fields just
+            # went stale.
+            self._refresh_preview()
 
     def _cancel_edit(self) -> None:
         """Escape: discard the rename (or clear the filter query) and close
@@ -3705,107 +3736,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._tag_cache[node.path] = color
         self.message = f"tagged {node.name}: {color}" if color else f"removed {node.name}'s tag"
 
-    def _request_get_info(self, node: Node | None) -> None:
-        """Get Info: a modal dialog (real Finder's own is a floating
-        non-modal panel -- `QuiAppActions.show_float` could get closer, but
-        that's a separate, bigger seam than this pass; see VISION.md's
-        backlog) with Kind/Size-or-item-count/Modified/Created/Where/
-        Permissions, reusing the exact vocabulary the details grid's own
-        Kind column and `human_mtime` already use elsewhere. With
-        `self._tags_supported` (#54), also shows the current tag and a
-        "Tags…" button: `show_overlay("message_dialog", ...)`'s own button row has no
-        wrapping (and rejects `tint` outright -- `InvalidDescriptorError`,
-        "this surface does not honor it yet"), so one button per color
-        would just overflow off the dialog's own width, unlike a context
-        menu's vertically-stacked items. Resolving "Tags…" (through
-        `_on_dialog_resolved`) opens exactly that picker instead --
-        `_tag_menu_items`, the same list `_request_context_menu`'s own
-        "Tags" submenu shows, reused rather than duplicated. Drops real
-        focus to `_NO_FOCUS_ID` first, same reason `_show_help` does
-        (that method's own doc): the Where: line's path can run long
-        enough to reach the details grid's own left border column, and a
-        `DataTable` that still has real engine focus keeps painting that
-        border through the dialog on top of it. `_on_dialog_resolved`
-        hands focus back to the grid once the dialog closes."""
-        if node is None:
+    def _request_get_info_many(self, nodes: list[Node]) -> None:
+        """Get Info/Properties (#90): opens the non-modal panel docked in
+        the preview column (`views/info.py`), replacing the modal dialog
+        this once was. Never drops real engine focus the way that dialog
+        did -- the details grid stays interactive the whole time this is
+        up (`alt+Enter`/Down still lands on the grid's own `RowSelected`),
+        and the panel just keeps following `self.selected_files` on every
+        later `_refresh_preview` call, the same "follows the selection"
+        story Quick Look's own overlay already tells. `nodes` only gates
+        the "nothing selected" guard below; once open, the panel always
+        reads the live selection, never a frozen snapshot of whatever was
+        selected when this accelerator fired -- see `_refresh_preview`'s
+        own doc."""
+        if not nodes:
             self.message = "select something to get info about"
             return
-        try:
-            st = node.path.stat()
-        except OSError as exc:
-            self.message = f"can't get info: {exc}"
-            return
-        if node.is_dir:
-            ensure_loaded(node, show_hidden=self.show_hidden)
-            size_line = f"Contains: {len(node.children or [])} items"
-        else:
-            size_line = f"Size: {human_size(st.st_size)}"
-        where = node.parent.path if node.parent is not None else node.path.parent
-        created = getattr(st, "st_birthtime", st.st_ctime)
-        lines = [
-            f"Kind: {human_kind(node.name, node.is_dir)}",
-            size_line,
-            f"Modified: {human_mtime(st.st_mtime)}",
-            f"Created: {human_mtime(created)}",
-            f"Where: {where}",
-            f"Permissions: {filemode(st.st_mode)}",
-        ]
-        buttons = [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}]
-        if self._tags_supported:
-            lines.append(f"Tag: {self._tag_color_for(node) or 'None'}")
-            buttons.append({"id": "tags", "label": "Tags…"})
-            self._get_info_target = node
-        self.actions.set_focus(_NO_FOCUS_ID)
-        self.actions.show_overlay(
-            "message_dialog",
-            {"title": node.name, "body": "\n".join(lines), "buttons": buttons},
-        )
-
-    def _request_get_info_many(self, nodes: list[Node]) -> None:
-        """Get Info (#48) for a multi-row selection: delegates straight to
-        `_request_get_info` for zero or one node, so a plain click's
-        one-row selection reads exactly as it did before #48. For more than
-        one, a simpler aggregate dialog -- total size across every file in
-        the set (a folder's own contents aren't walked for this, same as
-        a single folder's own Get Info only ever reports its direct
-        `len(children)`, not a recursive byte count), how many of each kind,
-        and no Tags… button: picking one tag color for several rows at
-        once isn't this dialog's job, and `_get_info_target` (the button's
-        own single-node target) is left alone rather than pointed at a
-        list it can't use."""
-        if len(nodes) <= 1:
-            self._request_get_info(nodes[0] if nodes else None)
-            return
-        total_size = 0
-        dirs = files = missing = 0
-        for node in nodes:
-            try:
-                st = node.path.stat()
-            except OSError:
-                missing += 1
-                continue
-            if node.is_dir:
-                dirs += 1
-            else:
-                files += 1
-                total_size += st.st_size
-        kind_bits = []
-        if files:
-            kind_bits.append(f"{files} file{'s' if files != 1 else ''}")
-        if dirs:
-            kind_bits.append(f"{dirs} folder{'s' if dirs != 1 else ''}")
-        lines = [
-            f"Kind: {', '.join(kind_bits) or '0 items'}",
-            f"Size: {human_size(total_size)}" + (" (folders not counted)" if dirs else ""),
-        ]
-        if missing:
-            lines.append(f"{missing} item{'s' if missing != 1 else ''} no longer there")
-        buttons = [{"id": "ok", "label": "OK", "is_default": True, "is_cancel": True}]
-        self.actions.set_focus(_NO_FOCUS_ID)
-        self.actions.show_overlay(
-            "message_dialog",
-            {"title": f"{len(nodes)} items", "body": "\n".join(lines), "buttons": buttons},
-        )
+        self._info_visible = True
+        self.preview_visible = True
+        self._refresh_preview()
 
     def _request_hidden_rename_confirm(self, target: Node, new_name: str) -> None:
         """`_commit_edit`'s own guard: `new_name` would hide `target`
@@ -3942,20 +3891,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         )
 
     def _on_dialog_resolved(self, button_id: str) -> None:
-        """The confirm dialog closed with `button_id`: trash on "delete", or
-        open the tag-color picker on Get Info's own "tags" button (#54) --
-        drop the pending target either way. Only one dialog is ever open at
-        a time, so whichever pending target this wasn't for is already
-        `None`. "use_dot"/"cancel_hidden_rename" (#75,
-        `_request_hidden_rename_confirm`) need no pending target of their
-        own: the rename box's `rename_target`/`edit_text` are still sitting
-        there untouched, since `_commit_edit` returned early without
+        """The confirm dialog closed with `button_id`: trash on "delete" --
+        drop the pending target either way. "use_dot"/"cancel_hidden_rename"
+        (#75, `_request_hidden_rename_confirm`) need no pending target of
+        their own: the rename box's `rename_target`/`edit_text` are still
+        sitting there untouched, since `_commit_edit` returned early without
         clearing them. Ends by handing real focus back to whichever widget
         owns the keyboard now (`_focus_grid`) -- every dialog this method
-        resolves (`_show_help`, Get Info, the hidden-rename warning, the
-        delete confirm) drops real focus to `_NO_FOCUS_ID` before showing
-        itself, each for its own doc's own reason; this is the one place
-        that hands it back, regardless of which of them it was.
+        resolves (`_show_help`, the hidden-rename warning, the delete
+        confirm) drops real focus to `_NO_FOCUS_ID` before showing itself,
+        each for its own doc's own reason; this is the one place that hands
+        it back, regardless of which of them it was. Get Info/Properties
+        (#90) is no longer one of these dialogs -- it's a non-modal docked
+        panel now, which never drops focus to begin with, so there is
+        nothing of its own left for this method to resolve.
 
         #198's own conflict/error dialogs route to their own dedicated
         `_on_conflict_button`/`_on_error_button` instead -- both have their
@@ -3974,10 +3923,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self._trash_many(target)
             else:
                 self._trash(target)
-        info_target = self._get_info_target
-        self._get_info_target = None
-        if info_target is not None and button_id == "tags":
-            self._open_tag_picker(info_target)
         if button_id == "use_dot":
             self._hidden_rename_confirmed = True
             self._commit_edit()
@@ -4219,17 +4164,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         )
 
     def _open_tag_picker(self, node: Node) -> None:
-        """Get Info's "Tags…" button (#54): opens `overlays.tag_menu_items(node)`
-        as a standalone context menu, with `self._menu_target` set to `node`
-        so `_on_menu_item`'s existing `"tag:<name>"` handling applies the
-        pick -- the exact same path a right-click's own "Tags" submenu
-        uses, just reached from a different door. A real button click
-        resolves (and the backend's own widget removes) the Get Info
-        dialog before this ever runs, so there is nothing here to dismiss
-        by calling `self.actions.dismiss_overlay("message_dialog")`; only a
-        *synthetic* `MessageDialogResolved` pushed straight at `step()`,
-        skipping that real click, leaves the dialog's own box stacked
-        underneath this."""
+        """The Get Info/Properties panel's own "Tags…" row (#54, #90):
+        opens `overlays.tag_menu_items(node)` as a standalone context
+        menu, with `self._menu_target` set to `node` so `_on_menu_item`'s
+        existing `"tag:<name>"` handling applies the pick -- the exact
+        same path a right-click's own "Tags" submenu uses, just reached
+        from a different door. The panel itself is non-modal and stays up
+        underneath this popover; there is nothing to dismiss first, unlike
+        the old modal Get Info dialog this once had to resolve out of the
+        way before opening the picker on top of it."""
         self._menu_target = node
         self.actions.show_overlay("context_menu", {"items": overlays.tag_menu_items(self, node)}, (2, 2, 0.0, 0.0))
 

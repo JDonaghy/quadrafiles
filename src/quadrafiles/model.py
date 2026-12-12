@@ -10,10 +10,12 @@ so `ops.py` and every other call site keep working unchanged -- this issue
 only relocates the storage, it does not touch behaviour.
 
 Left out, staying plain `FileManager` attributes: the pending-modal targets
-(`_delete_target`, `_menu_target`, `_get_info_target` -- the eventual MVU
-port turns these into overlay-callback closures, not model fields) and
-"infrastructure" state that isn't part of the render/handle loop's own
-state -- viewport metrics, hot-reload, fs-watch, tags, native chrome."""
+(`_delete_target`, `_menu_target` -- the eventual MVU port turns these into
+overlay-callback closures, not model fields), the Get Info/Properties
+panel's own target/cache state (`_info_targets`, `_info_size_cache`, ...
+-- `views/info.py`'s own doc), and "infrastructure" state that isn't part
+of the render/handle loop's own state -- viewport metrics, hot-reload,
+fs-watch, tags, native chrome."""
 
 from __future__ import annotations
 
