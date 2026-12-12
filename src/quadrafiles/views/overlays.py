@@ -60,8 +60,11 @@ def conflict_dialog_payload(info: "ConflictInfo", *, apply_to_all: bool) -> dict
     rather than resolving anything, since `DialogButton` (quadraui's own
     wire shape) has no checkbox field of its own to carry that state on.
 
-    `r`/`k`/`s`/`a` are real TUI mnemonics -- `FileManager._handle` routes
-    a raw key to the matching button while this dialog is up -- named in
+    `r`/`k`/`s`/`a` are TUI mnemonics -- `FileManager._handle` is meant to
+    route a raw key to the matching button while this dialog is up (on the
+    pinned engine's TUI backend that branch is unreachable today: an open
+    `message_dialog` overlay swallows every `KeyPressed` before `on_event`
+    ever runs, an upstream quadraui gap, not this app's) -- named in
     the body rather than appended to each button's own `label`: five
     buttons is already this engine's own practical width ceiling for a
     `message_dialog` (its box sizes to the body/title, never to the

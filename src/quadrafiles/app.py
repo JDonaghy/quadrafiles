@@ -4025,12 +4025,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         clicking the matching button. "Stop" has no letter of its own --
         Escape already resolves it (`is_cancel`, same convention every
         other dialog in this app uses), so there is no third way to reach
-        it to keep in sync here."""
+        it to keep in sync here.
+
+        A real button click (or Enter/Escape) is resolved by the backend,
+        which removes the dialog's own box as part of that; a raw `Char`
+        key is not -- `_handle`'s own doc on why this is reached at all
+        says the dialog doesn't consume it. "r"/"k"/"s" settle the
+        conflict the same way `_on_conflict_button` already does for a
+        click, but then still have a stacked box to clear themselves,
+        the same synthetic-resolve case `_open_tag_picker`'s own doc
+        names. "a" is the one exception: it's a toggle, not an answer, and
+        `_on_conflict_button` already re-shows the very same dialog for it
+        -- nothing here to dismiss."""
         self._on_conflict_button(
             {"r": "conflict_replace", "k": "conflict_keep_both", "s": "conflict_skip", "a": "conflict_apply_all"}[
                 key
             ]
         )
+        if key != "a":
+            self.actions.dismiss_overlay("message_dialog")
 
     def _show_error_dialog(self, pending: _PendingError) -> None:
         """Puts up the Skip/Stop modal for `pending.item.error`, naming the
@@ -4913,9 +4926,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # "compact modal" rule): Enter/Escape and a button click never
             # reach here at all (the engine resolves those into a
             # `MessageDialogResolved` itself, below) -- only a raw letter
-            # the dialog doesn't claim for its own navigation falls
-            # through this far, confirmed against a live `message_dialog`
-            # overlay (it does not consume an unbound `Char` key).
+            # the dialog doesn't claim for its own navigation is meant to
+            # fall through this far. On the pinned engine's TUI backend an
+            # open `message_dialog` overlay in fact swallows every
+            # `KeyPressed` before `on_event` ever runs, including an
+            # unbound `Char`, so this branch is unreachable there today --
+            # an upstream quadraui gap, not something this app can route
+            # around (`docs/VISION.md`'s own "file an issue" rule). Left in
+            # place for whatever backend/engine version does let an
+            # unclaimed key bubble out of a modal.
             key = _event_key(event)
             if key in ("r", "k", "s", "a"):
                 self._on_conflict_mnemonic(key)

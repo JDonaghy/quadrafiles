@@ -1114,6 +1114,18 @@ class _OpsMixin:
                     run.collected.append(node)
                 resume(policy)
 
+            if policy.conflict_action == "replace":
+                # "Apply to All" already settled on Replace for an earlier
+                # conflict in this same batch. `_plan_move_one`/`_plan_
+                # paste_one` still hand back a `conflict` here rather than
+                # applying it themselves -- Replace needs the dispatch
+                # thread's own `move_to_trash` (`_apply_conflict_action`'s
+                # own doc) -- but there is nothing left to ask: apply it
+                # straight away instead of building a `_PendingConflict`
+                # and showing the dialog again.
+                self._apply_conflict_action("replace", tail.conflict, cut=run.cut, on_done=settled)
+                return
+
             def settle(action: str, apply_to_all: bool) -> None:
                 if apply_to_all:
                     policy.conflict_action = action
@@ -1291,6 +1303,17 @@ class _OpsMixin:
             same_device = False
         old_path = node.path
         if same_device:
+            if dest is not None and target.exists():
+                # "Replace": `_begin_replace` queued `move_to_trash(info.
+                # dest)` and assumes it landed, but nothing reports back
+                # whether it actually did (no trash volume, permissions,
+                # sandbox). `Path.rename` onto a path that still exists
+                # silently replaces it -- a hard delete the module doc's
+                # own "Safe operations only" rule forbids. Treat a target
+                # still present as a failure instead of overwriting it;
+                # "Keep Both" never reaches here with a `dest`, so this
+                # never second-guesses its own freshly claimed name.
+                return _BatchItem(node, error=f"couldn't replace {node.name}: the old item is still there")
             try:
                 node.path.rename(target)
             except OSError as exc:

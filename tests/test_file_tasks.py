@@ -451,3 +451,112 @@ def test_cancel_removes_every_item_this_run_already_wrote(sample_tree, monkeypat
     assert str(sample_tree / "alpha" / "a.txt") in fm.actions._trash._trashed
     assert str(sample_tree / "alpha" / "b.txt") in fm.actions._trash._trashed
     assert "cancelled" in fm.message
+
+
+def test_conflict_dialog_apply_to_all_with_replace_answers_every_later_conflict(sample_tree, h):
+    """"Apply to All" + "Replace" (#198) must not re-ask for a later
+    conflict in the same batch. `_plan_paste_one`/`_plan_move_one` still
+    hand back a `conflict` even once "replace" is decided -- Replace needs
+    the dispatch thread's own `move_to_trash`, which the worker thread
+    can't do -- so `_finish_paste_batch` has to notice `policy.
+    conflict_action == "replace"` itself and apply it straight away
+    instead of building a fresh `_PendingConflict` and showing the dialog
+    a second time."""
+    (sample_tree / "beta" / "readme.txt").write_text("old-readme")
+    (sample_tree / "beta" / "notes.txt").write_text("old-notes")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy_many([fm._node_for(sample_tree / "readme.txt"), fm._node_for(sample_tree / "alpha" / "notes.txt")])
+    fm._navigate(fm._node_for(sample_tree / "beta"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    assert "already exists" in fm.app.screen()
+
+    ui.click_text("All")
+    assert "✓ All" in fm.app.screen()
+    ui.click_text("Replace")
+    ui.step()  # deliver REPLACE_WAKE for the first item (readme.txt)
+    settle_tasks(fm)
+
+    assert "already exists" not in fm.app.screen(), "the second conflict must not ask again"
+
+    ui.step()  # deliver REPLACE_WAKE for the second item (notes.txt), applied straight away by the fix
+    settle_tasks(fm)
+
+    assert (sample_tree / "beta" / "readme.txt").read_text() == "hello"
+    assert (sample_tree / "beta" / "notes.txt").read_text() == "notes"
+    assert str(sample_tree / "beta" / "readme.txt") in fm.actions._trash._trashed, (
+        "both replaced items must go through the Trash, never a hard delete"
+    )
+    assert str(sample_tree / "beta" / "notes.txt") in fm.actions._trash._trashed
+    assert {n.name for n in fm.model.selected_files} == {"readme.txt", "notes.txt"}
+
+
+def test_conflict_dialog_mnemonic_resolves_and_dismisses_the_dialog(sample_tree, h):
+    """r/k/s (#198's own "compact modal" mnemonics) must resolve the
+    conflict *and* remove the dialog's own box. A real button click (or
+    Enter/Escape) is resolved by the backend, which removes the box as
+    part of that; a raw `Char` key isn't, so `_on_conflict_mnemonic` has
+    to dismiss it itself, or it stays stacked on screen and keeps focus.
+
+    Driven by calling `_on_conflict_mnemonic` directly -- the same call
+    `_handle` makes once a raw `r`/`k`/`s`/`a` reaches it -- rather than a
+    real `h.press("k")`: against the pinned engine's TUI backend, an open
+    `message_dialog` overlay swallows every `KeyPressed` before it ever
+    reaches `on_event`, including an unbound `Char`, so that keystroke
+    never reaches `_handle`'s own mnemonic branch on this backend at all
+    (an upstream quadraui gap, out of this repo's own reach -- see
+    `docs/VISION.md` on how an engine gap like this gets filed). This
+    still exercises the exact method under test and its real effect on
+    disk/screen -- only the raw-keypress delivery into `_handle` is
+    unverifiable headless today."""
+    (sample_tree / "alpha" / "readme.txt").write_text("old")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    assert "already exists" in fm.app.screen()
+
+    fm._on_conflict_mnemonic("k")
+    ui.step()  # drain the deferred `dismiss_overlay("message_dialog")` the fix queues
+    settle_tasks(fm)
+
+    screen = fm.app.screen()
+    assert "already exists" not in screen, "the dialog must not stay stacked after a mnemonic resolves it"
+    assert "Keep Both" not in screen
+    assert (sample_tree / "alpha" / "readme.txt").read_text() == "old", "the existing file must survive untouched"
+    assert (sample_tree / "alpha" / "readme copy.txt").read_text() == "hello"
+    assert fm.selected_file is not None and fm.selected_file.name == "readme copy.txt"
+
+
+def test_move_replace_refuses_to_overwrite_when_the_queued_trash_silently_fails(sample_tree, monkeypatch, h):
+    """Move + Replace (#198) must never hard-delete the old item it's
+    replacing: `_begin_replace` queues `move_to_trash(info.dest)` and
+    assumes it landed, but nothing reports back if it didn't (no trash
+    volume, permissions, sandbox). `Path.rename` onto a path that still
+    exists would silently replace it -- the module doc's own "Safe
+    operations only" rule forbids that hard delete -- so a target that's
+    still there once the trash should have cleared it must turn into an
+    error instead of an overwrite."""
+    (sample_tree / "alpha" / "readme.txt").write_text("old")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    monkeypatch.setattr(fm.actions, "move_to_trash", lambda path: None)  # the trash silently does nothing
+    fm._cut(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    ui.click_text("Replace")
+    ui.step()  # deliver REPLACE_WAKE: the queued trash never actually ran
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha" / "readme.txt").read_text() == "old", (
+        "the old file must survive -- a failed trash must never turn into a hard delete"
+    )
+    assert (sample_tree / "readme.txt").read_text() == "hello", "the move must not have happened either"
+    assert "still there" in fm.message, fm.message
