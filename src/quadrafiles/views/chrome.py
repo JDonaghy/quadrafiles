@@ -36,7 +36,7 @@ import shutil
 
 from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, MenuSeparator, Node, Row, StatusBar, TextField
 
-from .. import keymap
+from .. import keymap, ops
 from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..tasks import progress_summary
@@ -220,7 +220,7 @@ def _menu_bar(
             ),
             MenuSeparator(),
             MenuItem(
-                _styled_text("Move to Trash"),
+                _styled_text(ops.DELETE_VERB),
                 id=MENU_FILE_TRASH_ID,
                 enabled=_command_enabled(fm, "fm:accel:trash"),
                 key_equivalent=keymap.key_equivalent("fm:accel:trash"),

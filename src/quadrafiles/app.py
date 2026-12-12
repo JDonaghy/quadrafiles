@@ -63,9 +63,11 @@ key focus -- the file list (the default), or the sidebar:
   Ctrl+T       new tab: the selected folder, else a copy of the current one
   Ctrl+W       close the active tab (the last one stays)
   F5, Ctrl+R   reload the current folder from disk
-  Delete       trash every selected row -- after a Cancel/Delete confirm
-               dialog -- and show one toast whose Undo button puts them
-               all back
+  Delete       trash every selected row and show one toast whose Undo
+               button puts them all back -- straight away on Windows/Linux
+               (`SKIP_DELETE_CONFIRM`); macOS still asks first, behind a
+               Cancel/Move to Trash confirm dialog, until Undo works there
+               too (`UNDO_SUPPORTED`'s own doc)
   Ctrl+Z       Undo: rename, new folder, duplicate, paste, and move to
                trash (same stack the toast's own Undo button uses) each
                push one named step; mac has no programmatic Trash listing
@@ -350,14 +352,29 @@ from .preview_content import (
 # and `enable_hot_reload`'s module-`__dict__` snapshot keep importing their
 # names from here unchanged. `FileManager`'s own class statement, below,
 # lists their mixins as base classes.
+from . import ops
 from .ops import (
+    DELETE_VERB,
     REPLACE_WAKE,
+    SKIP_DELETE_CONFIRM,
+    TRASH_NOUN,
     UNDO_SUPPORTED,
     UndoEntry,
     _OpsMixin,
     _PendingConflict,
     _PendingError,
 )
+
+# `_request_delete`/`_request_delete_many` read `ops.SKIP_DELETE_CONFIRM`/
+# `.DELETE_VERB`/`.TRASH_NOUN` off this module object, not the bare names
+# imported just above (those exist only so `quadrafiles.app` keeps re-
+# exporting them, `ops.py`'s own doc on why -- tests import `UNDO_SUPPORTED`
+# that way already). `from .ops import X` binds a *copy* of `X` into this
+# module's own namespace at import time; a test's `monkeypatch.setattr(ops,
+# "SKIP_DELETE_CONFIRM", False)` (simulating the still-confirming, real-
+# macOS host) only ever reaches that live attribute on `ops` itself, same
+# as it already does for the handful of `_OpsMixin` methods that read
+# `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
 from .tasks import TASK_WAKE, TaskEngine
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
@@ -3821,33 +3838,41 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         )
 
     def _request_delete(self, node: Node | None) -> None:
-        """Put up a Cancel/Delete confirm dialog for `node`. Drops real
-        focus to `_NO_FOCUS_ID` first, same reason `_show_help`'s own doc
-        gives: a long enough `node.name` can still widen this one past the
-        details grid's own left border column, and a `DataTable` that
-        still has real engine focus keeps painting that border through
-        the dialog on top of it. `_on_dialog_resolved` hands focus back
-        to the grid once the dialog closes."""
+        """Delete/the context menu's own trash item for a single `node`:
+        once Undo is a trustworthy safety net (`SKIP_DELETE_CONFIRM` --
+        already true on Windows and Linux; macOS still confirms every
+        time until `restore_from_trash` works there too, JDonaghy/
+        quadraui#3096), this trashes `node` straight away, same as
+        Explorer's own `Delete`/Nautilus's own Undo-toast convention --
+        no dialog at all. Otherwise puts up a Cancel/`DELETE_VERB` confirm
+        dialog instead. Drops real focus to `_NO_FOCUS_ID` first, same
+        reason `_show_help`'s own doc gives: a long enough `node.name` can
+        still widen this one past the details grid's own left border
+        column, and a `DataTable` that still has real engine focus keeps
+        painting that border through the dialog on top of it. `_on_dialog_
+        resolved` hands focus back to the grid once the dialog closes."""
         if node is None:
-            self.message = "select something to move to the Trash"
+            self.message = f"select something to move to the {ops.TRASH_NOUN}"
             return
         if self._protected(node):
-            self.message = f"can't move {node.name or node.path} to the Trash"
+            self.message = f"can't move {node.name or node.path} to the {ops.TRASH_NOUN}"
+            return
+        if ops.SKIP_DELETE_CONFIRM:
+            self._trash(node)
             return
         self._delete_target = node
         kind = "folder" if node.is_dir else "file"
-        delete_label = "Delete"
         self.actions.set_focus(_NO_FOCUS_ID)
         self.actions.show_overlay(
             "message_dialog",
             {
-                "title": "Move to Trash",
-                "body": f'Move "{node.name}" ({kind}) to the Trash?',
+                "title": ops.DELETE_VERB,
+                "body": f'Move "{node.name}" ({kind}) to the {ops.TRASH_NOUN}?',
                 "buttons": [
                     {"id": "cancel", "label": "Cancel", "is_cancel": True},
                     {
                         "id": "delete",
-                        "label": delete_label,
+                        "label": ops.DELETE_VERB,
                         "is_default": True,
                         # `message_dialog_options_from_buttons` forwards
                         # `spec` into `MessageDialogButton`
@@ -3858,11 +3883,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                         # button spec at this pinned SHA -- an upstream
                         # per-backend fence (documented in the commit that
                         # added this forwarding), not a bug this app can
-                        # work around. `spec["label"]` shares `delete_label`
+                        # work around. `spec["label"]` shares `DELETE_VERB`
                         # with the button's own `label` above so the two can
                         # never silently drift apart.
                         "spec": {
-                            "label": delete_label,
+                            "label": ops.DELETE_VERB,
                             "variant": "Danger",
                             "icon": {"codicon": "trash", "fallback": ""},
                         },
@@ -3879,30 +3904,34 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         one, refuses the whole batch (same message `_request_delete` gives
         for one) if any of them is protected, rather than silently trashing
         the rest -- Finder's own multi-trash does the same all-or-nothing
-        refusal when a selection includes something it won't delete."""
+        refusal when a selection includes something it won't delete.
+        `_request_delete`'s own `SKIP_DELETE_CONFIRM` short-circuit applies
+        here too, straight to `_trash_many`."""
         if len(nodes) <= 1:
             self._request_delete(nodes[0] if nodes else None)
             return
         protected = next((n for n in nodes if self._protected(n)), None)
         if protected is not None:
-            self.message = f"can't move {protected.name or protected.path} to the Trash"
+            self.message = f"can't move {protected.name or protected.path} to the {ops.TRASH_NOUN}"
+            return
+        if ops.SKIP_DELETE_CONFIRM:
+            self._trash_many(nodes)
             return
         self._delete_target = list(nodes)
-        delete_label = "Delete"
         self.actions.set_focus(_NO_FOCUS_ID)
         self.actions.show_overlay(
             "message_dialog",
             {
-                "title": "Move to Trash",
-                "body": f"Move {len(nodes)} items to the Trash?",
+                "title": ops.DELETE_VERB,
+                "body": f"Move {len(nodes)} items to the {ops.TRASH_NOUN}?",
                 "buttons": [
                     {"id": "cancel", "label": "Cancel", "is_cancel": True},
                     {
                         "id": "delete",
-                        "label": delete_label,
+                        "label": ops.DELETE_VERB,
                         "is_default": True,
                         "spec": {
-                            "label": delete_label,
+                            "label": ops.DELETE_VERB,
                             "variant": "Danger",
                             "icon": {"codicon": "trash", "fallback": ""},
                         },

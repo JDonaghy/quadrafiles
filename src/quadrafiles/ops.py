@@ -63,6 +63,29 @@ from .tasks import Task
 # affordance on it keeps one descriptor set running on every backend.
 UNDO_SUPPORTED = sys.platform != "darwin"
 
+# Per-OS wording for the delete/trash affordance, everywhere it shows up --
+# the confirm dialog, the context menu item, the toast, the undo label:
+# Explorer calls the destination the "Recycle Bin" and the action "Delete";
+# Finder and Nautilus both call the destination "Trash" and the action
+# "Move to Trash". Module-level, same as `UNDO_SUPPORTED` just above, so a
+# test simulating a different host monkeypatches these two attributes
+# directly instead of `sys.platform` itself. A browsable Trash/Recycle Bin
+# sidebar place with Put Back is this issue's other half -- it needs a
+# `list_trash()`-shaped action quadraui doesn't expose yet, so neither
+# attribute reaches a sidebar row in this app yet.
+TRASH_NOUN = "Recycle Bin" if sys.platform == "win32" else "Trash"
+DELETE_VERB = "Delete" if sys.platform == "win32" else "Move to Trash"
+
+# Whether `Delete`/the context menu's own trash item skips the confirm
+# dialog outright: Windows and Linux both already trust the Undo toast as
+# the safety net (`UNDO_SUPPORTED`); macOS still confirms every time until
+# `restore_from_trash` works there too (`UNDO_SUPPORTED`'s own doc,
+# JDonaghy/quadraui#3096) -- once it does, this becomes `UNDO_SUPPORTED`'s
+# exact synonym, kept as its own name so the two concepts ("can Undo
+# restore this?" vs "should Delete even ask first?") don't silently
+# re-merge into one meaning the moment they happen to agree.
+SKIP_DELETE_CONFIRM = UNDO_SUPPORTED
+
 # The `User` payload `_OpsMixin._begin_replace` posts once it has queued the
 # conflict dialog's own "Replace" trash call (#198): `FileManager._handle`'s
 # own `isinstance(event, dict) and event.get("User") == REPLACE_WAKE` branch,
@@ -523,7 +546,7 @@ class _OpsMixin:
         for node in nodes:
             self.actions.move_to_trash(str(node.path))
             self._forget(node)
-        self.message = self._report_batch(nodes, "moved {name} to the Trash", "moved {count} items to the Trash")
+        self.message = self._report_batch(nodes, "moved {name} to the " + TRASH_NOUN, "moved {count} items to the " + TRASH_NOUN)
         return True
 
     def _redo_create_many(self, nodes: list[Node], label: str) -> bool:
@@ -538,7 +561,7 @@ class _OpsMixin:
         if not UNDO_SUPPORTED:
             self._cant_undo(
                 label,
-                "quadraui has no API yet to restore from the Trash on macOS.",
+                f"quadraui has no API yet to restore from the {TRASH_NOUN} on macOS.",
                 verb="Redo",
             )
             return False
@@ -567,12 +590,12 @@ class _OpsMixin:
         exactly a precondition "changed or moved since"."""
         if not UNDO_SUPPORTED:
             self._cant_undo(
-                "Move to Trash",
-                "quadraui has no API yet to restore from the Trash on macOS.",
+                DELETE_VERB,
+                f"quadraui has no API yet to restore from the {TRASH_NOUN} on macOS.",
             )
             return False
         if any(node.path.exists() for node in nodes):
-            self._cant_undo("Move to Trash")
+            self._cant_undo(DELETE_VERB)
             return False
         for node in nodes:
             self.actions.restore_from_trash(str(node.path))
@@ -583,7 +606,7 @@ class _OpsMixin:
         # existed; a keyboard/menu Undo reaching the same restore now does
         # too, rather than only the toast path saying anything.
         body = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
-        self.actions.send_notification(title="Restored from Trash", body=body)
+        self.actions.send_notification(title=f"Restored from {TRASH_NOUN}", body=body)
         return True
 
     def _redo_trash(self, nodes: list[Node]) -> bool:
@@ -593,12 +616,12 @@ class _OpsMixin:
         same existence check `_trash`/`_trash_many` already make before
         trashing a node for the first time."""
         if any(not node.path.exists() for node in nodes):
-            self._cant_undo("Move to Trash", verb="Redo")
+            self._cant_undo(DELETE_VERB, verb="Redo")
             return False
         for node in nodes:
             self.actions.move_to_trash(str(node.path))
             self._forget(node)
-        self.message = self._report_batch(nodes, "moved {name} to the Trash", "moved {count} items to the Trash")
+        self.message = self._report_batch(nodes, "moved {name} to the " + TRASH_NOUN, "moved {count} items to the " + TRASH_NOUN)
         return True
 
     def _perform_rename(self, node: Node, new_name: str) -> bool:
@@ -1352,14 +1375,14 @@ class _OpsMixin:
         self._forget(node)
         self.message = ""
         self._record_undo(
-            "Move to Trash",
+            DELETE_VERB,
             undo=lambda: self._undo_trash([node]),
             redo=lambda: self._redo_trash([node]),
         )
         self._toast_seq += 1
         toast: dict = {
             "id": f"fm:toast:{self._toast_seq}",
-            "title": "Moved to Trash — Undo" if UNDO_SUPPORTED else "Moved to Trash",
+            "title": f"Moved to {TRASH_NOUN} — Undo" if UNDO_SUPPORTED else f"Moved to {TRASH_NOUN}",
             "body": node.name,
         }
         if UNDO_SUPPORTED:
@@ -1372,7 +1395,7 @@ class _OpsMixin:
         # Fire-and-forget (see `send_notification`'s own doc): queued right
         # behind the toast, so a trash completing while this window isn't
         # focused still surfaces through the OS's own notification center.
-        self.actions.send_notification(title="Moved to Trash", body=node.name)
+        self.actions.send_notification(title=f"Moved to {TRASH_NOUN}", body=node.name)
 
     def _trash_many(self, nodes: list[Node]) -> None:
         """Move to Trash (#48) for a multi-row selection: delegates straight
@@ -1402,7 +1425,7 @@ class _OpsMixin:
                 report(i + 1, 0)
             return missing_flags
 
-        task = self._task_engine.run(self.waker, "Move to Trash", work, items_total=len(nodes))
+        task = self._task_engine.run(self.waker, DELETE_VERB, work, items_total=len(nodes))
         task.on_done = lambda task: self._finish_trash_many(task, nodes)
 
     def _finish_trash_many(self, task: Task, nodes: list[Node]) -> None:
@@ -1430,20 +1453,21 @@ class _OpsMixin:
             return
         self.message = f"{missing} items are no longer there" if missing else ""
         self._record_undo(
-            "Move to Trash",
+            DELETE_VERB,
             undo=lambda: self._undo_trash(trashed),
             redo=lambda: self._redo_trash(trashed),
         )
         self._toast_seq += 1
+        toast_title = f"Moved {len(trashed)} items to {TRASH_NOUN}"
         toast: dict = {
             "id": f"fm:toast:{self._toast_seq}",
-            "title": f"Moved {len(trashed)} items to Trash — Undo" if UNDO_SUPPORTED else f"Moved {len(trashed)} items to Trash",
+            "title": f"{toast_title} — Undo" if UNDO_SUPPORTED else toast_title,
             "body": ", ".join(n.name for n in trashed),
         }
         if UNDO_SUPPORTED:
             toast["actions"] = [{"id": "undo", "label": "Undo", "primary": True}]
         self.actions.show_overlay("toast", toast)
-        self.actions.send_notification(title="Moved to Trash", body=f"{len(trashed)} items")
+        self.actions.send_notification(title=f"Moved to {TRASH_NOUN}", body=f"{len(trashed)} items")
 
     def _forget(self, node: Node) -> None:
         """Drop `node` from the model after it's been trashed: remove it from

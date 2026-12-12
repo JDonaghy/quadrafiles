@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .. import ops
 from ..fmt import human_mtime, human_size
 from ..fs import Node
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
@@ -176,7 +177,7 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     this module's single-target actions (Open/Reveal/Rename/Duplicate/
     Copy/Tags) apply. Item order keeps "Open" first and "Reveal" right
     after it (or after "Open in New Tab", which only a folder gets), with
-    the newer items after them and "Move to Trash" still last. "Tags" (#54) is a
+    the newer items after them and `ops.DELETE_VERB` still last. "Tags" (#54) is a
     submenu right after "Get Info", same adjacency real Finder's own
     context menu has, and only appears at all while `fm._tags_supported`
     -- hidden on Windows/Linux, same "no equivalent metadata" story
@@ -200,7 +201,7 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     ]
     if fm._clipboard:
         items.append({"id": "paste", "label": _styled_text("Paste")})
-    items.append({"id": "trash", "label": _styled_text("Move to Trash")})
+    items.append({"id": "trash", "label": _styled_text(ops.DELETE_VERB)})
     return items
 
 
@@ -210,13 +211,14 @@ def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
     there's more than one row to act on at once -- no Open/Reveal/Rename/
     Tags (each needs exactly one target) and no New Folder/Paste (those
     always act on `fm.cursor`, never on a selection, same as the single-row
-    menu already keeps them off `fm._menu_target`). "Move to Trash" stays
+    menu already keeps them off `fm._menu_target`). `ops.DELETE_VERB` stays
     last, same position `context_menu_items` keeps it in."""
+    trash_label = f"Delete {len(nodes)} Items" if ops.DELETE_VERB == "Delete" else f"Move {len(nodes)} Items to Trash"
     return [
         {"id": "get_info", "label": _styled_text(f"Get Info ({len(nodes)} items)")},
         {"id": "duplicate", "label": _styled_text(f"Duplicate {len(nodes)} Items")},
         {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items")},
-        {"id": "trash", "label": _styled_text(f"Move {len(nodes)} Items to Trash")},
+        {"id": "trash", "label": _styled_text(trash_label)},
     ]
 
 
