@@ -8,9 +8,11 @@ same messages/undo/selection the old, fully-synchronous methods gave.
 This file covers what's genuinely new instead: that a slow job really does
 run off the dispatch thread (so the rest of the app keeps responding while
 it's in flight -- the one behavior no synchronous call could ever give),
-and `TaskEngine`'s own progress/cancel contract, which nothing else in the
-suite exercises directly since no progress UI or Cancel button exists yet
-(#197/#198 own those)."""
+`TaskEngine`'s own progress/cancel contract, and -- #197 -- that a running
+job's own progress actually reaches the status line's gauge and the Show
+Tasks overlay it opens, with that overlay's own per-job Cancel reaching
+back to `Task.cancel` (#198 still owns the cleanup a cancelled job's own
+partial destination needs, and the conflict/error dialogs a batch can hit)."""
 
 from __future__ import annotations
 
@@ -83,6 +85,51 @@ def test_paste_runs_off_the_dispatch_thread_so_the_app_stays_responsive(sample_t
 
     assert (sample_tree / "alpha" / "readme.txt").read_text() == "hello"
     assert "pasted readme.txt" in fm.message
+
+
+def test_progress_gauge_and_show_tasks_cancel_reach_the_running_tasks_cancel_event(sample_tree, monkeypatch, h):
+    """#197: a running paste's own progress must reach the status line's
+    gauge, and that gauge's click must open a Show Tasks overlay whose
+    own "Cancel" row sets `Task.cancel` -- Child 1's own cancel hook
+    (`tasks.TaskEngine`'s module doc). `a.txt`/`b.txt` paste as a 2-item
+    batch; `_copy_entry_to` is patched to block on the *second* item only,
+    so the gauge is caught at a stable, assertable 50% (one of two items
+    reported done) rather than racing a fast real copy to zero."""
+    (sample_tree / "a.txt").write_text("a")
+    (sample_tree / "b.txt").write_text("b")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy_many([fm._node_for(sample_tree / "a.txt"), fm._node_for(sample_tree / "b.txt")])
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    release = threading.Event()
+    real_copy = ops._copy_entry_to
+    calls: list[str] = []
+
+    def slow_copy(source, new_path, parent):
+        calls.append(source.name)
+        if len(calls) == 2:
+            assert release.wait(5), "test's own release never set"
+        return real_copy(source, new_path, parent)
+
+    monkeypatch.setattr(ops, "_copy_entry_to", slow_copy)
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    _wait_until(lambda: fm._task_engine.running() and fm._task_engine.running()[0].items_done >= 1)
+
+    screen = fm.app.screen()
+    assert "Paste: 50%" in screen, screen
+
+    ui.click_text("Paste: 50%")
+    assert "Cancel Paste" in fm.app.screen(), "the gauge's click must open the Show Tasks overlay"
+
+    task = fm._task_engine.running()[0]
+    ui.click_text("Cancel Paste")
+    assert task.cancel.is_set(), "the overlay's own Cancel row must reach Task.cancel"
+
+    release.set()
+    settle_tasks(fm)
+    assert "Paste:" not in fm.app.screen(), "the gauge must disappear once no job is running"
 
 
 def test_overlapping_duplicates_auto_rename_instead_of_racing_on_the_same_name(sample_tree, monkeypatch):

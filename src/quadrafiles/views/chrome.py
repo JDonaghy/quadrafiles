@@ -39,6 +39,7 @@ from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, MenuSeparator, No
 from .. import keymap
 from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
+from ..tasks import progress_summary
 from ..theme import _styled_text
 from .overlays import _SORT_BY_COLUMNS
 
@@ -523,6 +524,13 @@ CRUMB_ACTION_PREFIX = "fm:crumb:"
 ADDR_BACK_ACTION = "fm:addr:back"
 ADDR_FORWARD_ACTION = "fm:addr:forward"
 
+# The status line's own progress gauge segment (#197) -- `status_leaf`'s
+# only clickable segment, painted while `fm._task_engine` has at least one
+# job still running. A click opens the Show Tasks overlay
+# (`FileManager._on_status_segment_click` -> `_open_tasks_overlay`),
+# listing every running job with its own Cancel.
+TASKS_GAUGE_ACTION = "fm:tasks_gauge"
+
 
 def _folder_chain(folder) -> list:
     """`folder`'s own ancestor chain, oldest (the filesystem root) first,
@@ -845,15 +853,41 @@ def _free_space_text(path) -> str | None:
     return f"{human_size(free)} available"
 
 
-def status_leaf(fm) -> dict:
+def _tasks_gauge_segment(fm) -> dict | None:
+    """The progress gauge (#197): `None` while `fm._task_engine` has no
+    job running, so `status_leaf` paints nothing extra for the common
+    case. Otherwise a single clickable segment naming the oldest still-
+    running job and its own `tasks.progress_summary` (percent, and an ETA
+    once one is measurable) -- `(+N more)` once a second job is running
+    alongside it, rather than trying to cram every job's own line into
+    one status row (that's what the Show Tasks overlay this segment
+    opens is for)."""
+    running = fm._task_engine.running()
+    if not running:
+        return None
+    primary = running[0]
+    text = f" {primary.label}: {progress_summary(primary)} "
+    if len(running) > 1:
+        text = f" {primary.label}: {progress_summary(primary)} (+{len(running) - 1} more) "
+    return _segment(fm, text, accent=True, action_id=TASKS_GAUGE_ACTION)
+
+
+def status_leaf(fm, *, on_segment_click=None) -> dict:
     """The outer column's bottom bar: a live status bar showing the
     current folder, its item count plus the free space on its volume,
-    and any transient hint -- Finder's own status-bar shape (`"8 items,
-    312.4 GB available"`, or `"3 of 8 selected, ..."` while #48's
-    multi-select highlight covers more than one row), not the sidebar-
-    ratio percentage and `"tab N/M"` a bare `StatusBar` segment used to
-    carry here as debug noise no end user asked for. No segment here
-    ever carries an `action_id`, so no `on_segment_click` is needed."""
+    any transient hint, and -- while a background copy/move/duplicate/
+    trash job is running (#197) -- a one-row progress gauge, Finder's own
+    status-bar shape (`"8 items, 312.4 GB available"`, or `"3 of 8
+    selected, ..."` while #48's multi-select highlight covers more than
+    one row), not the sidebar-ratio percentage and `"tab N/M"` a bare
+    `StatusBar` segment used to carry here as debug noise no end user
+    asked for. The gauge is the only segment here that ever carries an
+    `action_id` (`_tasks_gauge_segment`'s own `TASKS_GAUGE_ACTION`) -- a
+    click opens the Show Tasks overlay, through whichever
+    `on_segment_click` the caller gives (`FileManager._on_status_segment_
+    click`, wired the same way `address_bar`'s own `on_segment_click`
+    is); a caller with nothing running to click (`on_segment_click=None`,
+    this function's own default) never needs one."""
     node = fm.cursor
     search = _search_of(node)
     if search is not None:
@@ -879,10 +913,16 @@ def status_leaf(fm) -> dict:
     if fm.filter_text:
         left.append(_segment(fm, f' filter: "{fm.filter_text}" '))
     # The transient hint moves to the right end, clear of the
-    # count/free-space text that's always there -- there's nothing else
-    # on the right any more to drop it for, so it's the whole list.
-    right = [_segment(fm, f" {fm.message} ")] if fm.message else []
-    return StatusBar(left, right, id="fm:status")
+    # count/free-space text that's always there. The gauge leads it --
+    # painted first, left of the message, so a long status message never
+    # pushes a running job's own progress off a narrow terminal.
+    right = []
+    gauge = _tasks_gauge_segment(fm)
+    if gauge is not None:
+        right.append(gauge)
+    if fm.message:
+        right.append(_segment(fm, f" {fm.message} "))
+    return StatusBar(left, right, id="fm:status", on_segment_click=on_segment_click)
 
 
 def edit_leaf(fm) -> Node:

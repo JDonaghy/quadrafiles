@@ -438,6 +438,7 @@ from .views.chrome import (
     MENU_WINDOW_NEXT_TAB_ID,
     MENU_WINDOW_PREV_TAB_ID,
     TAB_BAR_ID,
+    TASKS_GAUGE_ACTION,
     _menu_bar,
 )
 from .views.details import (
@@ -2638,6 +2639,45 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._on_menu_activated(item_id)
         self._after_event()
 
+    def _on_status_segment_click(self, clicked_id: str) -> None:
+        """`chrome.status_leaf`'s own `on_segment_click` (#197): the
+        status bar's only clickable segment is the progress gauge
+        (`chrome.TASKS_GAUGE_ACTION`, painted only while a job is
+        running), so this is the one branch there is -- same
+        `_after_event` tail call `_menu_bar_activate`'s own doc gives for
+        the same reason (the engine's callback registry claims a
+        `SegmentClicked` ahead of `_handle`/`_dispatch`, so nothing else
+        runs it)."""
+        if clicked_id == TASKS_GAUGE_ACTION:
+            self._open_tasks_overlay()
+        self._after_event()
+
+    def _open_tasks_overlay(self) -> None:
+        """Show Tasks (#197): a `context_menu`-shaped overlay listing
+        every background copy/move/duplicate/trash job still running
+        (`overlays.tasks_overlay_items`'s own doc), each row its own
+        Cancel. Opened only from the gauge's own click, and the gauge
+        itself only ever paints while `self._task_engine.running()` is
+        non-empty, so there's always at least one row by the time this
+        runs -- no empty-overlay case to special-case here."""
+        items = overlays.tasks_overlay_items(self)
+        if not items:
+            return
+        self.actions.show_overlay("context_menu", {"items": items}, (2.0, 2.0, 0.0, 0.0))
+
+    def _cancel_task(self, task_key: str) -> None:
+        """`"cancel_task:<id>"` (`overlays.tasks_overlay_items`'s own row
+        id): sets `Task.cancel` -- Child 1's own cancel hook
+        (`tasks.TaskEngine`'s module doc) -- on whichever still-running
+        task this is, matched by `id(task)` since a `Task` carries no id
+        of its own. A no-op if the job already finished between the
+        overlay painting and this click landing (a fast job, a slow
+        click) -- there is nothing left to cancel."""
+        for task in self._task_engine.running():
+            if str(id(task)) == task_key:
+                task.cancel.set()
+                return
+
     def _on_menu_activated(self, item_id: str) -> None:
         """An actual menu-bar item was chosen (not a parent whose own
         click just opens/closes its submenu -- that never reaches
@@ -4028,9 +4068,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """A `ContextMenuItemActivated` event: a tray-menu item (C13) fires
         through the same event type a right-click context menu's item
         does (see `_tray_menu_items`'s own doc), so those two ids are
-        checked first, independent of `self._menu_target`. Otherwise,
-        run the matching action on `self._menu_target` (set when the
-        context menu was requested).
+        checked first, independent of `self._menu_target` -- Show Tasks'
+        own `"cancel_task:<id>"` rows (#197) the same way, since that
+        overlay is never about a single node either. Otherwise, run the
+        matching action on `self._menu_target` (set when the context menu
+        was requested).
 
         `tests/test_window_tray.py`'s tray-activation tests push this
         event directly and pin down that it reaches here correctly --
@@ -4056,6 +4098,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         if item_id == TRAY_MENU_QUIT_ID:
             self._request_quit()
+            return
+        if item_id.startswith("cancel_task:"):
+            # Show Tasks' own per-job Cancel (#197, `overlays.
+            # tasks_overlay_items`) -- checked up front, same as the two
+            # tray ids above, since this overlay never sets
+            # `self._menu_target` (there is no single node it's about).
+            self._cancel_task(item_id[len("cancel_task:") :])
             return
         target = self._menu_target
         self._menu_target = None
@@ -4660,7 +4709,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # is -- unlike the raw `text_input` leaf it replaced, which every
         # backend bordered into 3 real rows even on the TUI.
         boxed = self.edit_mode in ("filter", "rename")  # Find types into the address bar's own field
-        bottom_leaf = chrome.edit_leaf(self) if boxed else chrome.status_leaf(self)
+        bottom_leaf = (
+            chrome.edit_leaf(self)
+            if boxed
+            else chrome.status_leaf(self, on_segment_click=self._on_status_segment_click)
+        )
         _set_fixed_size(bottom_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         outer = Column(body, bottom_leaf, gap=0.0)
         menu_leaf = _menu_bar(

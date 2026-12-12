@@ -22,15 +22,18 @@ doc, could not without also wiring real terminal input through `push_event`/
 `push_key_event`, a different, unrelated project).
 
 Progress (bytes/items done out of a batch's own total) is tracked on
-`Task` for a future progress UI (#197) to read -- `quadraui.aio.progress`'s
-own thread-safe, coalescing `report()` is what a `work` callable calls as
-often as it likes from the worker thread `asyncio.to_thread` runs it on;
-only the latest call between two deliveries on the engine's own loop is
-ever applied, the same "a burst coalesces to the last value" story that
-function's own doc tells. `Task.cancel` (a `threading.Event`) is here for
-the same forward-looking reason -- #198 owns actually setting it from a
-Cancel button; `work` already checks it between entries so that wiring
-has nothing left to add to this module.
+`Task` -- `quadraui.aio.progress`'s own thread-safe, coalescing `report()`
+is what a `work` callable calls as often as it likes from the worker
+thread `asyncio.to_thread` runs it on; only the latest call between two
+deliveries on the engine's own loop is ever applied, the same "a burst
+coalesces to the last value" story that function's own doc tells.
+`TaskEngine.running()`/`progress_summary()` (#197) are what
+`chrome.status_leaf`'s own gauge segment and the Show Tasks overlay
+(`overlays.tasks_overlay_items`) read this off of, every frame/overlay-
+open rather than caching a copy. `Task.cancel` (a `threading.Event`) is
+set by the Show Tasks overlay's own per-job Cancel row
+(`FileManager._cancel_task`); `work` already checks it between entries so
+that wiring has nothing left to add to this module.
 
 Completion still reaches the dispatch thread the same way `search.py`'s
 `_search_worker`/`SEARCH_WAKE`/`FileManager._drain_searches` already do it
@@ -47,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -78,6 +82,13 @@ class Task:
     error: str | None = None
     result: Any = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    # `time.monotonic()` the instant `TaskEngine.run` built this task --
+    # `progress_summary`'s own rate-since-start ETA math (#197). Wall-clock
+    # (`time.time()`) would be wrong the moment a host clock adjustment
+    # (NTP, sleep/wake) landed mid-job; nothing here needs to survive a
+    # process restart, so the monotonic clock's own "meaningless across
+    # processes" limitation never matters.
+    started: float = field(default_factory=time.monotonic)
     # `_OpsMixin`'s own completion closure for this job (its "apply the
     # result on the dispatch thread" half) -- set by the caller right after
     # `TaskEngine.run` returns this `Task`, read only by `FileManager.
@@ -196,6 +207,22 @@ class TaskEngine:
             done, self._done = self._done, []
         return done
 
+    def running(self) -> list[Task]:
+        """A thread-safe snapshot of every `Task` whose own `work` hasn't
+        returned yet -- `chrome.status_leaf`'s own gauge segment and
+        `overlays.tasks_overlay_items`'s own Show Tasks list (#197), both
+        read this fresh every frame/overlay-open rather than touching
+        `_pending` itself, which only ever mutates under `self._lock`
+        (appended by `run()` on the dispatch thread, removed by `_job`'s
+        own `finally` on this engine's loop thread). The `Task` objects
+        themselves are still live and still mutating (`items_done`/
+        `bytes_done`, from whichever thread `work`'s own `report` calls
+        land on) -- fine for a read-only display, the same "read a plain
+        int off a live object with no lock" story `Task`'s own doc already
+        tells for `report`."""
+        with self._lock:
+            return list(self._pending)
+
     def has_pending(self) -> bool:
         """Some job's own `work` hasn't returned yet --
         `conftest.settle_tasks`'s own "wait for the real work to finish,
@@ -208,3 +235,44 @@ class TaskEngine:
         helper sends right after is for."""
         with self._lock:
             return bool(self._pending)
+
+
+def _human_eta(seconds: float) -> str:
+    """`"7s"` / `"3m"` / `"3m 20s"` / `"1h 20m"` -- `progress_summary`'s
+    own duration text. Rounds down to whole seconds; this app's jobs run
+    for seconds to low minutes, never long enough that sub-second
+    precision or a days component would mean anything to a glance at the
+    status line."""
+    total = max(0, int(seconds))
+    if total < 60:
+        return f"{total}s"
+    minutes, secs = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes}m" if secs == 0 else f"{minutes}m {secs}s"
+    hours, mins = divmod(minutes, 60)
+    return f"{hours}h" if mins == 0 else f"{hours}h {mins}m"
+
+
+def progress_summary(task: Task) -> str:
+    """`"N%"`, or `"N% · ETA <human>"` once a rate is measurable --
+    `chrome.status_leaf`'s own gauge segment and `overlays.
+    tasks_overlay_items`'s own per-job detail text both call this, so the
+    percent/ETA math lives exactly once (#197). No ETA at all until
+    `task.items_done` and the elapsed time since `task.started` are both
+    positive -- the first `report()` call of a batch, or a batch with no
+    `items_total` of its own (`bytes_total`-only progress, not yet
+    reported by any caller in this app), has no rate to extrapolate from
+    yet."""
+    if task.items_total <= 0:
+        return "working…"
+    percent = min(100, round(100 * task.items_done / task.items_total))
+    remaining = task.items_total - task.items_done
+    if task.items_done <= 0 or remaining <= 0:
+        return f"{percent}%"
+    elapsed = time.monotonic() - task.started
+    if elapsed <= 0:
+        return f"{percent}%"
+    rate = task.items_done / elapsed
+    if rate <= 0:
+        return f"{percent}%"
+    return f"{percent}% · ETA {_human_eta(remaining / rate)}"
