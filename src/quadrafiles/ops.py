@@ -108,23 +108,54 @@ class _BatchItem:
     error: str | None = None
 
 
+def _copy_entry_auto_rename(node: Node, parent: Node, stem: str, suffix: str, *, start: str | None = None) -> Node:
+    """Claims the first of `start` (if given, tried once as-is -- `_plan_
+    paste_one`'s own "keep the original name unless it collides" case),
+    then `{stem} copy{suffix}`, `{stem} copy 2{suffix}`, ... that this
+    worker thread can actually land on disk, via `_copy_entry_to`'s own
+    `FileExistsError` on a name already taken there -- Finder's "name
+    copy"/"name copy 2" numbering (`_unique_sibling_name`'s own), made
+    race-safe against a second job from the same batch, or a second
+    Paste/Duplicate started while the first is still running (#196).
+    `_unique_sibling_name` alone isn't: it only ever sees `parent.
+    children`, which doesn't list a still-running job's own output until
+    `_apply_batch_item` adds it, well after this worker thread's own copy
+    already landed on disk -- so two overlapping jobs reading that same
+    stale list would both land on the exact same free-looking name and
+    race for it on disk, one `shutil.copy2`-overwriting the other's file,
+    or (`copytree`) raising `FileExistsError` itself. Claiming the name on
+    disk, one candidate at a time, means whichever job gets there first
+    keeps it and the other moves on to the next number instead."""
+    if start is not None:
+        try:
+            return _copy_entry_to(node, parent.path / start, parent)
+        except FileExistsError:
+            pass
+    n = 1
+    while True:
+        name = f"{stem} copy" if n == 1 else f"{stem} copy {n}"
+        try:
+            return _copy_entry_to(node, parent.path / f"{name}{suffix}", parent)
+        except FileExistsError:
+            n += 1
+
+
 def _plan_paste_one(node: Node, parent: Node) -> _BatchItem:
     """The on-disk copy half of a Paste for one clipboard entry, run off
     the dispatch thread: keeps `node`'s own name unless that would collide
     (pasting back into its own folder always does), falling back to
     Duplicate's own "name copy" numbering in that case -- the same choice
-    Finder makes. `FileManager._apply_batch_item` finishes this on the
-    dispatch thread; nothing here touches the model or `self.actions`."""
+    Finder makes, now claimed atomically on disk (`_copy_entry_auto_
+    rename`) rather than picked off a model that may be stale while
+    another job from the same batch is still running. `FileManager.
+    _apply_batch_item` finishes this on the dispatch thread; nothing here
+    touches the model or `self.actions`."""
     if not node.path.exists():
         return _BatchItem(node, error=f"{node.name} is no longer there")
-    if (parent.path / node.name).exists():
-        stem = node.name if node.is_dir else node.path.stem
-        suffix = "" if node.is_dir else node.path.suffix
-        new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
-    else:
-        new_name = node.name
+    stem = node.name if node.is_dir else node.path.stem
+    suffix = "" if node.is_dir else node.path.suffix
     try:
-        new_node = _copy_entry_to(node, parent.path / new_name, parent)
+        new_node = _copy_entry_auto_rename(node, parent, stem, suffix, start=node.name)
     except OSError as exc:
         return _BatchItem(node, error=f"paste failed: {exc}")
     return _BatchItem(node, new_node=new_node)
@@ -133,10 +164,11 @@ def _plan_paste_one(node: Node, parent: Node) -> _BatchItem:
 def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
     """`_plan_paste_one`'s own mirror for a multi-row Duplicate (#48, more
     than one node): `node`'s Finder-style "name copy"/"name copy 2"/...
-    sibling, beside the original. `protected` is `FileManager._protected
-    (node)`, read on the dispatch thread before this batch's `Task` is
-    even submitted -- a pure read, safe either way, but kept off the
-    worker thread anyway so nothing here needs `self` at all."""
+    sibling, beside the original, claimed the same race-safe way (`_copy_
+    entry_auto_rename`). `protected` is `FileManager._protected(node)`,
+    read on the dispatch thread before this batch's `Task` is even
+    submitted -- a pure read, safe either way, but kept off the worker
+    thread anyway so nothing here needs `self` at all."""
     if protected:
         return _BatchItem(node, error=f"can't duplicate {node.name or node.path}")
     parent = node.parent
@@ -147,9 +179,8 @@ def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
         return _BatchItem(node, error=f"can't duplicate {node.name or node.path}")
     stem = node.name if node.is_dir else node.path.stem
     suffix = "" if node.is_dir else node.path.suffix
-    new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
     try:
-        new_node = _copy_entry_to(node, parent.path / new_name, parent)
+        new_node = _copy_entry_auto_rename(node, parent, stem, suffix)
     except OSError as exc:
         return _BatchItem(node, error=f"duplicate failed: {exc}")
     return _BatchItem(node, new_node=new_node)
@@ -531,11 +562,17 @@ class _OpsMixin:
     def _duplicate_one(self, node: Node) -> Node | None:
         """The on-disk copy `_duplicate`/`_duplicate_many` (#48) both build
         on: `node`'s own Finder-style "name copy"/"name copy 2"/... sibling,
-        added to the model. Returns `None` (with a message) for a protected
-        node or an OS failure; never touches `selected_file`/`message` on
-        success -- the caller (one node, or a multi-row batch) decides what
-        to report and select once, after every node in its own batch has
-        had a turn."""
+        added to the model, claimed the same race-safe way `_plan_
+        duplicate_one` does (`_copy_entry_auto_rename`) -- this runs
+        inline on the dispatch thread, not through `self._task_engine`,
+        but a multi-item Duplicate batch started moments earlier may still
+        be running its own worker thread for the exact same folder, and a
+        model-only name check (`_unique_sibling_name` alone) wouldn't see
+        that job's own still-in-flight output either. Returns `None` (with
+        a message) for a protected node or an OS failure; never touches
+        `selected_file`/`message` on success -- the caller (one node, or a
+        multi-row batch) decides what to report and select once, after
+        every node in its own batch has had a turn."""
         if self._protected(node):
             self.message = f"can't duplicate {node.name or node.path}"
             return None
@@ -548,9 +585,8 @@ class _OpsMixin:
             return None
         stem = node.name if node.is_dir else node.path.stem
         suffix = "" if node.is_dir else node.path.suffix
-        new_name = _unique_sibling_name(parent, f"{stem} copy", suffix)
         try:
-            new_node = _copy_entry_to(node, parent.path / new_name, parent)
+            new_node = _copy_entry_auto_rename(node, parent, stem, suffix)
         except OSError as exc:
             self.message = f"duplicate failed: {exc}"
             return None

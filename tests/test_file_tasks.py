@@ -85,6 +85,52 @@ def test_paste_runs_off_the_dispatch_thread_so_the_app_stays_responsive(sample_t
     assert "pasted readme.txt" in fm.message
 
 
+def test_overlapping_duplicates_auto_rename_instead_of_racing_on_the_same_name(sample_tree, monkeypatch):
+    """A second Duplicate on a 2+ item selection, started while the first
+    is still copying, must not pick the same "name copy" a still-running
+    job already claimed: before #196's background engine, a second
+    Duplicate always waited behind the first (the dispatch thread was the
+    worker), so it only ever saw the first job's own output already in
+    the model. Now both jobs' worker threads can race for "readme copy.
+    txt" at once -- `_copy_entry_auto_rename`/`_copy_entry_to`'s own
+    `O_CREAT|O_EXCL` is what makes the loser retry the next number instead
+    of `shutil.copy2` silently overwriting the winner's still-being-
+    written file."""
+    readme = sample_tree / "readme.txt"
+    notes = sample_tree / "alpha" / "notes.txt"
+    fm = FileManager(sample_tree)
+    readme_node = fm._node_for(readme)
+    notes_node = fm._node_for(notes)
+
+    # Both jobs process `readme_node` first (index 0 of a 2-item batch) and
+    # both try "readme copy.txt" first -- a real `threading.Barrier` forces
+    # them to actually arrive at that attempt together before either is let
+    # through, so this reliably exercises the race rather than hoping for
+    # unlucky scheduling.
+    arrived = threading.Barrier(2, timeout=5)
+    release = threading.Event()
+    real_copy = ops._copy_entry_to
+
+    def racing_copy(source, new_path, parent):
+        if new_path.name == "readme copy.txt":
+            arrived.wait(5)
+            assert release.wait(5), "test's own release never set"
+        return real_copy(source, new_path, parent)
+
+    monkeypatch.setattr(ops, "_copy_entry_to", racing_copy)
+
+    fm._duplicate_many([readme_node, notes_node])
+    fm._duplicate_many([readme_node, notes_node])
+    release.set()
+    settle_tasks(fm)
+
+    assert (sample_tree / "readme copy.txt").read_text() == "hello", "the winner's own copy must survive intact"
+    assert (sample_tree / "readme copy 2.txt").read_text() == "hello", (
+        "the loser must fall back to the next number, not overwrite or fail"
+    )
+    assert "duplicate failed" not in fm.message
+
+
 def test_task_engine_tracks_items_bytes_and_posts_the_wake_once_done():
     engine = TaskEngine()
     waker = _FakeWaker()

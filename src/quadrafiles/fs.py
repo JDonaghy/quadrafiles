@@ -298,12 +298,25 @@ def _unique_sibling_name(parent: Node, base: str, suffix: str = "") -> str:
 def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
     """Copy `source`'s file (or, recursively, its whole directory tree) onto
     `new_path` and return the `Node` for it, parented under `parent` --
-    shared by `_duplicate` (same folder) and `_paste` (possibly a different
-    one). Raises `OSError` on failure; the caller reports it as a message,
-    same as `_rename`'s own disk-op failures."""
+    shared by `_duplicate`/`_plan_duplicate_one`, `_plan_paste_one`
+    (possibly a different folder), and `_plan_move_one`'s own cross-device
+    branch. Raises `FileExistsError` if `new_path` is already there --
+    for a directory that's just `copytree`'s own default (it never touches
+    an existing destination); a file gets the same treatment here via
+    `O_CREAT|O_EXCL`, since `copy2` alone would otherwise silently overwrite
+    it. This is what lets a caller picking a Finder-style "name copy"/"name
+    copy 2"/... claim a name atomically and retry the next number on
+    collision (`ops._copy_entry_auto_rename`) instead of trusting a name it
+    only checked was free a moment earlier against a model (`Node.children`)
+    that doesn't yet list another in-flight job's own still-running output
+    (#196) -- the race two overlapping Duplicate/Paste batches used to hit.
+    Any other `OSError` is a real failure, same as before; the caller
+    reports it as a message, same as `_rename`'s own disk-op failures."""
     if source.is_dir:
         shutil.copytree(source.path, new_path)
     else:
+        fd = os.open(new_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
         shutil.copy2(source.path, new_path)
     return Node(
         name=new_path.name,
