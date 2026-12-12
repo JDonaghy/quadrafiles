@@ -266,6 +266,32 @@ COMMANDS: tuple[Command, ...] = (
         tui=("Enter",),
     ),
     Command(
+        # #92: the TUI's own stand-in for `fm:accel:open`'s GUI default-app
+        # Open when there's no GUI session around to hand it to (over SSH,
+        # headless Linux) -- native already has a working default-app Open,
+        # so this is TUI-only, no MAC/WIN_LINUX accelerator (the module
+        # doc's "TUI degradation" rule).
+        "fm:accel:open_in_editor",
+        "Open in Editor",
+        run=lambda fm: fm._open_in_editor(fm._delete_candidate()),
+        enabled=lambda fm: fm._delete_candidate() is not None,
+        accelerators=(Accel("fm:accel:open_in_editor", "ctrl+alt+e", (TUI,)),),
+        tui=("ctrl+alt+e",),
+    ),
+    Command(
+        # #92: a subshell in the active tab's own folder on a TUI session
+        # (once quadraui can suspend one for it), or the desktop's own
+        # terminal app -- a separate OS window -- on native.
+        "fm:accel:open_in_terminal",
+        "Open in Terminal",
+        run=lambda fm: fm._open_in_terminal(),
+        accelerators=(
+            Accel("fm:accel:open_in_terminal_mac", "cmd+alt+t", (MAC,)),
+            Accel("fm:accel:open_in_terminal", "ctrl+alt+t", (WIN_LINUX, TUI)),
+        ),
+        tui=("ctrl+alt+t",),
+    ),
+    Command(
         "fm:accel:enclosing_folder",
         "Enclosing Folder",
         run=lambda fm: fm._go_up(),

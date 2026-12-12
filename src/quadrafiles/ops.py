@@ -35,6 +35,10 @@ toast and the Undo entry stay exactly where they always were, in
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -418,6 +422,34 @@ def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem
     return _BatchItem(node, new_node=new_node, trash_old=old_path)
 
 
+# Open in Editor/Open in Terminal (#92) need `QuiAppActions` to suspend the
+# real terminal -- give it to `$EDITOR`/a subshell -- then restore and
+# repaint, a primitive no released `quadraui` ships yet
+# (quadrauiJDonaghy/quadraui#3097). `_run_in_terminal` below is a `hasattr`
+# probe rather than a straight `self.actions.run_in_terminal(argv)` call so
+# this module still imports and runs against every `quadraui` pinned so
+# far; `_open_in_editor`/`_open_in_terminal` fall back to `self.message`
+# instead of raising `AttributeError` into the event pump, where this app
+# has no way to catch it.
+# TODO(#92): once quadraui ships the primitive and `pyproject.toml`'s pin
+# moves to a release that has it, drop this probe and call
+# `self.actions.run_in_terminal(argv)` directly.
+_NEEDS_TERMINAL_SUSPEND = (
+    "Needs quadraui's terminal-suspend support, not released yet "
+    "(quadrauiJDonaghy/quadraui#3097)"
+)
+
+
+def _run_in_terminal(actions, argv: list[str]) -> bool:
+    """Calls `actions.run_in_terminal(argv)` if this build of `quadraui`
+    has it, else returns `False` -- see the module comment above."""
+    run = getattr(actions, "run_in_terminal", None)
+    if run is None:
+        return False
+    run(argv)
+    return True
+
+
 class _OpsMixin:
     """`FileManager`'s file-action methods -- see the module doc above.
 
@@ -440,6 +472,79 @@ class _OpsMixin:
             self.message = f"{node.name} is no longer there"
             return
         self.actions.reveal_in_file_manager(str(node.path))
+
+    def _open_in_editor(self, node: Node | None) -> None:
+        """TUI stand-in for `_open_with_os`'s GUI default-app Open (#92):
+        suspends the terminal, runs `$EDITOR` (falling back to `$PAGER`)
+        on `node`, then restores and refreshes -- for a host with no GUI
+        session to hand `open_path` to (over SSH, headless Linux)."""
+        if node is None:
+            self.message = "select something to open"
+            return
+        if not node.path.exists():
+            self.message = f"{node.name} is no longer there"
+            return
+        editor = os.environ.get("EDITOR") or os.environ.get("PAGER")
+        if not editor:
+            self.message = "Set $EDITOR or $PAGER to open files from the terminal"
+            return
+        try:
+            argv = shlex.split(editor)
+        except ValueError:
+            self.message = f"$EDITOR/$PAGER isn't valid shell syntax: {editor!r}"
+            return
+        if not _run_in_terminal(self.actions, [*argv, str(node.path)]):
+            self.message = _NEEDS_TERMINAL_SUSPEND
+            return
+        self._refresh()
+
+    def _open_in_terminal(self) -> None:
+        """Opens a terminal at the active tab's own folder (#92): a
+        subshell inside this TUI session where quadraui can suspend it for
+        one, or the desktop's own terminal app on a native/GUI session
+        (`self._gui_session`, set by `cli.py`'s own `--native`/`--tui`
+        branch), which is a separate OS window and never needs this app's
+        screen back at all."""
+        folder = self.cursor.path
+        if getattr(self, "_gui_session", False):
+            self._open_terminal_app(folder)
+            return
+        shell = os.environ.get("SHELL") or "/bin/sh"
+        if not _run_in_terminal(self.actions, [shell]):
+            self.message = _NEEDS_TERMINAL_SUSPEND
+            return
+        self._refresh()
+
+    def _open_terminal_app(self, folder: Path) -> None:
+        """Native-only half of `_open_in_terminal`: launches the desktop's
+        own terminal app in `folder`, detached from this process -- a
+        separate OS window, needing none of `run_in_terminal`'s terminal-
+        suspend support."""
+        if sys.platform == "darwin":
+            argv = ["open", "-a", "Terminal", str(folder)]
+        elif sys.platform == "win32":
+            argv = ["cmd.exe"]
+        else:
+            argv = next(
+                (
+                    [name]
+                    for name in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm")
+                    if shutil.which(name)
+                ),
+                None,
+            )
+        if argv is None or not shutil.which(argv[0]):
+            self.message = "No terminal app found"
+            return
+        popen_kwargs = {"cwd": str(folder)}
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        try:
+            subprocess.Popen(argv, **popen_kwargs)
+        except OSError as exc:
+            self.message = f"couldn't open a terminal: {exc}"
 
     def _protected(self, node: Node) -> bool:
         """Never rename or trash a filesystem root or a sidebar place
