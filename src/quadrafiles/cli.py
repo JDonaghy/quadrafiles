@@ -79,8 +79,39 @@ def _native_unavailable_message() -> str:
     )
 
 
+def _pop_value_flag(argv: list[str], name: str) -> tuple[str | None, list[str]]:
+    """Removes `name` and the value right after it from `argv`, if `name`
+    is there at all -- `None` and `argv` unchanged otherwise. `main`'s own
+    `args`/`flags` split below assumes every remaining element either is a
+    bare `--flag` or is `PATH`, so `--choosedir FILE` (the one flag here
+    that takes a value) is pulled out first."""
+    if name not in argv:
+        return None, argv
+    i = argv.index(name)
+    rest = argv[:i] + argv[i + 1 :]
+    if i >= len(rest):
+        return None, rest
+    return rest[i], rest[:i] + rest[i + 1 :]
+
+
+def _write_choosedir(choosedir: str | None, folder: Path) -> None:
+    """`--choosedir FILE` (#92): writes the active tab's own folder to
+    `FILE` on quit, so a shell wrapper around `quadrafiles --choosedir
+    ... --tui` can `cd` there once this process exits -- this app has no
+    way to `cd` its caller's own shell itself. Best-effort: a bad path
+    (unwritable parent, no permission) is swallowed rather than crashing
+    on exit, same tolerance `_flush_settings`'s own file gets."""
+    if choosedir is None:
+        return
+    try:
+        Path(choosedir).write_text(f"{folder}\n")
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    choosedir, argv = _pop_value_flag(argv, "--choosedir")
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
     # No PATH: `FileManager(None)` restores #83's persisted tabs if any are
@@ -125,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             nerd = detect_nerd_fonts()
         fm.set_nerd_fonts(nerd)
+        fm._gui_session = False  # #92: Open in Editor/Open in Terminal's TUI-subshell half
         _wrap_quit(fm)  # real terminal: raw mode, live redraw on key events
         fm.start_live_title()
         try:
@@ -135,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
             # Ctrl-C, or any exit `_request_quit` never saw: write whatever
             # change the settings debounce is still holding back.
             fm._flush_settings()
+            _write_choosedir(choosedir, fm.cursor.path)
     elif "--native" in flags:
         _wrap_quit(fm)  # OS window: AppKit / GTK / Win32 per the built feature
         fm.live_title = True  # `run_native(title=...)` sets the initial one
@@ -144,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         # the *built* backend (`_NATIVE_BACKEND`), not the host OS.
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
         try:
             fm.app.run_native(title=fm.window_title)
         except _Quit:
@@ -161,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             # through `_request_quit`: write whatever change the settings
             # debounce is still holding back.
             fm._flush_settings()
+            _write_choosedir(choosedir, fm.cursor.path)
     else:
         _run_headless(fm)  # Python owns the loop; prints the final screen
     return 0
