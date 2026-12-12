@@ -351,9 +351,12 @@ from .preview_content import (
 # names from here unchanged. `FileManager`'s own class statement, below,
 # lists their mixins as base classes.
 from .ops import (
+    REPLACE_WAKE,
     UNDO_SUPPORTED,
     UndoEntry,
     _OpsMixin,
+    _PendingConflict,
+    _PendingError,
 )
 from .tasks import TASK_WAKE, TaskEngine
 from .theme import (
@@ -923,6 +926,19 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `FileManager`'s whole lifetime; it starts no thread of its own
         # until the first batch actually runs (`TaskEngine._ensure_loop`).
         self._task_engine = TaskEngine()
+        # The conflict/error dialog a copy/move/duplicate batch is
+        # currently paused on (#198), or `None` while none is -- set right
+        # before `_OpsMixin._show_conflict_dialog`/`_show_error_dialog`
+        # shows its own `message_dialog`, consumed by the matching
+        # `MessageDialogResolved`/mnemonic key. Only one of the two is ever
+        # set at a time, same "one dialog at a time" story `_delete_target`/
+        # `_get_info_target` already tell.
+        self._pending_conflict: _PendingConflict | None = None
+        self._pending_error: _PendingError | None = None
+        # `_OpsMixin._begin_replace`'s own one-shot continuation (#198): set
+        # right before it posts `REPLACE_WAKE`, consumed by `_drain_replace`
+        # the moment that wake is delivered. `None` the rest of the time.
+        self._pending_replace: Callable[[], None] | None = None
         # Tray's `Quit` item (C13), and `_request_quit` (Ctrl-Q/⌘Q,
         # `fm:accel:quit`), can't raise `_Quit` themselves -- that
         # exception only means anything to `_after_event`'s own
@@ -3910,7 +3926,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         resolves (`_show_help`, Get Info, the hidden-rename warning, the
         delete confirm) drops real focus to `_NO_FOCUS_ID` before showing
         itself, each for its own doc's own reason; this is the one place
-        that hands it back, regardless of which of them it was."""
+        that hands it back, regardless of which of them it was.
+
+        #198's own conflict/error dialogs route to their own dedicated
+        `_on_conflict_button`/`_on_error_button` instead -- both have their
+        own "only resolve once a terminal answer, not 'Apply to All'"
+        logic this method's own single pass-through shape doesn't fit."""
+        if button_id.startswith("conflict_"):
+            self._on_conflict_button(button_id)
+            return
+        if button_id.startswith("batch_error_"):
+            self._on_error_button(button_id)
+            return
         target = self._delete_target
         self._delete_target = None
         if button_id == "delete" and target is not None:
@@ -3928,6 +3955,106 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # "cancel_hidden_rename": nothing to do -- the rename box is
         # already exactly as it was, same "keep editing" result Escape
         # does not give.
+        self._focus_grid()
+
+    def _drain_replace(self) -> None:
+        """`REPLACE_WAKE`: run whatever `_OpsMixin._begin_replace` queued
+        (#198) -- the actual copy/move onto a conflict's own "Replace"
+        target, safe only now that the `move_to_trash` it queued a moment
+        earlier has had this one extra dispatch's own action-queue drain
+        to actually land. A no-op if nothing is pending (there never is
+        more than one `REPLACE_WAKE` in flight at once, same "one dialog
+        at a time" story `self._pending_conflict` already tells, but this
+        stays defensive the same way `_cancel_task` does for its own
+        already-gone case)."""
+        pending = self._pending_replace
+        self._pending_replace = None
+        if pending is not None:
+            pending()
+
+    def _show_conflict_dialog(self, pending: _PendingConflict) -> None:
+        """Puts up the compact Replace/Keep Both/Skip/Stop modal for
+        `pending.info`, or re-shows it with "Apply to All"'s own checkmark
+        toggled (`_on_conflict_button`'s own "conflict_apply_all" branch --
+        a toggle, not a terminal answer, re-shows rather than resolves).
+        Drops real focus to `_NO_FOCUS_ID` first, same reason every other
+        dialog in this app does (`_request_delete`'s own doc): `_on_
+        conflict_button`/`_on_conflict_mnemonic` hand it back once this
+        one resolves."""
+        self.actions.set_focus(_NO_FOCUS_ID)
+        self.actions.show_overlay(
+            "message_dialog", overlays.conflict_dialog_payload(pending.info, apply_to_all=pending.apply_to_all)
+        )
+
+    def _on_conflict_button(self, button_id: str) -> None:
+        """A button on the conflict dialog (`overlays.conflict_dialog_
+        payload`'s own ids) resolved: "conflict_apply_all" is a toggle,
+        not an answer -- flips `pending.apply_to_all` and re-shows the
+        same dialog rather than clearing `self._pending_conflict`.
+        "conflict_stop" abandons the rest of the batch, keeping whatever
+        already landed; any other id applies that one action to `pending.
+        info.node` (remembering it for every later conflict in this same
+        batch too, if "Apply to All" is checked) and resumes -- see
+        `ops._PendingConflict`'s own doc."""
+        pending = self._pending_conflict
+        if pending is None:
+            return
+        if button_id == "conflict_apply_all":
+            pending.apply_to_all = not pending.apply_to_all
+            self._show_conflict_dialog(pending)
+            return
+        self._pending_conflict = None
+        if button_id == "conflict_stop":
+            pending.stop()
+        else:
+            action = {
+                "conflict_replace": "replace",
+                "conflict_keep_both": "keep_both",
+                "conflict_skip": "skip",
+            }[button_id]
+            pending.settle(action, pending.apply_to_all)
+        self._focus_grid()
+
+    def _on_conflict_mnemonic(self, key: str) -> None:
+        """TUI mnemonics for the conflict dialog (#198's own "compact
+        modal" rule -- r/k/s/a, named in `overlays.conflict_dialog_
+        payload`'s own body text rather than on each button's own
+        `label`, which has no room left to spell them out too -- that
+        function's own doc covers why): a raw `Char` key `_handle` routes
+        here while `self._pending_conflict` is set, same effect as
+        clicking the matching button. "Stop" has no letter of its own --
+        Escape already resolves it (`is_cancel`, same convention every
+        other dialog in this app uses), so there is no third way to reach
+        it to keep in sync here."""
+        self._on_conflict_button(
+            {"r": "conflict_replace", "k": "conflict_keep_both", "s": "conflict_skip", "a": "conflict_apply_all"}[
+                key
+            ]
+        )
+
+    def _show_error_dialog(self, pending: _PendingError) -> None:
+        """Puts up the Skip/Stop modal for `pending.item.error`, naming the
+        item and the OS's own reason (`overlays.batch_error_dialog_
+        payload`). Drops real focus to `_NO_FOCUS_ID` first, same reason
+        every other dialog in this app does."""
+        self.actions.set_focus(_NO_FOCUS_ID)
+        self.actions.show_overlay(
+            "message_dialog", overlays.batch_error_dialog_payload(pending.item.source.name, pending.item.error or "")
+        )
+
+    def _on_error_button(self, button_id: str) -> None:
+        """A button on the error dialog resolved: "batch_error_stop"
+        abandons the rest of the batch, keeping whatever already landed;
+        anything else (just "batch_error_skip" today) resumes past the
+        one item that failed."""
+        pending = self._pending_error
+        if pending is None:
+            return
+        self._pending_error = None
+        if button_id == "batch_error_stop":
+            pending.stop()
+        else:
+            pending.skip()
         self._focus_grid()
 
     def _request_context_menu(
@@ -4778,6 +4905,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if isinstance(event, dict) and event.get("User") == TASK_WAKE:
             self._drain_tasks()  # #196: apply whatever background copy/move/duplicate/trash job just finished
             return
+        if isinstance(event, dict) and event.get("User") == REPLACE_WAKE:
+            self._drain_replace()  # #198: the conflict dialog's own "Replace", once its trash has actually landed
+            return
+        if self._pending_conflict is not None and "KeyPressed" in event:
+            # The conflict dialog's own TUI mnemonics (r/k/s/a, #198's own
+            # "compact modal" rule): Enter/Escape and a button click never
+            # reach here at all (the engine resolves those into a
+            # `MessageDialogResolved` itself, below) -- only a raw letter
+            # the dialog doesn't claim for its own navigation falls
+            # through this far, confirmed against a live `message_dialog`
+            # overlay (it does not consume an unbound `Char` key).
+            key = _event_key(event)
+            if key in ("r", "k", "s", "a"):
+                self._on_conflict_mnemonic(key)
+                return
         self._dispatch(event)
         self._after_event()
 

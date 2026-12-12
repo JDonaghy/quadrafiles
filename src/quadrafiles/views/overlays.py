@@ -12,22 +12,32 @@ overlay's own payload says. `fm` is a live `FileManager` instance,
 duck-typed rather than imported, same convention `ops.py`/`theme.py`/
 `native_chrome.py` already use for their own mixins.
 
-A `message_dialog`'s body/buttons (Get Info, the trash confirm) stay in
-`app.py`: both are entangled with the handler's own early-return/state-
+A `message_dialog`'s body/buttons (Get Info, the trash confirm) mostly stay
+in `app.py`: those are entangled with the handler's own early-return/state-
 mutation control flow (`self.message = ...`, `self._get_info_target =
 node`, ...) rather than a tree `view()` builds every frame, so splitting
 the payload out from that control flow would cost more clarity than it
-would gain. The toast payload (the trash undo's own) is `ops.py`'s, out
-of this module's scope for the same "not a per-frame view() builder"
-reason, and `ops.py` isn't part of this change."""
+would gain. `conflict_dialog_payload`/`batch_error_dialog_payload` (#198)
+are the exception: both are pure functions of a value already built
+elsewhere (`ops.ConflictInfo`, a `_BatchItem`'s own name/reason), with no
+`self.message`/pending-target state of their own to read, so they fit this
+module's own "pure part" rule same as every other builder here -- `app.py`'s
+`_show_conflict_dialog`/`_show_error_dialog` still decide *when* to show
+one. The toast payload (the trash undo's own) is `ops.py`'s, out of this
+module's scope for the same "not a per-frame view() builder" reason."""
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from ..fmt import human_mtime, human_size
 from ..fs import Node
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
 from ..tasks import progress_summary
 from ..theme import _styled_text
+
+if TYPE_CHECKING:
+    from ..ops import ConflictInfo
 
 
 def tooltip_payload(widget_id: str, node: Node) -> dict:
@@ -38,6 +48,71 @@ def tooltip_payload(widget_id: str, node: Node) -> dict:
     if not node.is_dir:
         lines.append(f"{human_size(node.size_bytes)} · {human_mtime(node.mtime)}")
     return {"id": widget_id, "text": "\n".join(lines)}
+
+
+def conflict_dialog_payload(info: "ConflictInfo", *, apply_to_all: bool) -> dict:
+    """The compact Replace/Keep Both/Skip/Stop modal #198's own conflict
+    dialog shows for a name clash mid copy/move/paste batch (`ops._plan_
+    paste_one`/`_plan_move_one`): `info.kind` ("copy"/"move") only changes
+    the body's own verb. "Apply to All" is a toggle, not a terminal
+    choice -- the dialog reopens with its own checkmark on every click
+    (`FileManager._on_conflict_button`'s own "conflict_apply_all" branch)
+    rather than resolving anything, since `DialogButton` (quadraui's own
+    wire shape) has no checkbox field of its own to carry that state on.
+
+    `r`/`k`/`s`/`a` are real TUI mnemonics -- `FileManager._handle` routes
+    a raw key to the matching button while this dialog is up -- named in
+    the body rather than appended to each button's own `label`: five
+    buttons is already this engine's own practical width ceiling for a
+    `message_dialog` (its box sizes to the body/title, never to the
+    button row, so a `label` long enough to spell out its own mnemonic
+    on all four pushes the row past whatever the body left it, with
+    nothing here to wrap or shrink it back) -- confirmed empirically
+    against a live `message_dialog` overlay, not just reasoned about.
+    "Stop" needs no letter of its own since Escape (`is_cancel`) already
+    reaches it, same convention every other dialog in this app uses. The
+    body itself is deliberately long enough on its own to make the box
+    wide enough for all five buttons in the first place."""
+    verb = "move" if info.kind == "move" else "copy"
+    mark = "✓ " if apply_to_all else ""
+    return {
+        # Not "Replace" -- that collides with the "Replace" button's own
+        # label for anything hunting a widget by its text (`Harness.
+        # click_text`, this module's own tests), since a dialog's title
+        # paints before its button row in reading order and would always
+        # win a plain `locate_all` match otherwise.
+        "title": "Name Conflict",
+        "body": (
+            f'"{info.node.name}" already exists in this location. {verb.capitalize()} it and replace the '
+            "existing one, keep both, or skip it? (mnemonics r/k/s/a, apply-to-all)"
+        ),
+        "buttons": [
+            {"id": "conflict_replace", "label": "Replace"},
+            {"id": "conflict_keep_both", "label": "Keep Both", "is_default": True},
+            {"id": "conflict_skip", "label": "Skip"},
+            {"id": "conflict_apply_all", "label": f"{mark}All"},
+            {"id": "conflict_stop", "label": "Stop", "is_cancel": True},
+        ],
+        "severity": "question",
+    }
+
+
+def batch_error_dialog_payload(node_name: str, reason: str) -> dict:
+    """Skip/Stop for the rest of a copy/move/duplicate batch (#198) once
+    one item hits a genuine `OSError` -- `ops._plan_paste_one`/`_plan_
+    move_one`/`_plan_duplicate_one`'s own "... failed: {exc}" `reason`,
+    named here alongside `node_name` instead of only ever reaching
+    `self.message` as a one-line status (every batch error's own story
+    before #198)."""
+    return {
+        "title": "Couldn't Finish",
+        "body": f'"{node_name}": {reason}',
+        "buttons": [
+            {"id": "batch_error_skip", "label": "Skip", "is_default": True},
+            {"id": "batch_error_stop", "label": "Stop", "is_cancel": True},
+        ],
+        "severity": "error",
+    }
 
 
 def tasks_overlay_items(fm) -> list[dict]:

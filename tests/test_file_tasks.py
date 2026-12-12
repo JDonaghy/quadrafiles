@@ -11,8 +11,10 @@ it's in flight -- the one behavior no synchronous call could ever give),
 `TaskEngine`'s own progress/cancel contract, and -- #197 -- that a running
 job's own progress actually reaches the status line's gauge and the Show
 Tasks overlay it opens, with that overlay's own per-job Cancel reaching
-back to `Task.cancel` (#198 still owns the cleanup a cancelled job's own
-partial destination needs, and the conflict/error dialogs a batch can hit)."""
+back to `Task.cancel`. #198's own conflict dialog (Replace/Keep Both/Skip/
+Stop, "Apply to All"), error dialog (Skip/Stop), cancel's own cleanup of
+whatever a cancelled run already wrote, and post-job selection across a
+conflict's own pause-and-resume are covered below."""
 
 from __future__ import annotations
 
@@ -229,3 +231,223 @@ def test_task_cancel_flag_stops_the_worker_between_entries():
 
     assert task.result == [0], "the worker must stop checking `cancel` between entries, not mid-batch"
     assert task.error is None
+
+
+def test_conflict_dialog_keep_both_numbers_the_new_copy_and_selects_it(sample_tree, h):
+    """A name clash (#198): pasting `readme.txt` into `alpha`, which already
+    has its own unrelated `readme.txt`, must ask -- not silently auto-rename
+    the way a same-folder paste/Duplicate always has. "Keep Both" claims the
+    usual Finder-style numbered sibling beside the existing one, leaves it
+    untouched, and the new copy becomes the selection (#80's own "select
+    what Paste just created" rule)."""
+    (sample_tree / "alpha" / "readme.txt").write_text("old")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    screen = fm.app.screen()
+    assert "already exists" in screen, screen
+    assert "Keep Both" in screen and "Replace" in screen and "Skip" in screen and "All" in screen
+
+    ui.click_text("Keep Both")
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha" / "readme.txt").read_text() == "old", "the existing file must survive untouched"
+    assert (sample_tree / "alpha" / "readme copy.txt").read_text() == "hello"
+    assert fm.selected_file is not None and fm.selected_file.name == "readme copy.txt"
+    assert "already exists" not in fm.app.screen()
+
+
+def test_conflict_dialog_skip_leaves_the_existing_file_untouched(sample_tree, h):
+    """"Skip" (#198) writes nothing for the conflicting item and reports no
+    failure for it -- a deliberate choice, not an error."""
+    (sample_tree / "alpha" / "readme.txt").write_text("old")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    ui.click_text("Skip")
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha" / "readme.txt").read_text() == "old"
+    assert not (sample_tree / "alpha" / "readme copy.txt").exists()
+
+
+def test_conflict_dialog_replace_trashes_the_old_file_first(sample_tree, h):
+    """"Replace" (#198) never hard-deletes the item it's replacing -- the
+    module doc's own "Safe operations only" rule -- and the real on-disk
+    copy only lands once that queued trash has actually landed (`REPLACE_
+    WAKE`'s own round trip), not raced against it in the same dispatch."""
+    (sample_tree / "alpha" / "readme.txt").write_text("old")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy(fm._node_for(sample_tree / "readme.txt"))
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    ui.click_text("Replace")
+    ui.step()  # deliver REPLACE_WAKE: the queued trash has landed, now do the real copy
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha" / "readme.txt").read_text() == "hello", "the new copy must land at the exact name"
+    assert str(sample_tree / "alpha" / "readme.txt") in fm.actions._trash._trashed, (
+        "the item Replace overwrote must go through the Trash, never a hard delete"
+    )
+    assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
+
+
+def test_conflict_dialog_apply_to_all_answers_every_later_conflict_in_the_batch(sample_tree, h):
+    """"Apply to All" (#198) is a toggle, not an answer on its own: it
+    re-shows the same dialog with its own checkmark, and whichever action
+    is picked next is remembered for every later conflict in this same
+    batch -- a second, unrelated conflict a few items later in the same
+    Paste must not ask again. Both survivors end up the selection together
+    (#80's own rule, now across a batch that paused partway through)."""
+    (sample_tree / "beta" / "readme.txt").write_text("old-readme")
+    (sample_tree / "beta" / "notes.txt").write_text("old-notes")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy_many([fm._node_for(sample_tree / "readme.txt"), fm._node_for(sample_tree / "alpha" / "notes.txt")])
+    fm._navigate(fm._node_for(sample_tree / "beta"))
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    assert "already exists" in fm.app.screen()
+
+    ui.click_text("All")
+    assert "✓ All" in fm.app.screen(), "the toggle must show its own checkmark once clicked"
+    ui.click_text("Keep Both")
+    settle_tasks(fm)
+
+    assert "already exists" not in fm.app.screen(), "the second conflict must not ask again"
+    assert (sample_tree / "beta" / "readme.txt").read_text() == "old-readme"
+    assert (sample_tree / "beta" / "notes.txt").read_text() == "old-notes"
+    assert (sample_tree / "beta" / "readme copy.txt").read_text() == "hello"
+    assert (sample_tree / "beta" / "notes copy.txt").read_text() == "notes"
+    assert {n.name for n in fm.model.selected_files} == {"readme copy.txt", "notes copy.txt"}
+
+
+def test_batch_error_dialog_names_the_item_and_skip_resumes_the_rest(sample_tree, monkeypatch, h):
+    """A genuine `OSError` mid-batch (#198) -- not a conflict, not a
+    vanished source -- opens a dialog naming the item and the OS's own
+    reason, with Skip/Stop for the rest of the batch; before #198 this
+    silently skipped and only ever showed up in a combined one-line
+    message. "Skip" resumes past just the one failure."""
+    (sample_tree / "a.txt").write_text("a")
+    (sample_tree / "b.txt").write_text("b")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy_many([fm._node_for(sample_tree / "a.txt"), fm._node_for(sample_tree / "b.txt")])
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    real_copy = ops._copy_entry_to
+
+    def failing_copy(source, new_path, parent):
+        if source.name == "b.txt":
+            raise PermissionError("Permission denied")
+        return real_copy(source, new_path, parent)
+
+    monkeypatch.setattr(ops, "_copy_entry_to", failing_copy)
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    screen = fm.app.screen()
+    assert "b.txt" in screen and "Permission denied" in screen, screen
+
+    ui.click_text("Skip")
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha" / "a.txt").read_text() == "a"
+    assert not (sample_tree / "alpha" / "b.txt").exists()
+    assert fm.selected_file is not None and fm.selected_file.name == "a.txt"
+
+
+def test_batch_error_dialog_stop_abandons_the_rest_but_keeps_what_landed(sample_tree, monkeypatch, h):
+    """"Stop" (#198) is not Cancel: whatever already landed earlier in the
+    same batch stays -- only the item that failed, and everything after
+    it, is abandoned."""
+    (sample_tree / "a.txt").write_text("a")
+    (sample_tree / "b.txt").write_text("b")
+    (sample_tree / "c.txt").write_text("c")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._copy_many(
+        [
+            fm._node_for(sample_tree / "a.txt"),
+            fm._node_for(sample_tree / "b.txt"),
+            fm._node_for(sample_tree / "c.txt"),
+        ]
+    )
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    real_copy = ops._copy_entry_to
+
+    def failing_copy(source, new_path, parent):
+        if source.name == "b.txt":
+            raise PermissionError("Permission denied")
+        return real_copy(source, new_path, parent)
+
+    monkeypatch.setattr(ops, "_copy_entry_to", failing_copy)
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    settle_tasks(fm)
+    ui.click_text("Stop")
+
+    assert (sample_tree / "alpha" / "a.txt").read_text() == "a", "whatever already landed before the failure stays"
+    assert not (sample_tree / "alpha" / "b.txt").exists()
+    assert not (sample_tree / "alpha" / "c.txt").exists(), "never attempted -- Stop abandons the rest of the batch"
+
+
+def test_cancel_removes_every_item_this_run_already_wrote(sample_tree, monkeypatch, h):
+    """Cancel (#198, the Show Tasks overlay's own per-job Cancel) removes
+    whatever partial file/folder the job had already written: every item
+    *this* `Task` produced -- even one that fully finished moments before
+    Cancel was clicked -- goes to the Trash rather than staying behind,
+    since `work` only ever notices `Task.cancel` between entries (`tasks.
+    TaskEngine`'s own doc). An item never even attempted (cancel fired
+    before it started) is of course untouched."""
+    (sample_tree / "a.txt").write_text("a")
+    (sample_tree / "b.txt").write_text("b")
+    (sample_tree / "c.txt").write_text("c")
+    fm = FileManager(sample_tree)
+    h(fm)
+    fm._copy_many(
+        [
+            fm._node_for(sample_tree / "a.txt"),
+            fm._node_for(sample_tree / "b.txt"),
+            fm._node_for(sample_tree / "c.txt"),
+        ]
+    )
+    fm._navigate(fm._node_for(sample_tree / "alpha"))
+
+    release = threading.Event()
+    real_copy = ops._copy_entry_to
+
+    def slow_copy(source, new_path, parent):
+        if source.name == "b.txt":
+            assert release.wait(5), "test's own release never set"
+        return real_copy(source, new_path, parent)
+
+    monkeypatch.setattr(ops, "_copy_entry_to", slow_copy)
+
+    fm.step(_accel("fm:accel:paste_cmd"))
+    _wait_until(lambda: fm._task_engine.running() and fm._task_engine.running()[0].items_done >= 1)
+    task = fm._task_engine.running()[0]
+    task.cancel.set()
+    release.set()
+    settle_tasks(fm)
+
+    assert not (sample_tree / "alpha" / "a.txt").exists(), "fully written before Cancel, still undone"
+    assert not (sample_tree / "alpha" / "b.txt").exists()
+    assert not (sample_tree / "alpha" / "c.txt").exists(), "never attempted"
+    assert (sample_tree / "a.txt").exists() and (sample_tree / "b.txt").exists() and (sample_tree / "c.txt").exists()
+    assert str(sample_tree / "alpha" / "a.txt") in fm.actions._trash._trashed
+    assert str(sample_tree / "alpha" / "b.txt") in fm.actions._trash._trashed
+    assert "cancelled" in fm.message

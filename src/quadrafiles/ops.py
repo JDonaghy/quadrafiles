@@ -36,7 +36,7 @@ toast and the Undo entry stay exactly where they always were, in
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -62,6 +62,14 @@ from .tasks import Task
 # TUI, GTK, AppKit and Win32 on a given machine -- so gating the undo
 # affordance on it keeps one descriptor set running on every backend.
 UNDO_SUPPORTED = sys.platform != "darwin"
+
+# The `User` payload `_OpsMixin._begin_replace` posts once it has queued the
+# conflict dialog's own "Replace" trash call (#198): `FileManager._handle`'s
+# own `isinstance(event, dict) and event.get("User") == REPLACE_WAKE` branch,
+# the same shape `tasks.TASK_WAKE`/`search.SEARCH_WAKE`/`fs_watch.
+# FS_WATCH_WAKE` already use for "something queued needs a later dispatch
+# to finish on".
+REPLACE_WAKE = "quadrafiles.replace"
 
 
 @dataclass
@@ -106,6 +114,130 @@ class _BatchItem:
     target_parent: Node | None = None
     trash_old: Path | None = None
     error: str | None = None
+    # `True` for an `error` a real `OSError` raised mid-copy/move (a
+    # permission denial, a full disk) -- #198's own error dialog, naming
+    # the item and `error`'s own reason with Skip/Stop for the rest of the
+    # batch. `False` for every other `error` (a vanished source, a
+    # protected node) -- those stay the quiet "skip it, report the count
+    # once at the end" story this module had before #198, same as a
+    # collision `conflict` below now routes around entirely.
+    os_error: bool = False
+    # Set instead of `error`/`new_node`/`moved_in_place` when the
+    # destination already has something named `source.name` and no
+    # `_BatchPolicy.conflict_action` decided what to do about it yet (or
+    # decided "replace", which still needs the dispatch thread's own
+    # `move_to_trash` -- see `ConflictInfo`'s own doc). The worker loop
+    # that produced this is this batch's own last entry; whoever drains
+    # the `Task` shows the conflict dialog (or, "replace", applies it
+    # straight away) and resumes the rest of `nodes` as a fresh `Task`.
+    conflict: "ConflictInfo | None" = None
+    # Set instead of `new_node`/`moved_in_place` for "Skip" (asked once,
+    # or `_BatchPolicy.conflict_action == "skip"` already decided):
+    # nothing was written for `source`, and nothing should be reported as
+    # a failure for it either -- a deliberate choice, not an error.
+    skipped: bool = False
+
+
+@dataclass
+class ConflictInfo:
+    """A name clash `_plan_paste_one`/`_plan_move_one` found at `dest`,
+    under `parent`, for `node` -- #198's own conflict dialog (Replace/
+    Keep Both/Skip/Stop, "Apply to all"). `kind` is "copy" or "move", for
+    the dialog's own wording; never produced for a Duplicate (that batch
+    always claims its own "name copy" sibling instead of colliding with
+    anything else -- `_plan_duplicate_one` never returns one)."""
+
+    node: Node
+    dest: Path
+    parent: Node
+    kind: str
+
+
+@dataclass
+class _BatchPolicy:
+    """Threaded through one copy/move batch's own worker loop, across
+    every conflict pause-and-resume (#198): once "Apply to all" is
+    checked on the conflict dialog, `conflict_action` ("replace" |
+    "keep_both" | "skip") is applied to every further conflict in the
+    same batch without asking again -- `_plan_paste_one`/`_plan_move_one`
+    read it straight off this object, never store their own copy. `None`
+    means "ask" (the default, for a batch's very first conflict)."""
+
+    conflict_action: str | None = None
+
+
+@dataclass
+class _PendingConflict:
+    """What #198's own conflict dialog needs once the user answers it --
+    `FileManager._pending_conflict`, set right before `_show_conflict_
+    dialog` shows it, consumed by `_on_conflict_button`/`_on_conflict_
+    mnemonic`. `settle(action, apply_to_all)` applies one of "replace" /
+    "keep_both" / "skip" to `info.node` and resumes the rest of the batch;
+    `stop()` abandons the rest of it instead (keeping whatever already
+    landed). Neither is called for "Apply to all" on its own -- that
+    toggles `apply_to_all` and re-shows this same dialog, see
+    `FileManager._on_conflict_button`'s own doc."""
+
+    info: ConflictInfo
+    settle: Callable[[str, bool], None]
+    stop: Callable[[], None]
+    apply_to_all: bool = False
+
+
+@dataclass
+class _PendingError:
+    """Mirrors `_PendingConflict` for a genuine `OSError` mid-batch
+    (`_BatchItem.os_error`): no "Apply to all" of its own -- `skip()`
+    resumes the batch past just this one item, `stop()` abandons the
+    rest, and a later failure in the same batch always asks again."""
+
+    item: _BatchItem
+    skip: Callable[[], None]
+    stop: Callable[[], None]
+
+
+@dataclass
+class _PasteRun:
+    """Carries one Paste/Move batch's own running state across every
+    conflict/error pause-and-resume continuation (#198): `cut`/`total`
+    (the original item count, for the "pasted X of Y items" message)
+    never change between continuations; `collected` is every node
+    `_apply_batch_item`/`_apply_conflict_action` has produced so far,
+    across all of them -- what `_finish_paste_run` finally selects."""
+
+    cut: bool
+    total: int
+    collected: list[Node] = field(default_factory=list)
+
+
+@dataclass
+class _DuplicateRun:
+    """`_PasteRun`'s own mirror for a multi-row Duplicate (#198): no
+    `cut` of its own, and never meets `ConflictInfo` (`_plan_duplicate_one`
+    never produces one), only the error-dialog pause/resume."""
+
+    total: int
+    collected: list[Node] = field(default_factory=list)
+
+
+def _claim_unique_move_name(node: Node, parent: Node, stem: str, suffix: str) -> Path:
+    """The first `{stem} copy[{n}]{suffix}` not already on disk at
+    `parent` -- a Move's own "Keep Both" (#198). Unlike `_copy_entry_
+    auto_rename`'s atomic claim-by-copying (`O_CREAT|O_EXCL`), `Path.
+    rename` has no exclusivity of its own: on POSIX it silently replaces
+    an existing *file* at the destination rather than raising, so this
+    only checks `Path.exists()` first -- the same non-atomic race `_plan_
+    move_one`'s own collision check already runs. Good enough for a Move:
+    unlike Paste/Duplicate (#196's own race test), this app never starts
+    two overlapping batches that could land on the same claimed name at
+    once."""
+    n = 1
+    while True:
+        name = f"{stem} copy{suffix}" if n == 1 else f"{stem} copy {n}{suffix}"
+        candidate = parent.path / name
+        if not candidate.exists():
+            return candidate
+        n += 1
 
 
 def _copy_entry_auto_rename(node: Node, parent: Node, stem: str, suffix: str, *, start: str | None = None) -> Node:
@@ -140,24 +272,47 @@ def _copy_entry_auto_rename(node: Node, parent: Node, stem: str, suffix: str, *,
             n += 1
 
 
-def _plan_paste_one(node: Node, parent: Node) -> _BatchItem:
+def _plan_paste_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem:
     """The on-disk copy half of a Paste for one clipboard entry, run off
-    the dispatch thread: keeps `node`'s own name unless that would collide
-    (pasting back into its own folder always does), falling back to
-    Duplicate's own "name copy" numbering in that case -- the same choice
-    Finder makes, now claimed atomically on disk (`_copy_entry_auto_
+    the dispatch thread: keeps `node`'s own name unless that would collide.
+    Pasting back into `node`'s own folder always collides on its own name
+    -- that one case stays the silent Finder-style "name copy" numbering
+    it always was, never #198's own conflict dialog, since there is
+    nothing else the clash could mean. Pasting onto an unrelated existing
+    item (a different folder that already has something named `node.
+    name`) is a real clash: with no `policy.conflict_action` decided yet
+    (or "replace", which still needs the dispatch thread's own `move_to_
+    trash`), this returns a `conflict` instead of touching disk at all,
+    for `FileManager._show_conflict_dialog` to ask about; "keep_both"
+    falls through to the same numbering a same-folder paste already uses;
+    "skip" writes nothing. Claimed atomically on disk (`_copy_entry_auto_
     rename`) rather than picked off a model that may be stale while
-    another job from the same batch is still running. `FileManager.
-    _apply_batch_item` finishes this on the dispatch thread; nothing here
-    touches the model or `self.actions`."""
+    another job from the same batch is still running (#196).
+    `FileManager._apply_batch_item` finishes a plain success on the
+    dispatch thread; nothing here touches the model or `self.actions`."""
     if not node.path.exists():
         return _BatchItem(node, error=f"{node.name} is no longer there")
     stem = node.name if node.is_dir else node.path.stem
     suffix = "" if node.is_dir else node.path.suffix
+    same_folder = parent is node.parent
+    if not same_folder:
+        dest = parent.path / node.name
+        if dest.exists():
+            try:
+                same_file = dest.samefile(node.path)
+            except OSError:
+                same_file = False
+            if not same_file:
+                action = policy.conflict_action
+                if action == "skip":
+                    return _BatchItem(node, skipped=True)
+                if action != "keep_both":
+                    return _BatchItem(node, conflict=ConflictInfo(node, dest, parent, "copy"))
+                # "keep_both": fall through to the auto-rename claim below.
     try:
         new_node = _copy_entry_auto_rename(node, parent, stem, suffix, start=node.name)
     except OSError as exc:
-        return _BatchItem(node, error=f"paste failed: {exc}")
+        return _BatchItem(node, error=f"paste failed: {exc}", os_error=True)
     return _BatchItem(node, new_node=new_node)
 
 
@@ -168,7 +323,10 @@ def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
     entry_auto_rename`). `protected` is `FileManager._protected(node)`,
     read on the dispatch thread before this batch's `Task` is even
     submitted -- a pure read, safe either way, but kept off the worker
-    thread anyway so nothing here needs `self` at all."""
+    thread anyway so nothing here needs `self` at all. Never returns a
+    `conflict` -- a fresh numbered sibling never collides with anything
+    else -- only ever `os_error` for a genuine on-disk failure, #198's own
+    error dialog."""
     if protected:
         return _BatchItem(node, error=f"can't duplicate {node.name or node.path}")
     parent = node.parent
@@ -182,11 +340,11 @@ def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
     try:
         new_node = _copy_entry_auto_rename(node, parent, stem, suffix)
     except OSError as exc:
-        return _BatchItem(node, error=f"duplicate failed: {exc}")
+        return _BatchItem(node, error=f"duplicate failed: {exc}", os_error=True)
     return _BatchItem(node, new_node=new_node)
 
 
-def _plan_move_one(node: Node, parent: Node) -> _BatchItem:
+def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem:
     """The on-disk move half of a Cut-then-Paste for one clipboard entry,
     run off the dispatch thread: a same-device move is a real `Path.
     rename` straight onto `parent` (`moved_in_place=True`, `node` keeps
@@ -195,11 +353,17 @@ def _plan_move_one(node: Node, parent: Node) -> _BatchItem:
     available) it copies first and flags the original (`trash_old`) for
     the Trash instead of deleting it outright (the module doc's own "Safe
     operations only" rule), so a new `Node` is planned instead of the one
-    passed in. An `error` covers a vanished source, a same-name collision
-    at the destination, or an OS failure -- the same three ways `_plan_
-    paste_one` can fail for a plain copy."""
+    passed in. A same-name collision at the destination is #198's own
+    conflict (`_plan_paste_one`'s own doc covers the three-way `policy.
+    conflict_action` split identically); "keep_both" claims a numbered
+    sibling name (`_claim_unique_move_name`, since `Path.rename` has no
+    `_copy_entry_to`-style exclusivity of its own to claim one
+    atomically) instead of `node.name`. `error` still covers a vanished
+    source or a genuine OS failure, same as `_plan_paste_one`."""
     if not node.path.exists():
         return _BatchItem(node, error=f"{node.name} is no longer there")
+    stem = node.name if node.is_dir else node.path.stem
+    suffix = "" if node.is_dir else node.path.suffix
     new_path = parent.path / node.name
     if new_path.exists():
         try:
@@ -207,7 +371,12 @@ def _plan_move_one(node: Node, parent: Node) -> _BatchItem:
         except OSError:
             same_file = False
         if not same_file:
-            return _BatchItem(node, error=f'"{node.name}" already exists')
+            action = policy.conflict_action
+            if action == "skip":
+                return _BatchItem(node, skipped=True)
+            if action != "keep_both":
+                return _BatchItem(node, conflict=ConflictInfo(node, new_path, parent, "move"))
+            new_path = _claim_unique_move_name(node, parent, stem, suffix)
     try:
         same_device = node.path.stat().st_dev == parent.path.stat().st_dev
     except OSError:
@@ -217,12 +386,12 @@ def _plan_move_one(node: Node, parent: Node) -> _BatchItem:
         try:
             node.path.rename(new_path)
         except OSError as exc:
-            return _BatchItem(node, error=f"move failed: {exc}")
+            return _BatchItem(node, error=f"move failed: {exc}", os_error=True)
         return _BatchItem(node, moved_in_place=True, new_path=new_path, target_parent=parent)
     try:
         new_node = _copy_entry_to(node, new_path, parent)
     except OSError as exc:
-        return _BatchItem(node, error=f"move failed: {exc}")
+        return _BatchItem(node, error=f"move failed: {exc}", os_error=True)
     return _BatchItem(node, new_node=new_node, trash_old=old_path)
 
 
@@ -620,44 +789,104 @@ class _OpsMixin:
         the dispatch thread, same as ever: it's one on-disk copy, not a
         batch worth moving off it. For more than one, every node's own
         `_plan_duplicate_one` copy (#196) runs through `self._task_engine`
-        instead, off the dispatch thread; `_finish_duplicate_many` is what
-        actually selects the new copies and records the Undo once that
-        batch comes back done."""
+        instead, off the dispatch thread -- `_run_duplicate_batch` is what
+        actually starts (and, after a Skip/Stop on an error dialog, #198's
+        own resumes) that job."""
         if len(nodes) <= 1:
             self._duplicate(nodes[0] if nodes else None)
             return
         protected = [self._protected(node) for node in nodes]
+        self._run_duplicate_batch(nodes, protected, _DuplicateRun(total=len(nodes)))
+
+    def _run_duplicate_batch(self, nodes: list[Node], protected: list[bool], run: _DuplicateRun) -> None:
+        """Starts one `self._task_engine` job over `nodes` (`_duplicate_
+        many`'s very first call, or `_on_error_button`'s own "Skip" resuming
+        past whatever `nodes[0]` failed on last time -- #198): the worker
+        loop stops the moment an item's own `_plan_duplicate_one` hits a
+        genuine `os_error`, so `_finish_duplicate_batch` can show the error
+        dialog instead of silently skipping it the way #196 always did.
+        `protected` is `nodes`'s own parallel "already known to be
+        protected" list -- sliced in lockstep with `nodes` on every resume,
+        same as `_run_paste_batch`'s own `policy`."""
 
         def work(task: Task, report: Callable[[int, int], None]) -> list[_BatchItem]:
-            items = []
+            items: list[_BatchItem] = []
             for i, (node, is_protected) in enumerate(zip(nodes, protected)):
                 if task.cancel.is_set():
                     break
-                items.append(_plan_duplicate_one(node, is_protected))
+                item = _plan_duplicate_one(node, is_protected)
+                items.append(item)
                 report(i + 1, 0)
+                if item.os_error:
+                    break
             return items
 
         task = self._task_engine.run(self.waker, "Duplicate", work, items_total=len(nodes))
-        task.on_done = self._finish_duplicate_many
+        task.on_done = lambda task: self._finish_duplicate_batch(task, nodes, protected, run)
 
-    def _finish_duplicate_many(self, task: Task) -> None:
-        """`_duplicate_many`'s own batch, on the dispatch thread once its
-        `Task` is done: every item `_apply_batch_item` could land becomes
-        the new selection, and one combined message reports how many did --
-        a node that failed (protected, an OS error) is simply left out of
-        the new selection rather than aborting the rest of the batch, same
-        as before #196."""
+    def _finish_duplicate_batch(
+        self, task: Task, nodes: list[Node], protected: list[bool], run: _DuplicateRun
+    ) -> None:
+        """`_run_duplicate_batch`'s own batch, on the dispatch thread once
+        its `Task` is done. `task.cancel.is_set()` (the Show Tasks
+        overlay's own per-job Cancel, #198) undoes every item this one
+        `Task` actually wrote (`_cleanup_cancelled_items`) rather than
+        keeping it, and ends the whole run right there -- whatever an
+        *earlier* resume already committed to `run.collected` stays, since
+        that part is no longer "partial", it already finished. Otherwise,
+        every item but a trailing `os_error` applies normally
+        (`_apply_batch_item`); that trailing one opens #198's own error
+        dialog instead, and `_finish_duplicate_run` only ever runs once
+        there is nothing left to resume."""
         items: list[_BatchItem] = task.result or []
-        new_nodes = [n for n in (self._apply_batch_item(item) for item in items) if n is not None]
+        if task.cancel.is_set():
+            self._cleanup_cancelled_items(items)
+            self._finish_duplicate_run(run, cancelled=True)
+            return
+        tail = items[-1] if items else None
+        pending_tail = tail is not None and tail.os_error
+        settled = items[:-1] if pending_tail else items
+        for item in settled:
+            node = self._apply_batch_item(item)
+            if node is not None:
+                run.collected.append(node)
+        if pending_tail:
+            remaining_nodes = nodes[len(items) :]
+            remaining_protected = protected[len(items) :]
+            self._pending_error = _PendingError(
+                item=tail,
+                skip=lambda: self._run_duplicate_batch(remaining_nodes, remaining_protected, run),
+                stop=lambda: self._finish_duplicate_run(run),
+            )
+            self._show_error_dialog(self._pending_error)
+            return
+        self._finish_duplicate_run(run)
+
+    def _finish_duplicate_run(self, run: _DuplicateRun, *, cancelled: bool = False) -> None:
+        """The true end of a Duplicate batch (#198) -- only reached once
+        every item in `run`'s own original selection has either applied,
+        failed quietly, or had its own error dialog answered, or the whole
+        run was cancelled. Selects every node it actually produced (#80's
+        own "select what Duplicate/Paste just created" rule) and records
+        one combined Undo for them -- same "one step, not one per row"
+        choice `_trash_many`'s own toast already makes -- unless nothing
+        survived to select at all."""
+        new_nodes = run.collected
         if not new_nodes:
-            return  # `_apply_batch_item` already left its own failure message
+            if cancelled:
+                self.message = "duplicate cancelled"
+            return
         self._set_selection(new_nodes)
-        if len(new_nodes) == task.items_total:
+        if cancelled:
+            self.message = (
+                f"duplicated as {new_nodes[0].name} (cancelled)"
+                if len(new_nodes) == 1
+                else f"duplicated {len(new_nodes)} items (cancelled)"
+            )
+        elif len(new_nodes) == run.total:
             self.message = f"duplicated {len(new_nodes)} items"
         else:
-            self.message = f"duplicated {len(new_nodes)} of {task.items_total} items"
-        # One combined Undo for the whole batch -- same "one step, not one
-        # per row" choice `_trash_many`'s own toast already makes.
+            self.message = f"duplicated {len(new_nodes)} of {run.total} items"
         self._record_undo(
             "Duplicate",
             undo=lambda: self._undo_create_many(new_nodes, "Duplicate"),
@@ -729,19 +958,28 @@ class _OpsMixin:
         thread already planned (#196): every `self.actions`/model-tree
         touch `_plan_paste_one`/`_plan_duplicate_one`/`_plan_move_one`
         deliberately left undone, now safe to make here, on the dispatch
-        thread `_drain_tasks` always calls this from. `item.error` means
-        neither branch below ran; reports it as `self.message` (the same
-        one-line failure `_paste_one`/`_move_one`/`_duplicate_one` used to
-        give inline) and returns `None`. Otherwise mirrors exactly what
-        those methods used to do once their own on-disk work succeeded:
-        `item.moved_in_place` is `_move_one`'s own same-device branch
-        (`node` keeps its identity, same in-model update `_perform_
-        rename` makes); everything else is a fresh `item.new_node`,
-        already parented where it belongs (`_plan_paste_one`/`_plan_
-        duplicate_one`'s own `parent`, or `_plan_move_one`'s cross-device
-        copy) -- `item.trash_old` is that branch's own stale original,
-        sent to the Trash and forgotten only now that the copy is
-        confirmed to have landed."""
+        thread `_drain_tasks`/`_finish_paste_batch`/`_finish_duplicate_
+        batch` always call this from. Never called with `item.conflict`
+        set -- that one routes to `_show_conflict_dialog` instead, before
+        this is ever reached. `item.skipped` (#198's own "Skip", asked
+        once or `_BatchPolicy.conflict_action` already decided) is a
+        deliberate no-op, not a failure: returns `None` same as `item.
+        error` does, but leaves `self.message` alone, since there is
+        nothing wrong to report. `item.error` means neither branch below
+        ran; reports it as `self.message` (the same one-line failure
+        `_paste_one`/`_move_one`/`_duplicate_one` used to give inline) and
+        returns `None`. Otherwise mirrors exactly what those methods used
+        to do once their own on-disk work succeeded: `item.moved_in_place`
+        is `_move_one`'s own same-device branch (`node` keeps its
+        identity, same in-model update `_perform_rename` makes);
+        everything else is a fresh `item.new_node`, already parented where
+        it belongs (`_plan_paste_one`/`_plan_duplicate_one`'s own
+        `parent`, or `_plan_move_one`'s cross-device copy) -- `item.
+        trash_old` is that branch's own stale original, sent to the Trash
+        and forgotten only now that the copy is confirmed to have
+        landed."""
+        if item.skipped:
+            return None
         if item.error is not None:
             self.message = item.error
             return None
@@ -769,8 +1007,8 @@ class _OpsMixin:
         """`TASK_WAKE`: apply every background job (#196) that finished
         since the last drain, on the dispatch thread -- `self._task_engine.
         drain()`'s own tail call. Each `Task.on_done` is one of
-        `_finish_paste`/`_finish_duplicate_many`/`_finish_trash_many`,
-        whichever call started it."""
+        `_finish_paste_batch`/`_finish_duplicate_batch`/`_finish_trash_
+        many`, whichever call started it."""
         for task in self._task_engine.drain():
             if task.on_done is not None:
                 task.on_done(task)
@@ -781,9 +1019,10 @@ class _OpsMixin:
         pending Cut (`self.model.clipboard_cut`) -- a real on-disk move of
         the same set. Both run through `self._task_engine` (#196) rather
         than on this dispatch thread, so this call itself only ever
-        validates the target and starts the job; `_finish_paste` is what
-        actually selects the result and records the Undo, once that job's
-        own `Task` comes back done. A Cut's clipboard still empties only
+        validates the target and starts the job; `_run_paste_batch`/
+        `_finish_paste_run` are what actually select the result and record
+        the Undo, once the batch (and #198's own conflict/error dialogs,
+        if it hits any) is truly done. A Cut's clipboard still empties only
         then -- there is nothing left to paste a second time until the
         move actually lands, unlike a Copy's own clipboard, which a
         repeated Paste reuses on purpose."""
@@ -802,49 +1041,272 @@ class _OpsMixin:
         if parent.load_error:
             self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
             return
+        run = _PasteRun(cut=cut, total=len(nodes))
+        self._run_paste_batch(nodes, parent, run, _BatchPolicy())
+
+    def _run_paste_batch(self, nodes: list[Node], parent: Node, run: _PasteRun, policy: _BatchPolicy) -> None:
+        """Starts one `self._task_engine` job over `nodes` -- `_paste`'s
+        very first call (a fresh `_BatchPolicy`, nothing decided yet), or
+        a conflict/error dialog's own "resume the rest" closure
+        (`_finish_paste_batch`, #198) after settling whatever `nodes[0]`
+        needed asking about last time. The worker loop stops the moment an
+        item's own `_plan_move_one`/`_plan_paste_one` returns a `conflict`
+        with nothing decided (or decided "replace", which still needs the
+        dispatch thread's own `move_to_trash`) or a genuine `os_error`, so
+        `_finish_paste_batch` can show the matching dialog instead of
+        running past it."""
+        cut = run.cut
 
         def work(task: Task, report: Callable[[int, int], None]) -> list[_BatchItem]:
-            items = []
+            items: list[_BatchItem] = []
             for i, node in enumerate(nodes):
                 if task.cancel.is_set():
                     break
-                items.append(_plan_move_one(node, parent) if cut else _plan_paste_one(node, parent))
+                item = _plan_move_one(node, parent, policy) if cut else _plan_paste_one(node, parent, policy)
+                items.append(item)
                 report(i + 1, 0)
+                if item.conflict is not None or item.os_error:
+                    break
             return items
 
         task = self._task_engine.run(self.waker, "Move" if cut else "Paste", work, items_total=len(nodes))
-        task.on_done = lambda task: self._finish_paste(task, cut)
+        task.on_done = lambda task: self._finish_paste_batch(task, nodes, parent, run, policy)
 
-    def _finish_paste(self, task: Task, cut: bool) -> None:
-        """`_paste`'s own batch, on the dispatch thread once its `Task` is
-        done -- the same final step `_paste` used to take inline, before
-        #196 moved the on-disk half of it onto `self._task_engine`."""
+    def _finish_paste_batch(
+        self, task: Task, nodes: list[Node], parent: Node, run: _PasteRun, policy: _BatchPolicy
+    ) -> None:
+        """`_run_paste_batch`'s own batch, on the dispatch thread once its
+        `Task` is done. `task.cancel.is_set()` (the Show Tasks overlay's
+        own per-job Cancel, #198) undoes every item this one `Task`
+        actually wrote (`_cleanup_cancelled_items`) rather than keeping
+        it, and ends the whole run right there -- whatever an *earlier*
+        resume already committed to `run.collected` stays, since that
+        part is no longer "partial", it already finished. Otherwise,
+        every item but a trailing `conflict`/`os_error` applies normally
+        (`_apply_batch_item`); that trailing one opens #198's own
+        conflict or error dialog instead of running past it, and
+        `_finish_paste_run` only ever runs once there is nothing left to
+        resume."""
         items: list[_BatchItem] = task.result or []
-        new_nodes = [n for n in (self._apply_batch_item(item) for item in items) if n is not None]
-        if not new_nodes:
-            return  # `_apply_batch_item` already left its own failure message
-        if cut:
+        if task.cancel.is_set():
+            self._cleanup_cancelled_items(items)
+            self._finish_paste_run(run, cancelled=True)
+            return
+        tail = items[-1] if items else None
+        pending_tail = tail is not None and (tail.conflict is not None or tail.os_error)
+        settled = items[:-1] if pending_tail else items
+        for item in settled:
+            node = self._apply_batch_item(item)
+            if node is not None:
+                run.collected.append(node)
+        if not pending_tail:
+            self._finish_paste_run(run)
+            return
+        remaining = nodes[len(items) :]
+
+        def resume(next_policy: _BatchPolicy) -> None:
+            self._run_paste_batch(remaining, parent, run, next_policy)
+
+        if tail.conflict is not None:
+
+            def settled(node: Node | None) -> None:
+                if node is not None:
+                    run.collected.append(node)
+                resume(policy)
+
+            def settle(action: str, apply_to_all: bool) -> None:
+                if apply_to_all:
+                    policy.conflict_action = action
+                self._apply_conflict_action(action, tail.conflict, cut=run.cut, on_done=settled)
+
+            self._pending_conflict = _PendingConflict(
+                info=tail.conflict,
+                settle=settle,
+                stop=lambda: self._finish_paste_run(run),
+            )
+            self._show_conflict_dialog(self._pending_conflict)
+        else:
+            self._pending_error = _PendingError(
+                item=tail,
+                skip=lambda: resume(policy),
+                stop=lambda: self._finish_paste_run(run),
+            )
+            self._show_error_dialog(self._pending_error)
+
+    def _finish_paste_run(self, run: _PasteRun, *, cancelled: bool = False) -> None:
+        """The true end of a Paste/Move batch (#198) -- only reached once
+        every item in `run`'s own original clipboard has either applied,
+        failed quietly, or had its own conflict/error dialog answered, or
+        the whole run was cancelled. Selects every node it actually
+        produced (#80's own "select what Paste/Duplicate just created"
+        rule) and records one combined Undo for a Copy's own Paste --
+        never for a Move: unlike a paste's own fresh copies, a moved item
+        can lose its original `Node` identity (`_plan_move_one`'s own
+        cross-device copy-then-trash branch), so there is no single
+        closure that reverses every item in the batch the same way. A
+        Cut's clipboard empties regardless of how the run ended -- there
+        is nothing left to paste a second time once any of it has moved."""
+        new_nodes = run.collected
+        if run.cut:
             self._clipboard = []
             self.model.clipboard_cut = False
+        if not new_nodes:
+            if cancelled:
+                self.message = "cancelled"
+            return
+        verb = "moved" if run.cut else "pasted"
         if len(new_nodes) == 1:
             self._set_selected_file(new_nodes[0])
-            self.message = f"moved {new_nodes[0].name}" if cut else f"pasted {new_nodes[0].name}"
+            self.message = f"{verb} {new_nodes[0].name}"
         else:
             self._set_selection(new_nodes)
-            self.message = f"moved {len(new_nodes)} items" if cut else f"pasted {len(new_nodes)} items"
-        if not cut:
-            # One combined Undo for the whole paste -- same "one step"
-            # choice `_finish_duplicate_many` makes for its own batch. A
-            # moved batch pushes no `UndoEntry`: unlike a paste's own
-            # copies, a moved item can lose its original `Node` identity
-            # (`_plan_move_one`'s own cross-device copy-then-trash branch),
-            # so there is no single closure that reverses every item in
-            # the batch the same way.
+            self.message = f"{verb} {len(new_nodes)} items"
+        if cancelled:
+            self.message += " (cancelled)"
+        elif len(new_nodes) != run.total:
+            self.message += f" ({len(new_nodes)} of {run.total})"
+        if not run.cut:
             self._record_undo(
                 "Paste",
                 undo=lambda: self._undo_create_many(new_nodes, "Paste"),
                 redo=lambda: self._redo_create_many(new_nodes, "Paste"),
             )
+
+    def _cleanup_cancelled_items(self, items: list[_BatchItem]) -> None:
+        """Cancel removes whatever partial file/folder the job had already
+        written (#198): every item this one `Task` actually produced,
+        undone -- trashed, never hard-deleted (the module doc's own "Safe
+        operations only" rule) -- rather than left behind or added to the
+        model. None of these were ever handed to `_apply_batch_item`, so
+        the model/`Node` state they'd have touched was never mutated in
+        the first place; this only ever touches disk. `item.trash_old`
+        (a cancelled cross-device Move) trashes the fresh copy and leaves
+        the original exactly where it always was -- the opposite of what
+        a completed Move would do, since this one never completed.
+        `item.conflict`/`error`/`skipped` wrote nothing, so there is
+        nothing to undo for any of them."""
+        for item in items:
+            if item.new_node is not None:
+                self.actions.move_to_trash(str(item.new_node.path))
+            elif item.moved_in_place and item.new_path is not None:
+                try:
+                    item.new_path.rename(item.source.path)
+                except OSError as exc:
+                    self.message = f"couldn't undo move: {exc}"
+
+    # --- Conflict dialog (#198) ---------------------------------------------
+    #
+    # `_show_conflict_dialog`/`_on_conflict_button`/`_on_conflict_mnemonic`
+    # (the `message_dialog` payload/button-id side) stay on `FileManager`
+    # in `app.py`, same as every other dialog this app shows -- the
+    # module doc's own "stays in app.py" convention (`views/overlays.py`'s
+    # doc). This module's own half is everything that can run with no
+    # `self.actions` at all.
+
+    def _apply_conflict_action(
+        self, action: str, info: ConflictInfo, *, cut: bool, on_done: Callable[[Node | None], None]
+    ) -> None:
+        """Resolves one conflict dialog's own answer and calls `on_done`
+        with whatever `Node` it produced (or `None` for "Skip", or a
+        failure). "Skip" and "Keep Both" (which never calls `self.
+        actions` at all) answer `on_done` immediately, inline on the
+        dispatch thread -- a single item, same "fine straight here, not
+        through `self._task_engine`" call `_duplicate_one`/`_new_folder`
+        already make for their own single-item disk ops. "Replace" can't:
+        `self.actions.move_to_trash` is queued (`app.py`'s own module doc
+        on the deferred-action handle), not run until `step()` drains
+        that queue right after *this* dispatch returns -- landing the new
+        copy at `info.dest` in this same call would race that drain, so
+        this only queues the trash and hands off to `_begin_replace`,
+        which answers `on_done` later instead, once a `REPLACE_WAKE` it
+        posts has forced the extra dispatch that drain needed."""
+        if action == "skip":
+            on_done(None)
+            return
+        if action == "replace":
+            self._begin_replace(info, cut=cut, on_done=on_done)
+            return
+        item = self._do_conflict_copy_or_move(info.node, None, info.parent, cut=cut)
+        if item.error is not None:
+            self.message = item.error
+            on_done(None)
+            return
+        on_done(self._apply_batch_item(item))
+
+    def _begin_replace(self, info: ConflictInfo, *, cut: bool, on_done: Callable[[Node | None], None]) -> None:
+        """The "Replace" half `_apply_conflict_action` can't run inline
+        (that method's own doc covers why): queues `move_to_trash(info.
+        dest)`, remembers `on_done` on `self._pending_replace` (one slot --
+        only ever one conflict dialog open at a time, same story `self.
+        _pending_conflict` itself already tells), and posts `REPLACE_WAKE`
+        so the next `step()` delivers a real event for `FileManager.
+        _drain_replace` to run `_finish_replace_copy` from -- by which
+        point the trash this queued has already landed, the same "posted
+        wake forces the next dispatch" dance `tasks.TaskEngine`'s own
+        `TASK_WAKE` already uses for the identical "disk effect, then
+        something that must run after it" shape."""
+        self.actions.move_to_trash(str(info.dest))
+        self._pending_replace = lambda: on_done(self._finish_replace_copy(info, cut=cut))
+        self.waker.post(REPLACE_WAKE)
+
+    def _finish_replace_copy(self, info: ConflictInfo, *, cut: bool) -> Node | None:
+        """`FileManager._drain_replace`'s own tail call, once `REPLACE_
+        WAKE` is delivered: the trash `_begin_replace` queued has by now
+        actually run, so landing `info.node` at the exact path it cleared
+        is safe. Reuses `_plan_move_one`/`_plan_paste_one`'s own shape
+        (`_do_conflict_copy_or_move` builds a `_BatchItem`) so `_apply_
+        batch_item` finishes the in-model half identically to a batch
+        item that never needed asking."""
+        item = self._do_conflict_copy_or_move(info.node, info.dest, info.parent, cut=cut)
+        if item.error is not None:
+            self.message = item.error
+            return None
+        return self._apply_batch_item(item)
+
+    def _do_conflict_copy_or_move(self, node: Node, dest: Path | None, parent: Node, *, cut: bool) -> _BatchItem:
+        """The real on-disk half of `_apply_conflict_action`: `dest` is
+        `None` for "Keep Both" (claims its own numbered sibling, same
+        claim `_plan_paste_one`/`_plan_move_one` make for every other
+        "keep_both" conflict in the same batch) or the conflicting path
+        itself for "Replace" (already cleared by `move_to_trash` a moment
+        earlier). Returns a `_BatchItem` in exactly the shape `_plan_
+        move_one`/`_plan_paste_one` would have, for `_apply_conflict_
+        action` to hand straight to `_apply_batch_item`."""
+        stem = node.name if node.is_dir else node.path.stem
+        suffix = "" if node.is_dir else node.path.suffix
+        if not cut:
+            try:
+                new_node = (
+                    _copy_entry_to(node, dest, parent)
+                    if dest is not None
+                    else _copy_entry_auto_rename(node, parent, stem, suffix)
+                )
+            except OSError as exc:
+                return _BatchItem(node, error=f"paste failed: {exc}")
+            return _BatchItem(node, new_node=new_node)
+        target = dest if dest is not None else _claim_unique_move_name(node, parent, stem, suffix)
+        try:
+            same_device = node.path.stat().st_dev == parent.path.stat().st_dev
+        except OSError:
+            same_device = False
+        old_path = node.path
+        if same_device:
+            try:
+                node.path.rename(target)
+            except OSError as exc:
+                return _BatchItem(node, error=f"move failed: {exc}")
+            return _BatchItem(node, moved_in_place=True, new_path=target, target_parent=parent)
+        try:
+            new_node = _copy_entry_to(node, target, parent)
+        except OSError as exc:
+            return _BatchItem(node, error=f"move failed: {exc}")
+        return _BatchItem(node, new_node=new_node, trash_old=old_path)
+
+    # --- Error dialog (#198) ------------------------------------------------
+    #
+    # `_show_error_dialog`/`_on_error_button` are on `FileManager` in
+    # `app.py` too -- the conflict dialog's own doc, just above, gives the
+    # full reason.
 
     def _on_toast_action(self, action_id: str) -> None:
         """An action button on a toast was clicked: `undo` runs the same
