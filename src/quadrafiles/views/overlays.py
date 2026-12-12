@@ -1,6 +1,6 @@
 """Payload builders behind an overlay: a context menu's items (and its
-"Tags" submenu, reused standalone for Get Info's own tag picker) and a
-hover tooltip's text.
+"Tags" submenu, reused standalone for Get Info's own tag picker), a
+hover tooltip's text, and the Show Tasks overlay's own job list (#197).
 
 None of these decide *when* to show an overlay -- that is still
 `FileManager`'s own job (`_request_context_menu`, `_open_tag_picker`,
@@ -26,6 +26,7 @@ from __future__ import annotations
 from ..fmt import human_mtime, human_size
 from ..fs import Node
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
+from ..tasks import progress_summary
 from ..theme import _styled_text
 
 
@@ -37,6 +38,30 @@ def tooltip_payload(widget_id: str, node: Node) -> dict:
     if not node.is_dir:
         lines.append(f"{human_size(node.size_bytes)} · {human_mtime(node.mtime)}")
     return {"id": widget_id, "text": "\n".join(lines)}
+
+
+def tasks_overlay_items(fm) -> list[dict]:
+    """Show Tasks (#197): one `ContextMenuItem` per job still running in
+    `fm._task_engine`, each naming the job (`Task.label` -- "Copy",
+    "Move", "Duplicate", "Move to Trash") with its own `tasks.
+    progress_summary` as a right-aligned `detail`. The whole row is its
+    own Cancel -- clicking it fires `"cancel_task:<id>"`
+    (`FileManager._on_menu_item` -> `_cancel_task`, which sets `Task.
+    cancel`, Child 1's own cancel hook) -- the same "the row itself is
+    the action" shape every other context-menu item in this module
+    already uses, rather than a second clickable zone a `ContextMenuItem`
+    has no field for. `id(task)` stands in for a stable id: a `Task`
+    carries none of its own, and this list is rebuilt fresh from
+    `TaskEngine.running()` every time the overlay opens, so nothing here
+    needs one to survive longer than that."""
+    return [
+        {
+            "id": f"cancel_task:{id(task)}",
+            "label": _styled_text(f"Cancel {task.label}"),
+            "detail": _styled_text(progress_summary(task)),
+        }
+        for task in fm._task_engine.running()
+    ]
 
 
 def tag_menu_items(fm, node: Node) -> list[dict]:
