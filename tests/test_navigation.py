@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import activate_child, double_click, find_row, row_id
-from quadrafiles import FileManager, keymap
+from quadrafiles import FileManager, keymap, ops
 from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
 from quadrafiles.views import chrome
 
@@ -113,8 +113,14 @@ def test_super_backspace_trashes_on_a_simulated_macos_host(sample_tree, monkeypa
     Backspace, not the forward-Delete `fm:accel:delete` also registers --
     Finder's own Move to Trash chord is Cmd-Backspace (`fm:accel:trash_mac`),
     so that's what must fire the delete-confirm dialog on a mac-native
-    build, simulated the same way the Cmd-Up/Cmd-[ test above is."""
+    build, simulated the same way the Cmd-Up/Cmd-[ test above is.
+    `SKIP_DELETE_CONFIRM` (#91) is about *this host's* own Undo capability,
+    not the simulated mac keymap above -- this suite's own host already
+    skips the dialog, so force it back on to keep testing the chord's own
+    `fm:accel:trash_mac` -> confirm dialog pipeline, the real behavior on
+    an actual Mac today."""
     monkeypatch.setattr(keymap, "_NATIVE_BACKEND", "macos")
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", False)
     fm = FileManager(sample_tree, width=160, height=30)
     fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": row_id(fm, "alpha")}}]})  # select alpha
 

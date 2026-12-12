@@ -7,7 +7,7 @@ session's pump performs per event, deferred-action drain included (see
 import pytest
 from conftest import activate_child as _activate_child
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, ops
 from quadrafiles.app import (
     DELETE_KEY,
     DOWN_KEY,
@@ -24,6 +24,16 @@ needs_undo = pytest.mark.skipif(
 )
 
 
+def _force_delete_confirm(monkeypatch) -> None:
+    """Simulates the still-confirming host (real macOS, until #3096 lands):
+    `SKIP_DELETE_CONFIRM` already reads `True` on this suite's own host
+    (Linux/Windows both trust the Undo toast, `ops.py`'s own doc), so a
+    test of the confirm dialog itself has to force it back off, the same
+    `monkeypatch.setattr(ops, ...)` convention `UNDO_SUPPORTED` already
+    uses for its own mac-only tests."""
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", False)
+
+
 def _open_root_tab(fm: FileManager) -> None:
     """Open the root folder as a details tab (cursor starts there)."""
     fm.step(_key_event(ENTER_KEY))
@@ -38,7 +48,32 @@ def test_selecting_and_opening_a_file_queues_open_path_without_raising(sample_tr
     assert fm.actions.opened == [str(sample_tree / "readme.txt")]
 
 
-def test_delete_confirm_flow_removes_file_and_shows_undo_toast(sample_tree):
+def test_delete_trashes_immediately_and_shows_undo_toast(sample_tree):
+    """`SKIP_DELETE_CONFIRM` (#91): on this suite's own host (Linux/Windows,
+    `UNDO_SUPPORTED`) Delete trusts the Undo toast instead of asking first
+    -- one keypress, no dialog at all."""
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+
+    fm.step(_key_event(DELETE_KEY))
+
+    listing = [c.name for c in fm.open[fm.active_tab].children]
+    assert "readme.txt" not in listing, f"file node still in the listing: {listing}"
+    assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
+
+    toast_screen = fm.app.screen()
+    assert "Move to Trash" not in toast_screen, "no confirm dialog should ever have shown"
+    assert "Moved to Trash" in toast_screen
+    # The Undo affordance is offered exactly where a restore can work.
+    assert ("Undo" in toast_screen) == UNDO_SUPPORTED
+
+
+def test_delete_confirm_flow_removes_file_and_shows_undo_toast(monkeypatch, sample_tree):
+    """The still-confirming host's own flow (#91: real macOS, until #3096
+    lands) -- `_force_delete_confirm` simulates it here since this suite's
+    own host already skips the dialog (the test just above)."""
+    _force_delete_confirm(monkeypatch)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
@@ -47,7 +82,7 @@ def test_delete_confirm_flow_removes_file_and_shows_undo_toast(sample_tree):
     dialog_screen = fm.app.screen()
     assert "Move to Trash" in dialog_screen
     assert "readme.txt" in dialog_screen
-    assert "Cancel" in dialog_screen and "Delete" in dialog_screen
+    assert "Cancel" in dialog_screen and "Move to Trash" in dialog_screen
 
     # The dialog's default button is "Delete"; Enter confirms it.
     fm.step(_key_event(ENTER_KEY))
@@ -62,12 +97,13 @@ def test_delete_confirm_flow_removes_file_and_shows_undo_toast(sample_tree):
     assert ("Undo" in toast_screen) == UNDO_SUPPORTED
 
 
-def test_delete_dialog_button_spec_carries_a_danger_variant_matching_its_own_label(sample_tree):
+def test_delete_dialog_button_spec_carries_a_danger_variant_matching_its_own_label(monkeypatch, sample_tree):
     """The confirm dialog's `delete` button spec (`_request_delete`'s own
     doc) must keep `spec["label"]` equal to the button's own `label` --
     the label-drift this guards against -- and carry the `Danger` variant
     the TUI (and, per `message_dialog_options_from_buttons`, now the
     engine generally) can paint it with."""
+    _force_delete_confirm(monkeypatch)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
@@ -90,7 +126,8 @@ def test_delete_dialog_button_spec_carries_a_danger_variant_matching_its_own_lab
     assert delete_button["spec"]["variant"] == "Danger"
 
 
-def test_delete_cancel_keeps_the_file(sample_tree):
+def test_delete_cancel_keeps_the_file(monkeypatch, sample_tree):
+    _force_delete_confirm(monkeypatch)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
@@ -142,12 +179,16 @@ def test_context_menu_open_and_reveal_do_not_raise(sample_tree):
     assert "Reveal" not in fm.app.screen()
 
 
-def test_actions_land_without_python_driving_the_flush(sample_tree):
+def test_actions_land_without_python_driving_the_flush(monkeypatch, sample_tree):
     """The real-backend path. `run_tui` owns the app for its whole run and
     never gives top-level Python a turn between events, so the whole
     delete flow has to work with nothing but `QuiApp`'s own push/dispatch pump
     running -- no `FileManager` code in between. Driven here through
-    `fm.app` directly, deliberately bypassing `FileManager.step`."""
+    `fm.app` directly, deliberately bypassing `FileManager.step`.
+    `_force_delete_confirm` keeps this exercising the dialog's own
+    queue-after-handler-returns path -- the thing this test is actually
+    about -- now that this suite's own host skips it by default."""
+    _force_delete_confirm(monkeypatch)
     fm = FileManager(sample_tree)
 
     def pump(event: dict) -> None:
@@ -161,7 +202,7 @@ def test_actions_land_without_python_driving_the_flush(sample_tree):
     pump(_key_event(DELETE_KEY))
     screen = fm.app.screen()
     assert "Move to Trash" in screen, f"dialog never reached the screen:\n{screen}"
-    assert "Cancel" in screen and "Delete" in screen
+    assert "Cancel" in screen and "Move to Trash" in screen
 
     pump(_key_event(ENTER_KEY))  # confirm
     assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
@@ -227,10 +268,15 @@ def test_a_second_undo_click_is_refused_rather_than_failing_in_the_pump(sample_t
     assert "nothing left to undo" in fm.app.screen()
 
 
-def test_trashing_a_vanished_file_is_reported_not_raised(sample_tree):
+def test_trashing_a_vanished_file_is_reported_not_raised(monkeypatch, sample_tree):
     """The confirm dialog is modal but the filesystem is not: the file can be
     gone by the time Delete is pressed. Trashing a missing path fails inside
-    the pump, where nothing can catch it, so it must never be queued."""
+    the pump, where nothing can catch it, so it must never be queued.
+    `_force_delete_confirm`: the window this races is the dialog's own
+    "open while the user does something else" one -- on this suite's own
+    host, Delete now lands immediately with no such window (the plain
+    existence check `_trash` already makes inline covers that case)."""
+    _force_delete_confirm(monkeypatch)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")

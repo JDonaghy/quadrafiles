@@ -8,7 +8,7 @@ from conftest import activate_child as _activate_child
 
 from quadraui import InvalidDescriptorError
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, ops
 from quadrafiles.app import DELETE_KEY, DOWN_KEY, ENTER_KEY, QuiApp, _key_event
 
 F2_KEY = {"Named": {"F": 2}}
@@ -279,10 +279,14 @@ def test_body_padding_shifts_the_trees_own_border_right_on_tui(tmp_path):
 # --- overlay guard --------------------------------------------------------
 
 
-def test_delete_and_f2_accelerators_are_dropped_while_the_confirm_dialog_is_open(sample_tree):
+def test_delete_and_f2_accelerators_are_dropped_while_the_confirm_dialog_is_open(sample_tree, monkeypatch):
     """Pressing `Delete` again while the trash-confirm dialog is already up
     must not overwrite `_delete_target` and queue a second dialog; `F2`
-    must not open a rename box behind it either."""
+    must not open a rename box behind it either. `SKIP_DELETE_CONFIRM`
+    (#91) already skips the dialog outright on this suite's own host --
+    force it back on, the only way left to reach the guard this test is
+    actually about."""
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", False)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")

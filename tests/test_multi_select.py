@@ -20,7 +20,7 @@ unaffected."""
 import pytest
 from conftest import let_double_click_window_pass, pointer, settle_tasks
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, ops
 from quadrafiles.app import DELETE_KEY, DOWN_KEY, MENU_KEY, UNDO_SUPPORTED, _key_event
 from quadraui.testing import Harness
 
@@ -171,7 +171,11 @@ def test_copy_then_paste_pastes_every_selected_item(sample_tree, h):
     assert (sample_tree / "beta" / "readme.txt").exists()
 
 
-def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(sample_tree, h):
+def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(monkeypatch, sample_tree, h):
+    # `SKIP_DELETE_CONFIRM` (#91): this suite's own host already trusts the
+    # Undo toast -- force the still-confirming (real macOS) path back on so
+    # this test keeps covering the confirm dialog's own multi-item wording.
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", False)
     fm = FileManager(sample_tree, width=120, height=30)
     ui = h(fm)
     _click(ui, "beta")
