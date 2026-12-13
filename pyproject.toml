@@ -23,6 +23,12 @@ keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
 # built from source with the `gtk` feature).
+# Still pinned to 0.17.0, not bumped for #94 (real OS file icons/thumbnails):
+# `icon_for_path`/`thumbnail_for_path` aren't in 0.17.0 or any later release
+# yet (quadrauiJDonaghy/quadraui#3103) -- `src/quadrafiles/icons.py` probes
+# for them (same `hasattr` convention `ops.py`'s own module comment
+# describes for #92/quadraui#3097), so this pin moves the moment a release
+# has both.
 dependencies = [
     "quadraui==0.17.0",
 ]
