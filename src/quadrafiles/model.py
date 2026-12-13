@@ -10,10 +10,10 @@ so `ops.py` and every other call site keep working unchanged -- this issue
 only relocates the storage, it does not touch behaviour.
 
 Left out, staying plain `FileManager` attributes: the pending-modal targets
-(`_delete_target`, `_menu_target`, `_get_info_target` -- the eventual MVU
-port turns these into overlay-callback closures, not model fields) and
-"infrastructure" state that isn't part of the render/handle loop's own
-state -- viewport metrics, hot-reload, fs-watch, tags, native chrome."""
+(`_delete_target`, `_menu_target` -- the eventual MVU port turns these into
+overlay-callback closures, not model fields) and "infrastructure" state
+that isn't part of the render/handle loop's own state -- viewport metrics,
+hot-reload, fs-watch, tags, native chrome."""
 
 from __future__ import annotations
 
@@ -88,6 +88,17 @@ class Model:
     # go stale (an Escape/outside-click dismiss the engine never reports
     # back).
     quick_look_open: bool = False
+
+    # Get Info/Properties panel (#209): whether the non-modal panel docked
+    # in the preview column is up right now. Unlike `quick_look_open`'s own
+    # overlay, this panel's content is never cached the way `preview_leaf`
+    # is either -- `views.info.info_pane` rebuilds it straight from
+    # whichever node(s) `FileManager._selection_candidates()` reports every
+    # frame, so the panel "follows" the selection with no extra bookkeeping
+    # beyond this one open/closed bit. Not persisted across a restart
+    # (`settings.Settings` has no field for it) -- same "transient, not a
+    # layout ratio" story `quick_look_open` already tells.
+    info_panel_open: bool = False
 
     # Layout ratios/visibility -- all four persist across a restart (#83,
     # `settings.Settings`/`FileManager._sync_settings_snapshot`). Sidebar
