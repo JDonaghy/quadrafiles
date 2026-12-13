@@ -1,0 +1,310 @@
+"""Get Info / Properties (#209): a non-modal panel docked in the preview
+column, replacing the old modal `message_dialog` Get Info
+(`FileManager._request_get_info`/`_request_get_info_many`, before this
+issue). Titled "Info" on macOS, "Properties" elsewhere -- `info_panel_title`
+is the one platform branch this module needs; everything else runs
+identically on every backend, same as every other view module here.
+
+Unlike the modal dialog it replaces, this panel never steals real engine
+focus (no `set_focus(_NO_FOCUS_ID)` anywhere in here, unlike the dialog's
+own doc) -- it's an ordinary `Column` of non-interactive leaves (a
+`StatusBar` header/tags row, a `text_display` body) sitting in the detail
+split's second pane, the exact same "the details grid keeps real focus the
+whole time" story `preview_pane` already tells for the ordinary file
+preview. `app.py`'s own `_render` swaps this pane in for `details.
+preview_pane` whenever `FileManager.info_panel_open` is set, regardless of
+`preview_visible` -- Get Info docks into that same column rather than
+opening a second split of its own.
+
+"Follows the current selection" (the issue's own phrase) means exactly
+that: `info_pane` below reads `fm._selection_candidates()` itself, every
+frame, rather than remembering whichever node(s) were selected when the
+panel was opened -- there is no stored "info target" the way the old
+dialog's own `_get_info_target` was (that field only ever existed to
+thread a *single* node through to the dialog's "Tags…" button once it
+resolved; this panel's own "Tags…" segment reads the live node directly,
+with no dialog resolution step to survive in between).
+
+`fm` is a live `FileManager` instance, duck-typed rather than imported --
+the convention every other `views/*.py` module here already follows."""
+
+from __future__ import annotations
+
+import sys
+import textwrap
+from pathlib import Path
+from stat import filemode
+
+from quadraui.app import Column, Node, StatusBar
+
+from .. import preview_content
+from ..fmt import human_kind, human_mtime, human_size
+from ..fs import Node as FsNode
+from ..theme import _styled_text
+from . import chrome, details
+
+try:  # Windows has neither module; `_owner_group` degrades to nothing
+    import grp
+    import pwd
+except ImportError:  # pragma: no cover -- exercised on Windows only
+    grp = None  # type: ignore[assignment]
+    pwd = None  # type: ignore[assignment]
+
+INFO_PANEL_CLOSE_ACTION = "fm:info:close"
+INFO_PANEL_TAGS_ACTION = "fm:info:tags"
+INFO_PANEL_HEADER_ID = "fm:info_header"
+INFO_PANEL_CONTENT_ID = "fm:info_content"
+INFO_PANEL_TAGS_ROW_ID = "fm:info_tags_row"
+
+# "Where: " -- wrapped continuation lines line up under the value rather
+# than the label, the same convention a man page's own hanging indent uses.
+_WHERE_LABEL = "Where: "
+
+
+def info_panel_title() -> str:
+    """"Info" on macOS, "Properties" everywhere else -- the panel's own
+    title segment, Finder's own naming split for the same read-only
+    summary (Explorer/Nautilus/Files call theirs "Properties")."""
+    return "Info" if sys.platform == "darwin" else "Properties"
+
+
+def _owner_group(st) -> str | None:
+    """`"<owner>:<group>"` for `st`'s `st_uid`/`st_gid`, or `None` on a
+    platform with no `pwd`/`grp` (Windows) or an id that no longer
+    resolves to a name (the owning account was deleted after the file was
+    created -- rare, but `KeyError` rather than crash either way)."""
+    if pwd is None or grp is None:
+        return None
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+        group = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        return None
+    return f"{owner}:{group}"
+
+
+def _permissions_line(st) -> str:
+    """"Permissions: rwxr-xr-x" (owner/group/other, no leading file-type
+    character -- the issue's own "as rwx" wording, unlike the old dialog's
+    `filemode(st.st_mode)` which kept that leading char), plus
+    "(owner:group)" wherever `_owner_group` can resolve one."""
+    rwx = filemode(st.st_mode)[1:]
+    owner_group = _owner_group(st)
+    return f"Permissions: {rwx} ({owner_group})" if owner_group else f"Permissions: {rwx}"
+
+
+def _where_lines(where: Path, *, width: int) -> list[str]:
+    """"Where: <path>" wrapped to `width` columns instead of cut off (the
+    issue's own ask) -- continuation lines indented under the path itself,
+    not the label, via `textwrap.wrap`'s own `subsequent_indent`.
+    `break_long_words`/`break_on_hyphens` both default `True`/`True` in
+    `textwrap`, which would otherwise chop a long name mid-word in an
+    unhelpful place (a path has no hyphenation convention at all); turned
+    off here the same way a code-line wrap would want."""
+    text = f"{_WHERE_LABEL}{where}"
+    wrapped = textwrap.wrap(
+        text,
+        width=max(len(_WHERE_LABEL) + 4, width),
+        subsequent_indent=" " * len(_WHERE_LABEL),
+        break_long_words=True,
+        break_on_hyphens=False,
+    )
+    return wrapped or [text]
+
+
+def single_node_lines(fm, node: FsNode, *, width: int) -> list[str]:
+    """Kind/Size-or-item-count/Modified/Created/Where(wrapped)/Permissions
+    for one `node` -- the exact vocabulary the old modal dialog
+    (`FileManager._request_get_info`) used, reused rather than redesigned.
+    A folder's own count comes from `preview_content.folder_listing`
+    (a detached, memoized shallow scan) rather than `ensure_loaded`
+    mutating `node.children` into the live model: the panel re-reads this
+    every frame as the selection moves, and `ensure_loaded`'s own one-shot
+    "load once, keep whatever filter it loaded under" contract is not what
+    a value recomputed every frame wants (see that function's own doc).
+    `[]` plus a short placeholder on a `stat()` failure (the selected
+    file/folder vanished between selection and render) rather than
+    raising -- same "report, don't crash" rule every other call site in
+    this app already follows for a vanished node."""
+    try:
+        st = node.path.stat()
+    except OSError:
+        return [f"Kind: {human_kind(node.name, node.is_dir)}", "No longer on disk"]
+    if node.is_dir:
+        count = len(preview_content.folder_listing(node, show_hidden=fm.show_hidden))
+        size_line = f"Contains: {count} items"
+    else:
+        size_line = f"Size: {human_size(st.st_size)}"
+    where = node.parent.path if node.parent is not None else node.path.parent
+    created = getattr(st, "st_birthtime", st.st_ctime)
+    lines = [
+        f"Kind: {human_kind(node.name, node.is_dir)}",
+        size_line,
+        f"Modified: {human_mtime(st.st_mtime)}",
+        f"Created: {human_mtime(created)}",
+    ]
+    lines.extend(_where_lines(where, width=width))
+    lines.append(_permissions_line(st))
+    return lines
+
+
+def multi_node_lines(nodes: list[FsNode]) -> list[str]:
+    """Kind (file/folder counts)/Size for a multi-selection -- the old
+    modal dialog's own `_request_get_info_many` aggregate, unchanged: a
+    folder's own contents aren't walked into the total (recursive sizing
+    is #210's own scope, not this one), and a node that no longer stats
+    (deleted out from under the selection) is counted separately rather
+    than silently dropped."""
+    total_size = 0
+    dirs = files = missing = 0
+    for node in nodes:
+        try:
+            st = node.path.stat()
+        except OSError:
+            missing += 1
+            continue
+        if node.is_dir:
+            dirs += 1
+        else:
+            files += 1
+            total_size += st.st_size
+    kind_bits = []
+    if files:
+        kind_bits.append(f"{files} file{'s' if files != 1 else ''}")
+    if dirs:
+        kind_bits.append(f"{dirs} folder{'s' if dirs != 1 else ''}")
+    lines = [
+        f"Kind: {', '.join(kind_bits) or '0 items'}",
+        f"Size: {human_size(total_size)}" + (" (folders not counted)" if dirs else ""),
+    ]
+    if missing:
+        lines.append(f"{missing} item{'s' if missing != 1 else ''} no longer there")
+    return lines
+
+
+def _cap_lines(lines: list[str], capacity: int) -> list[str]:
+    """`lines` capped to `capacity` rows, trading the last kept row for a
+    "truncated" marker when there's more than that to show -- the same
+    convention `preview_content._cap_rows` uses for a folder listing/
+    archive entry list, just over plain strings instead of already-styled
+    rows (this module styles each line itself, in `_content_leaf`)."""
+    capacity = max(1, capacity)
+    if len(lines) <= capacity:
+        return lines
+    if capacity == 1:
+        return lines[:1]
+    return lines[: capacity - 1] + ["… (truncated)"]
+
+
+def _content_capacity(fm, *, has_tags_row: bool) -> int:
+    """How many body rows the panel's `text_display` gets: the shared row
+    band `fm._tree_capacity()` measures, less the header row and (if
+    shown) the Tags… row -- both fixed-size `Column` children, which
+    (unlike a `Split`) reserve no extra divider row of their own
+    (`details.details_pane`'s own doc on why every chrome bar here moved
+    onto a `Column` for exactly this reason)."""
+    total_rows = max(3.0, float(fm._tree_capacity()))
+    reserved = 2 if has_tags_row else 1
+    return max(1, int(total_rows) - reserved)
+
+
+def _content_leaf(lines: list[str]) -> dict:
+    """The panel's read-only body: one styled line per string in `lines`,
+    via the same raw `text_display` shape `details.preview_leaf`'s own
+    non-image branch uses (`TextDisplay`'s own node builder has no field
+    for `auto_scroll`/`scroll_offset`, pinned to the head rather than its
+    default tail-follow -- that module's own doc)."""
+    return {
+        "id": INFO_PANEL_CONTENT_ID,
+        "text_display": {
+            "id": INFO_PANEL_CONTENT_ID,
+            "lines": [_styled_text(line) for line in lines],
+            "auto_scroll": False,
+            "scroll_offset": 0,
+        },
+    }
+
+
+def _header_leaf(fm, *, title_text: str) -> Node:
+    """The panel's one-line header: the panel's own title ("Info"/
+    "Properties", bold) and the selected name (or "<N> items") as left
+    segments, a close (×) control as the lone right segment -- the same
+    `StatusBar`-with-an-`action_id`-segment shape `details.
+    preview_header_leaf` already uses for its own close control, reused
+    rather than reinvented."""
+    left_segments = [
+        chrome._segment(fm, f" {info_panel_title()} ", bold=True),
+        chrome._segment(fm, f" {title_text} "),
+    ]
+    right_segments = [chrome._segment(fm, " × ", action_id=INFO_PANEL_CLOSE_ACTION)]
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == INFO_PANEL_CLOSE_ACTION:
+            fm.info_panel_open = False
+        # Claimed by `App._dispatch` ahead of `fm._handle` (same reasoning
+        # `details.preview_header_leaf`'s own `on_segment_click` gives) --
+        # run the same post-dispatch work `_handle` would have.
+        fm._after_event()
+
+    return StatusBar(
+        left_segments, right_segments, id=INFO_PANEL_HEADER_ID, on_segment_click=on_segment_click
+    )
+
+
+def _tags_leaf(fm, node: FsNode) -> Node:
+    """The panel's own "Tags…" row (macOS only, gated by `fm._tags_supported`
+    the same way the old dialog's own button was): a single clickable
+    segment that reuses `FileManager._open_tag_picker` unchanged -- the
+    exact context-menu-shaped picker a right-click's own "Tags" submenu
+    already opens, just reached from a different door. Unlike the old
+    dialog's "Tags…" button, there is no dialog resolution step to survive
+    in between: the click handler can call `_open_tag_picker(node)`
+    straight away, with `node` closed over directly rather than threaded
+    through a pending-target field."""
+    segments = [chrome._segment(fm, " Tags… ", action_id=INFO_PANEL_TAGS_ACTION)]
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == INFO_PANEL_TAGS_ACTION:
+            fm._open_tag_picker(node)
+        fm._after_event()
+
+    return StatusBar([], segments, id=INFO_PANEL_TAGS_ROW_ID, on_segment_click=on_segment_click)
+
+
+def info_pane(fm) -> Node:
+    """The detail split's second pane while `fm.info_panel_open` is set --
+    `app.py`'s own `_render` swaps this in for `details.preview_pane`
+    unconditionally (regardless of `fm.preview_visible`), so Get Info docks
+    into the same preview column either way. Reads `fm._selection_candidates()`
+    fresh, so the panel always shows whatever is selected *right now* --
+    the issue's own "follows the current selection" ask -- rather than
+    whatever was selected when it was opened. A plain `Column` (header,
+    body, optional Tags… row), not a `Split`: none of its own rows is a
+    user-resizable divider, same reasoning `details.details_pane`'s own
+    doc gives for every chrome bar here."""
+    nodes = fm._selection_candidates()
+    width = max(10, int(details.preview_column_width_cells(fm)) - 2)
+    node: FsNode | None = nodes[0] if len(nodes) == 1 else None
+    if not nodes:
+        title_text = "No Selection"
+        lines = ["Nothing selected"]
+    elif len(nodes) == 1:
+        title_text = node.name
+        lines = single_node_lines(fm, node, width=width)
+        if fm._tags_supported:
+            lines.append(f"Tag: {fm._tag_color_for(node) or 'None'}")
+    else:
+        title_text = f"{len(nodes)} items"
+        lines = multi_node_lines(nodes)
+
+    show_tags_row = node is not None and fm._tags_supported
+    header_px = details._fixed_size_px(fm._chrome_line_height, fm._line_height)
+    header = _header_leaf(fm, title_text=title_text)
+    header.layout["size"] = {"Fixed": header_px}
+    content = _content_leaf(_cap_lines(lines, _content_capacity(fm, has_tags_row=show_tags_row)))
+    children: list = [header, content]
+    if show_tags_row:
+        tags_row = _tags_leaf(fm, node)
+        tags_row.layout["size"] = {"Fixed": header_px}
+        children.append(tags_row)
+    return Column(*children, gap=0.0)

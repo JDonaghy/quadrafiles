@@ -23,7 +23,6 @@ from quadrafiles.app import (
     DOWN_KEY,
     ENTER_KEY,
     MENU_KEY,
-    RIGHT_KEY,
     TAG_COLOR_NAMES,
     _TAG_DOT_GLYPH,
     _key_event,
@@ -47,15 +46,15 @@ def _accel(accel_id: str) -> dict:
 
 
 def _open_tag_picker_from_get_info(fm: FileManager) -> None:
-    """Get Info is already open with its default ("OK") button focused;
-    `Right` moves focus to "Tags…", `Enter` activates it -- a *real*
-    key-driven resolve, same as every other dialog test in this repo uses
-    (`Escape`/`Enter`), unlike a raw `MessageDialogResolved` push: only a
-    real resolve has the backend's own widget actually remove the dialog,
-    so pushing the event directly would leave Get Info's own box stacked
-    underneath the picker that opens on top of it."""
-    fm.step(_key_event(RIGHT_KEY))
-    fm.step(_key_event(ENTER_KEY))
+    """Get Info's panel (#209) is already open, docked in the preview
+    column, with its own "Tags…" segment painted in the panel's Tags row --
+    a real click on that segment's own painted text, same as every other
+    panel/menu click this suite drives (`_click`/`_find_row`), unlike the
+    old modal dialog's own `Right`+`Enter` button-focus dance this replaced
+    (there is no dialog here to resolve, and no button focus to move:
+    the panel never takes real engine focus in the first place)."""
+    x, y = _find_row(fm, "Tags…")
+    _click(fm, x, y)
 
 
 def _pick_tag(fm: FileManager, color: str | None) -> None:

@@ -12,12 +12,13 @@ overlay's own payload says. `fm` is a live `FileManager` instance,
 duck-typed rather than imported, same convention `ops.py`/`theme.py`/
 `native_chrome.py` already use for their own mixins.
 
-A `message_dialog`'s body/buttons (Get Info, the trash confirm) mostly stay
-in `app.py`: those are entangled with the handler's own early-return/state-
-mutation control flow (`self.message = ...`, `self._get_info_target =
-node`, ...) rather than a tree `view()` builds every frame, so splitting
-the payload out from that control flow would cost more clarity than it
-would gain. `conflict_dialog_payload`/`batch_error_dialog_payload` (#198)
+A `message_dialog`'s body/buttons (the trash confirm; Get Info's own panel
+is no longer a dialog at all, #209) mostly stay in `app.py`: those are
+entangled with the handler's own early-return/state-mutation control flow
+(`self.message = ...`, `self._delete_target = node`, ...) rather than a
+tree `view()` builds every frame, so splitting the payload out from that
+control flow would cost more clarity than it would gain.
+`conflict_dialog_payload`/`batch_error_dialog_payload` (#198)
 are the exception: both are pure functions of a value already built
 elsewhere (`ops.ConflictInfo`, a `_BatchItem`'s own name/reason), with no
 `self.message`/pending-target state of their own to read, so they fit this
