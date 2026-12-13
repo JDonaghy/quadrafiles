@@ -16,7 +16,7 @@ from quadrafiles.views import details as _details
 def test_dragging_a_column_divider_in_the_list_view_pins_its_width(sample_tree, h):
     fm = FileManager(sample_tree)
     ui = h(fm)
-    assert fm.column_overrides == [None, None, None, None]
+    assert fm.column_overrides == {}
 
     lines = ui.screen_lines()
     header_row = next(i for i, line in enumerate(lines) if "Name" in line and "Kind" in line)
@@ -28,8 +28,10 @@ def test_dragging_a_column_divider_in_the_list_view_pins_its_width(sample_tree, 
     ui.dispatch({"MouseMoved": {"position": {"x": x0 + 10.0, "y": y}, "buttons": {"left": True}}})
     ui.dispatch({"MouseUp": {"position": {"x": x0 + 10.0, "y": y}, "button": "Left"}})
 
-    assert fm.column_overrides[0] is not None
-    assert fm.column_overrides[1:] == [None, None, None]
+    # Keyed by column id (#206), not position: the divider dragged above
+    # is the Name/Size one, so only "name" gets pinned.
+    assert fm.column_overrides.keys() == {"name"}
+    assert fm.column_overrides["name"] is not None
 
 
 def test_ctrl_click_multiselects_rows_in_the_list_view(sample_tree, h):

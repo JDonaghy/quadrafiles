@@ -493,6 +493,7 @@ from .views.details import (
     _modified_column_width_cells,
     _preview_header_parts,
     _quantise_cols,
+    _resolved_column_ids,
     _row_list,
     _row_list_key,
     _sort_children,
@@ -898,7 +899,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             forward=[[] for _ in open_nodes],
             active_tab=active_tab,
             view_modes=view_modes,
-            tab_column_overrides=[[None, None, None, None] for _ in open_nodes],
+            tab_column_overrides=[{} for _ in open_nodes],
             sort_col=active_view.sort_col if active_view else 0,
             sort_reverse=active_view.sort_reverse if active_view else False,
             sort_user_set=active_view.sort_user_set if active_view else False,
@@ -1471,9 +1472,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._mark_settings_dirty()
 
     @property
-    def column_overrides(self) -> list[float | None]:
-        """The active tab's own pinned column widths
-        (`Model.tab_column_overrides[active_tab]`) -- per-tab, like
+    def column_overrides(self) -> dict[str, float]:
+        """The active tab's own pinned column widths, keyed by column id
+        (`Model.tab_column_overrides[active_tab]`, #206) -- per-tab, like
         `view_mode`."""
         return self.model.tab_column_overrides[self.active_tab]
 
@@ -1911,7 +1912,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.back.insert(at, [])
         self.forward.insert(at, [])
         self.model.view_modes.insert(at, "list")
-        self.model.tab_column_overrides.insert(at, list(self.column_overrides))
+        self.model.tab_column_overrides.insert(at, dict(self.column_overrides))
         self._apply_folder_view(node, tab=at)  # before `active_tab` moves -- see that method's own doc
         self.active_tab = at
         self._set_selected_file(None)
@@ -2918,7 +2919,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
         A Recents/tag virtual listing (`_virtual_preserves_order`, #164)
         keeps its own run order here instead of this app-global column
-        sort, until the user actually clicks a header (`sort_user_set`)."""
+        sort, until the user actually clicks a header (`sort_user_set`).
+
+        `sort_col` is only ever a position into *some* column list, and
+        that list is `folder`'s own dynamic one (#205/#206) -- hidden/
+        reordered columns included -- not the historical fixed Name/
+        Size/Modified/Kind/Where order: `_resolved_column_ids` resolves
+        the exact same list `views.details._list_leaf` built this
+        folder's own header/`_tree_table_node` sort from, so position N
+        here means the same column a header click at N, or the painted
+        sort arrow at N, already means."""
         preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
         return _row_list(
             folder,
@@ -2926,7 +2936,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             sort_reverse=self.sort_reverse,
             filter_text=self.filter_text,
             preserve_order=preserve_order,
+            column_ids=_resolved_column_ids(self, folder),
         )
+
+    def _active_sort_column_ids(self) -> list[str]:
+        """`self.sort_col`'s own column-id list right now (#206): the
+        active tab's own folder, resolved the same way `_visible_children`
+        resolves any folder's -- the Sort By menus (`views.overlays.
+        _sort_by_entries`) use this to translate each semantic column
+        (Name/Size/Modified/Kind) into *today's* position for the active
+        tab, so picking one there always means the same column a real
+        header click at that position would."""
+        return _resolved_column_ids(self, self.cursor)
 
     def _row_id(self, node: Node) -> str:
         """`node`'s own stable row id: its absolute path, the same choice
@@ -3010,7 +3031,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         folder = self.cursor
         preserve_order = _virtual_preserves_order(folder, self.sort_user_set)
-        key = _row_list_key(folder, self.sort_col, self.sort_reverse, self.filter_text, preserve_order)
+        key = _row_list_key(
+            folder,
+            self.sort_col,
+            self.sort_reverse,
+            self.filter_text,
+            preserve_order,
+            _resolved_column_ids(self, folder),
+        )
         children = _folders_first(self._visible_children(folder))
         focus_idx = children.index(self.selected_file) if self.selected_file in children else None
         self.model.grid_window = (key, start, count, focus_idx)
@@ -3042,22 +3070,35 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         pin that column to its new width in tab `tab` only (the table
         that raised it; the active tab when `None`) -- column widths are
         per-tab (`Model.tab_column_overrides`), so every other open tab
-        keeps its own. Engine-reported `col` is
-        always in range for this table's own column count; the bounds
-        check is defensive, not expected to ever fail.
+        keeps its own.
+
+        Column-indexed on the wire, but `col` is only a *position* into
+        whichever column list that tab's own folder resolves to right now
+        (#205/#206) -- `_resolved_column_ids` turns it into the actual
+        column id before storing it, so the pin follows that column
+        wherever it moves to after a later hide/reorder instead of
+        silently landing on whatever happens to sit at `col` by then. A
+        `col` outside that folder's own current column count is a stale
+        drag (a tab/folder/column-list change landed between the drag
+        starting and this event reaching here) and is dropped, same as
+        every other stale-event guard in this class.
 
         Column-indexed, not row-indexed -- there is no node id to resolve
         here, so this is untouched by `_select_detail`/`_activate_detail`'s
         own idx-to-id move. Called from the list view's own `TreeTable`
         (`views.details._list_leaf`, quadraui 0.17.0/#3291's own
         `ColumnResized` binding)."""
-        overrides = self.column_overrides
-        if tab is not None and 0 <= tab < len(self.model.tab_column_overrides):
-            overrides = self.model.tab_column_overrides[tab]
-        if 0 <= col < len(overrides):
-            overrides[col] = width
-        elif col == len(overrides):
+        index = self.active_tab if tab is None else tab
+        if not (0 <= index < len(self.open)):
+            return
+        column_ids = _resolved_column_ids(self, self.open[index])
+        if not (0 <= col < len(column_ids)):
+            return
+        col_id = column_ids[col]
+        if col_id == "where":
             self._where_width = width  # a search tab's own Where column (#56)
+        else:
+            self.model.tab_column_overrides[index][col_id] = width
 
     def _type_select(self, char: str) -> None:
         """Finder/Explorer type-ahead (#73): a plain printable character

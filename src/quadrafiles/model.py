@@ -117,9 +117,14 @@ class Model:
 
     # Filter/sort/rename state for the active details table.
     filter_text: str = ""  # live search query; "" narrows nothing
-    sort_col: int = 0  # details column last clicked (0 Name/1 Size/2 Modified/3 Kind) --
-    # `views.overlays._SORT_BY_COLUMNS` keeps the background context
-    # menu's own "Sort By" submenu in sync with this order
+    sort_col: int = 0  # details column last clicked -- a *position*, not a column id: it
+    # indexes into whichever column list the active tab's own folder
+    # resolves to right now (#205/#206, `views.details._resolved_column_ids`),
+    # historically the fixed Name/Size/Modified/Kind order but no longer
+    # pinned to it once a column is hidden/reordered. `views.overlays.
+    # _sort_by_entries` is what keeps the background context menu's own
+    # "Sort By" submenu (and the View menu's copy) pointing at the right
+    # position for that same list, not a fixed ordinal.
     sort_reverse: bool = False  # reversed by a second click on the same column
     sort_user_set: bool = False  # True once a header has actually been clicked (#164: lets a
     # virtual listing -- Recents/a tag -- keep its own run order under the
@@ -132,15 +137,20 @@ class Model:
     # `FileManager._sync_settings_snapshot`) and restores it from there on
     # arrival at that same folder (`FileManager._apply_folder_view`), not
     # on arrival at any other.
-    # Pinned details-column widths (Name/Size/Modified/Kind), one list per
-    # open tab -- another parallel per-tab list alongside `open`/`back`/
+    # Pinned details-column widths, one `{column_id: width}` dict per open
+    # tab -- another parallel per-tab list alongside `open`/`back`/
     # `forward`/`view_modes`, kept in lockstep by `_new_tab`/`_close_tab`/
-    # `_reorder_tabs`. `None` leaves that column on its Flex share; a
-    # number is a width in the viewport's native unit, pinned by a real
-    # divider drag (`FileManager._on_column_resized`) on that tab's own
-    # table only. A new tab starts from a copy of the tab it was opened
-    # from, then diverges.
-    tab_column_overrides: list[list[float | None]] = field(default_factory=lambda: [[None, None, None, None]])
+    # `_reorder_tabs`. Keyed by column id (#206), not position: a column
+    # absent from the dict leaves it on its Flex share; a number is a
+    # width in the viewport's native unit, pinned by a real divider drag
+    # (`FileManager._on_column_resized`) on that tab's own table only --
+    # keying by id rather than a positional slot means the pin keeps
+    # tracking that same column through a later hide/reorder instead of
+    # quietly landing on whatever else ends up at that slot. The Where
+    # column (search tabs only) is never a key here; it still gets its
+    # own single `FileManager._where_width`, same as before #206. A new
+    # tab starts from a copy of the tab it was opened from, then diverges.
+    tab_column_overrides: list[dict[str, float]] = field(default_factory=lambda: [{}])
     # None | "filter" | "rename" | "search" | "goto": which box is open --
     # the bottom panel for the first three, the address bar's own crumbs
     # swapped for a one-row path field for "goto" (#76's "Go to Folder",

@@ -23,10 +23,13 @@ end-to-end."""
 
 from __future__ import annotations
 
+import os
 import stat as stat_module
+import time
 from pathlib import Path
 
 from quadrafiles import FileManager
+from quadrafiles.app import ENTER_KEY, _key_event
 from quadrafiles.fmt import human_mtime
 from quadrafiles.fs import Node
 from quadrafiles.views import details as _details
@@ -38,6 +41,10 @@ from quadrafiles.views.details import (
     _visible_column_ids,
     details_table,
 )
+
+
+def _open_root_tab(fm: FileManager) -> None:
+    fm.step(_key_event(ENTER_KEY))
 
 
 def _node(
@@ -106,14 +113,23 @@ def test_column_cell_text_date_added_reads_through_fs_date_added(monkeypatch):
     # `fs.date_added` costs a subprocess per call and is macOS-only --
     # stubbed here rather than exercised for real, same as
     # `test_columns_model.py`'s own coverage of `fs.date_added` itself.
+    # `_cached_date_added` memoizes by `(path, mtime)` (#206's own
+    # non-blocking review note) -- cleared both here and in the sibling
+    # "blank" test below so the two, which share the exact same dummy
+    # `_node("a.txt")` path/`None` mtime, never serve each other's
+    # cached result depending on which one happens to run first.
+    _details._cached_date_added.cache_clear()
     monkeypatch.setattr(_details, "date_added", lambda path: 1700000000.0)
     assert _column_cell_text(_node("a.txt"), "date_added") == human_mtime(1700000000.0)
+    _details._cached_date_added.cache_clear()
 
 
 def test_column_cell_text_date_added_blank_on_a_non_mac_host():
     # The real, unstubbed `fs.date_added` -- `None` on every platform but
     # macOS (its own doc), so this just confirms the cell degrades to ""
-    # rather than raising when there's nothing to show.
+    # rather than raising when there's nothing to show. See the sibling
+    # test above for why the cache is cleared first.
+    _details._cached_date_added.cache_clear()
     assert _column_cell_text(_node("a.txt"), "date_added") == ""
 
 
@@ -326,6 +342,81 @@ def test_live_grid_tags_column_shows_the_finder_color_name(sample_tree):
     screen = fm.app.screen()
     assert "Tags" in screen
     assert "Red" in screen
+
+
+# --- black-box: the live grid sorts by the column actually painted ---------
+#
+# The review that reopened this issue: hiding Size shifts the dynamic
+# column list to [name, modified, kind], so clicking header position 1
+# now means Modified, not the historical fixed Size -- `FileManager.
+# _visible_children`/`_on_rows_requested` have to resolve that same
+# dynamic list (`views.details._resolved_column_ids`), not silently fall
+# back to the old fixed order, or the top-level rows paint sorted by a
+# different column than the one the header's own "▲" marks.
+
+
+def _row_order(ui, names: tuple[str, ...]) -> list[str]:
+    """Which of `names` appears in each painted row, in row order -- the
+    live grid's own row order, read off the real `TreeTableController`
+    widget rather than parsed screen text."""
+    order = []
+    for text in ui.find(role="tree_table_controller").row_texts:
+        for name in names:
+            if name in text:
+                order.append(name)
+                break
+    return order
+
+
+def test_live_grid_sorts_the_top_level_by_the_column_actually_shown(tmp_path, h):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.txt").write_bytes(b"x" * 300)  # largest
+    (root / "b.txt").write_bytes(b"x" * 10)  # smallest
+    (root / "c.txt").write_bytes(b"x" * 100)  # middle
+    now = time.time()
+    os.utime(root / "a.txt", (now - 300, now - 300))  # oldest
+    os.utime(root / "c.txt", (now - 200, now - 200))  # middle
+    os.utime(root / "b.txt", (now - 100, now - 100))  # newest
+
+    fm = FileManager(root, width=140, height=30)
+    ui = h(fm)
+    _open_root_tab(fm)
+
+    # Hide Size: the dynamic column list is now [name, modified, kind],
+    # so position 1 means Modified -- not Size, the historical default at
+    # that position `_DEFAULT_SORT_COLUMN_IDS` would still name.
+    fm._settings.hidden_columns = frozenset({"size"})
+    fm.step({"TreeTableController": ["fm:grid:0", {"SortChanged": {"col": 1, "ascending": True}}]})
+
+    # Sorted by Modified ascending (a oldest, b newest): a, c, b. The old
+    # positional bug would instead sort by Size ascending (b smallest, a
+    # largest): b, c, a.
+    assert _row_order(ui, ("a.txt", "b.txt", "c.txt")) == ["a.txt", "c.txt", "b.txt"]
+    assert fm.sort_col == 1 and fm.sort_reverse is False
+
+
+def test_sort_by_menu_item_tracks_a_column_that_moved_once_a_column_is_hidden(sample_tree):
+    """The background context menu's "Sort By" submenu
+    (`views.overlays.sort_by_menu_items`/`_sort_by_entries`) keys its
+    entries by column id, not a fixed ordinal -- once Size is hidden
+    (shifting Kind from position 3 to position 2), the menu's own "Kind"
+    entry has to carry *that* position, and picking it must still sort by
+    Kind, the same column a real header click at Kind's own current
+    position would."""
+    from quadrafiles.views.overlays import sort_by_menu_items
+
+    fm = FileManager(sample_tree, width=140, height=30)
+    _open_root_tab(fm)
+    fm._settings.hidden_columns = frozenset({"size"})
+
+    kind_item = next(i for i in sort_by_menu_items(fm) if i["label"]["spans"][0]["text"] == "Kind")
+    assert kind_item["id"] == "sort_by:2"  # shifted left from the historical 3
+
+    fm._on_menu_activated(kind_item["id"])
+
+    assert fm.sort_col == 2
+    assert fm._active_sort_column_ids()[fm.sort_col] == "kind"
 
 
 def test_live_grid_with_every_non_name_column_hidden_still_renders(sample_tree):
