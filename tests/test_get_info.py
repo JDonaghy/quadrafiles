@@ -17,12 +17,24 @@ from conftest import find_row as _find_row
 from conftest import settle_tasks
 
 from quadrafiles import FileManager
-from quadrafiles.app import DOWN_KEY, _key_event
+from quadrafiles.app import DOWN_KEY, ENTER_KEY, _key_event
 from quadrafiles.views import info
+
+BACKSPACE_KEY = {"Named": "Backspace"}
 
 
 def _accel(accel_id: str) -> dict:
     return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
+
+
+def _type(fm: FileManager, text: str) -> None:
+    for ch in text:
+        fm.step(_key_event({"Char": ch}))
+
+
+def _backspace(fm: FileManager, times: int) -> None:
+    for _ in range(times):
+        fm.step(_key_event(BACKSPACE_KEY))
 
 
 def test_get_info_panel_follows_the_selection_without_stealing_focus(sample_tree):
@@ -185,3 +197,136 @@ def test_get_info_panel_is_titled_info_on_macos(sample_tree, monkeypatch):
     fm.step(_accel("fm:accel:get_info_cmd"))
 
     assert "Info" in fm.app.screen()
+
+
+# --- #211: editable Name/Extension, Locked checkbox -----------------------
+
+
+def test_get_info_panel_shows_a_name_and_extension_row(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))  # alpha, beta, readme.txt
+    assert fm.selected_file.name == "readme.txt"
+
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    assert "Name: readme" in fm.app.screen()
+    assert "Extension: txt" in fm.app.screen()
+
+
+def test_get_info_panel_folder_has_a_name_row_but_no_extension_row(sample_tree):
+    """A folder's whole name is its Name, with nothing to split an
+    Extension out of (`ops._name_stem_suffix`'s own "directories have no
+    extension" rule) -- so unlike a file, its row in the panel has no
+    "Extension:" segment at all."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))  # alpha
+    assert fm.selected_file.name == "alpha"
+
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    assert "Name: alpha" in fm.app.screen()
+    assert "Extension:" not in fm.app.screen()
+
+
+def test_get_info_panel_name_row_renames_the_stem_and_keeps_the_extension(sample_tree):
+    """Clicking "Name: readme" opens the exact same inline rename box F2
+    does (`fm.edit_mode == "rename"`), seeded with just the stem -- typing
+    a new stem and Enter renames the file on disk through the existing
+    rename flow, with the extension spliced back on untouched."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))  # readme.txt
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    x, y = _find_row(fm, "Name: readme")
+    _click(fm, x, y)
+    assert fm.edit_mode == "rename"
+    assert fm.edit_text == "readme"
+    assert "Rename: readme" in fm.app.screen()
+
+    _backspace(fm, len("readme"))
+    _type(fm, "notes")
+    fm.step(_key_event(ENTER_KEY))
+
+    assert fm.edit_mode is None
+    assert not (sample_tree / "readme.txt").exists()
+    assert (sample_tree / "notes.txt").exists()
+    assert (sample_tree / "notes.txt").read_text() == "hello"
+
+
+def test_get_info_panel_extension_row_renames_the_extension_and_keeps_the_stem(sample_tree):
+    """Clicking "Extension: txt" seeds the same rename box with just the
+    extension (no leading "."), and Enter renames the file through the
+    existing rename flow with the stem untouched."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))  # readme.txt
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    x, y = _find_row(fm, "Extension: txt")
+    _click(fm, x, y)
+    assert fm.edit_mode == "rename"
+    assert fm.edit_text == "txt"
+
+    _backspace(fm, len("txt"))
+    _type(fm, "md")
+    fm.step(_key_event(ENTER_KEY))
+
+    assert fm.edit_mode is None
+    assert not (sample_tree / "readme.txt").exists()
+    assert (sample_tree / "readme.md").exists()
+    assert (sample_tree / "readme.md").read_text() == "hello"
+
+
+def test_get_info_panel_name_row_clearing_the_extension_drops_it(sample_tree):
+    """Committing the Extension field empty removes the extension
+    entirely (no trailing "."), the same "no extension" shape a folder's
+    own Name/Extension split already has."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(DOWN_KEY))  # readme.txt
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    x, y = _find_row(fm, "Extension: txt")
+    _click(fm, x, y)
+    _backspace(fm, len("txt"))
+    fm.step(_key_event(ENTER_KEY))
+
+    assert (sample_tree / "readme").exists()
+    assert not (sample_tree / "readme.txt").exists()
+
+
+def test_get_info_panel_shows_an_unchecked_locked_row(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    assert "[ ] Locked" in fm.app.screen()
+
+
+def test_get_info_panel_locked_checkbox_is_a_no_op_on_a_platform_with_neither_mechanism(
+    sample_tree, monkeypatch
+):
+    """Linux has neither `chflags` nor `FILE_ATTRIBUTE_READONLY` -- the
+    issue's own "does nothing on other platforms" rule -- so clicking the
+    checkbox here must not crash, must not touch the file, and must leave
+    the row showing unchecked on the next render. The macOS/BSD `chflags`
+    and Windows `FILE_ATTRIBUTE_READONLY` branches are native OS effects
+    this repo's own testing policy verifies manually, not headlessly
+    (`CLAUDE.md`'s "Native-backend behavior" rule)."""
+    monkeypatch.setattr(info.ops.sys, "platform", "linux")
+    monkeypatch.delattr(info.ops.os, "chflags", raising=False)
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_accel("fm:accel:get_info_cmd"))
+
+    x, y = _find_row(fm, "Locked")
+    _click(fm, x, y)
+
+    assert "not supported on this platform" in fm.message
+    assert "[ ] Locked" in fm.app.screen()

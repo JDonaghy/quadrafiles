@@ -35,9 +35,11 @@ toast and the Undo entry stay exactly where they always were, in
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -246,6 +248,40 @@ class _DuplicateRun:
 
     total: int
     collected: list[Node] = field(default_factory=list)
+
+
+def _name_stem_suffix(node: Node) -> tuple[str, str]:
+    """`node`'s own Name/Extension split for the Get Info panel's editable
+    fields (#211): `node.name`, no extension at all, for a folder -- the
+    same "directories have no extension" rule `_plan_paste_one`'s own
+    `stem`/`suffix` locals already use for copy-naming, reused here
+    rather than re-derived. `suffix` keeps its leading "." (same
+    convention those locals use) whenever there is one."""
+    if node.is_dir:
+        return node.name, ""
+    return node.path.stem, node.path.suffix
+
+
+def _is_locked(node: Node) -> bool:
+    """Whether `node`'s own immutable/read-only bit is set right now --
+    `chflags uchg` on macOS/BSD (`st_flags & stat.UF_IMMUTABLE`),
+    `FILE_ATTRIBUTE_READONLY` on Windows (`st_file_attributes`), always
+    `False` on a platform with neither concept (Linux) or for a node that
+    no longer stats. The Get Info panel's own Locked checkbox (#211) reads
+    this fresh every render rather than caching the bit, the same
+    "report what's really there" rule every other field in that panel
+    already follows."""
+    try:
+        st_result = node.path.stat()
+    except OSError:
+        return False
+    flags = getattr(st_result, "st_flags", None)
+    if flags is not None:
+        return bool(flags & stat.UF_IMMUTABLE)
+    attributes = getattr(st_result, "st_file_attributes", None)
+    if attributes is not None:
+        return bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
+    return False
 
 
 def _claim_unique_move_name(node: Node, parent: Node, stem: str, suffix: str) -> Path:
@@ -558,6 +594,42 @@ class _OpsMixin:
             for section in self.sections
             for place in section.places
         )
+
+    def _set_locked(self, node: Node, locked: bool) -> None:
+        """The Get Info panel's own Locked checkbox `on_change` (#211):
+        `chflags uchg`/clear on macOS/BSD, toggling `FILE_ATTRIBUTE_
+        READONLY` on Windows, nothing at all on a platform with neither
+        concept (Linux) -- the checkbox just reads back its own
+        unchanged, still-unlocked state next render (`_is_locked`)
+        rather than this method raising or pretending it worked. No
+        undo entry: unlike a rename or a trash, flipping the bit back is
+        the exact same one-click action, not a history step worth a
+        separate Ctrl-Z."""
+        verb = "lock" if locked else "unlock"
+        try:
+            if hasattr(os, "chflags"):
+                flags = node.path.stat().st_flags
+                flags = flags | stat.UF_IMMUTABLE if locked else flags & ~stat.UF_IMMUTABLE
+                os.chflags(node.path, flags)
+            elif sys.platform == "win32":
+                path_str = str(node.path)
+                current = ctypes.windll.kernel32.GetFileAttributesW(path_str)  # type: ignore[attr-defined]
+                if current == 0xFFFFFFFF:
+                    raise OSError(f"couldn't read attributes for {node.name}")
+                attributes = (
+                    current | stat.FILE_ATTRIBUTE_READONLY
+                    if locked
+                    else current & ~stat.FILE_ATTRIBUTE_READONLY
+                )
+                if not ctypes.windll.kernel32.SetFileAttributesW(path_str, attributes):  # type: ignore[attr-defined]
+                    raise OSError(f"couldn't set attributes for {node.name}")
+            else:
+                self.message = f"can't {verb} {node.name}: not supported on this platform"
+                return
+        except OSError as exc:
+            self.message = f"couldn't {verb} {node.name}: {exc}"
+            return
+        self.message = f"{'locked' if locked else 'unlocked'} {node.name}"
 
     # --- Undo/Redo (#78) ----------------------------------------------------
 
