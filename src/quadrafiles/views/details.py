@@ -35,6 +35,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
+from ..icons import image_wire, image_wire_for
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
@@ -1607,17 +1608,42 @@ def icon_grid_table(
     selection itself (what Get Info/Duplicate/Move to Trash all act on)
     is still exactly right, only the highlight box doesn't show every
     tile in it. `SelectionSet` still falls through to `FileManager.
-    _dispatch`'s own `"IconGrid"` branch for that reason."""
+    _dispatch`'s own `"IconGrid"` branch for that reason.
+
+    `item["image"]` (#94) paints in place of `item["icon"]` on a GUI
+    backend only -- TUI always paints the codicon, never this, per
+    `IconGridItem.image`'s own wire doc -- so it carries, in priority
+    order: a direct decode of the file's own bytes for a raster image
+    (`icons.image_wire_for`, no backend support needed, same as
+    `gallery.py`'s filmstrip, #129); failing that, `fm.icon_cache.
+    thumbnail_for` (a real OS-cached thumbnail, once a backend
+    implements one -- still `None` on every quadraui pinned so far);
+    failing that, `fm.icon_cache.icon_for` (the real per-platform
+    folder/file icon, still `None` today too) but only with `fm.
+    native_icons` set -- see `icons.py`'s own module doc for why
+    querying it makes no sense without a real native window behind
+    `fm.app.qui`."""
     items = []
     collisions = _extension_collisions(folder.children or [])
     cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
     for child in children:
         label = _display_name(child, show_extensions=show_extensions, collisions=collisions)
+        codicon = FOLDER_ICON if child.is_dir else FILE_ICON
         item = {
             "id": str(child.path),
-            "icon": FOLDER_ICON if child.is_dir else FILE_ICON,
+            "icon": codicon,
             "label": _styled_text(label),
         }
+        image_id = f"fm:icongrid:{index}:image:{child.path}"
+        image = image_wire_for(child, widget_id=image_id, fallback_text=codicon["fallback"])
+        if image is None:
+            source = fm.icon_cache.thumbnail_for(child)
+            if source is None and fm.native_icons:
+                source = fm.icon_cache.icon_for(child)
+            if source is not None:
+                image = image_wire(source, widget_id=image_id, fallback_text=codicon["fallback"])
+        if image is not None:
+            item["image"] = image
         if child.hidden or child.path in cut_paths:
             item["decoration"] = "Muted"
         if where_for is not None:

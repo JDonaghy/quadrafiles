@@ -177,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         # the *built* backend (`_NATIVE_BACKEND`), not the host OS.
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
         fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
         try:
             fm.app.run_native(title=fm.window_title)

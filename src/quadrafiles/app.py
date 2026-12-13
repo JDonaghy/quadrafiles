@@ -237,10 +237,13 @@ from . import __version__
 # `search.py` (the search worker), `places.py` (per-OS sidebar places),
 # `favorites.py` (user-pinned sidebar places, #163), `tags.py` (macOS color
 # tags), `preview_content.py` (folder/archive/syntax-highlighted preview
-# content + the Kind/Size/Created/Modified metadata block, #84). None of
-# those seven modules imports `quadraui`; every name below is imported here
-# purely so `from quadrafiles.app import ...` and `enable_hot_reload`'s
-# module-`__dict__` snapshot keep working unchanged.
+# content + the Kind/Size/Created/Modified metadata block, #84). `icons.py`
+# (real OS file icons/thumbnails, #94) is the one exception that does carry
+# a live `qui` handle (`_BackendIconService`) but still imports no
+# `quadraui` symbol of its own. None of those eight modules imports
+# `quadraui` directly; every name below is imported here purely so `from
+# quadrafiles.app import ...` and `enable_hot_reload`'s module-`__dict__`
+# snapshot keep working unchanged.
 from .fmt import (
     human_folder_size,
     human_kind,
@@ -267,6 +270,13 @@ from .fs import (
     build_root,
     ensure_loaded,
     load_children,
+)
+from .icons import (
+    IconCache,
+    IconService,
+    _BackendIconService,
+    image_wire_for,
+    is_raster_image,
 )
 from .model import _DEEPEST_COLUMN_DEPTH, Model
 from .places import (
@@ -982,6 +992,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # actually has one (`"gtk"` / `"macos"` / `"win"`, all of which
         # declare `tray: True`). `FileManager` never sets this itself either.
         self.native_tray = False
+        # Opt-in, same story as `native_window_chrome`/`native_tray` above,
+        # for real OS file icons (#94): `True` only where `_NATIVE_BACKEND`
+        # names a backend with a real per-platform icon theme to query
+        # (`"gtk"` / `"macos"` / `"win"`). Gates `icon_cache.icon_for`
+        # only -- a thumbnail needs no such gate, see `icons.py`'s own
+        # module doc. `FileManager` never sets this itself.
+        self.native_icons = False
         # Opt-in: whether there is a real terminal or window to title. The
         # TUI backend's `set_title` writes an OSC 0/2 escape straight to
         # stdout, so a headless run (Python driving `step`, the test suite,
@@ -1113,6 +1130,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # is a handle onto the same underlying wake queue either way, safe
         # to obtain more than once.
         self.waker = self.app.qui.waker()
+        # Real OS icons/thumbnails (#94): `icon_grid_table` reads this
+        # instead of calling `self.app.qui` directly, so a test can swap in
+        # a stub `IconService` (`tests/test_os_icons.py`) without touching
+        # `self.app` at all -- see `icons.py`'s own module doc.
+        self.icon_cache = IconCache(_BackendIconService(self.app.qui))
         self._line_height = self.app.qui.line_height()
         self._chrome_line_height = self.app.qui.chrome_line_height()
         self._char_width = self.app.qui.char_width()
@@ -5620,6 +5642,7 @@ if __name__ == "__main__":
         # (`_NATIVE_BACKEND`), not the host OS.
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")
         try:
             fm.app.run_native(title=fm.window_title)
         except _Quit:
