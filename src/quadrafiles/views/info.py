@@ -37,7 +37,6 @@ from stat import filemode
 
 from quadraui.app import Column, Node, StatusBar
 
-from .. import preview_content
 from ..fmt import human_kind, human_mtime, human_size
 from ..fs import Node as FsNode
 from ..theme import _styled_text
@@ -115,26 +114,28 @@ def _where_lines(where: Path, *, width: int) -> list[str]:
 
 
 def single_node_lines(fm, node: FsNode, *, width: int) -> list[str]:
-    """Kind/Size-or-item-count/Modified/Created/Where(wrapped)/Permissions
-    for one `node` -- the exact vocabulary the old modal dialog
-    (`FileManager._request_get_info`) used, reused rather than redesigned.
-    A folder's own count comes from `preview_content.folder_listing`
-    (a detached, memoized shallow scan) rather than `ensure_loaded`
-    mutating `node.children` into the live model: the panel re-reads this
-    every frame as the selection moves, and `ensure_loaded`'s own one-shot
-    "load once, keep whatever filter it loaded under" contract is not what
-    a value recomputed every frame wants (see that function's own doc).
-    `[]` plus a short placeholder on a `stat()` failure (the selected
-    file/folder vanished between selection and render) rather than
-    raising -- same "report, don't crash" rule every other call site in
-    this app already follows for a vanished node."""
+    """Kind/Size/Modified/Created/Where(wrapped)/Permissions for one
+    `node` -- the exact vocabulary the old modal dialog (`FileManager.
+    _request_get_info`) used, reused rather than redesigned, except for
+    Size itself: a folder's own Size line is a recursive byte total
+    (`fm._folder_size_text`, #210) computed off the dispatch thread
+    through `fm._task_engine`, not the direct-children count the old
+    dialog (and #209's own first cut of this panel) showed -- "Calculating…"
+    while that background walk hasn't finished, growing live as it reports
+    progress, "Size: <total>" once it has, the same vocabulary a plain
+    file's own `Size` line already used. `ensure_loaded` still runs up
+    front for a folder target (`FileManager._request_get_info`'s own
+    doc), independently of this recursive walk. `[]` plus a short
+    placeholder on a `stat()` failure (the selected file/folder vanished
+    between selection and render) rather than raising -- same "report,
+    don't crash" rule every other call site in this app already follows
+    for a vanished node."""
     try:
         st = node.path.stat()
     except OSError:
         return [f"Kind: {human_kind(node.name, node.is_dir)}", "No longer on disk"]
     if node.is_dir:
-        count = len(preview_content.folder_listing(node, show_hidden=fm.show_hidden))
-        size_line = f"Contains: {count} items"
+        size_line = fm._folder_size_text(node, st.st_mtime_ns)
     else:
         size_line = f"Size: {human_size(st.st_size)}"
     where = node.parent.path if node.parent is not None else node.path.parent
@@ -153,8 +154,10 @@ def single_node_lines(fm, node: FsNode, *, width: int) -> list[str]:
 def multi_node_lines(nodes: list[FsNode]) -> list[str]:
     """Kind (file/folder counts)/Size for a multi-selection -- the old
     modal dialog's own `_request_get_info_many` aggregate, unchanged: a
-    folder's own contents aren't walked into the total (recursive sizing
-    is #210's own scope, not this one), and a node that no longer stats
+    folder's own contents aren't walked into the total here -- recursive
+    sizing (#210) only wires into a single-folder selection
+    (`single_node_lines`'s own `fm._folder_size_text`), not a
+    multi-selection's aggregate -- and a node that no longer stats
     (deleted out from under the selection) is counted separately rather
     than silently dropped."""
     total_size = 0

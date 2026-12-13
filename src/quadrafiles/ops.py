@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .fmt import human_size
 from .fs import (
     Node,
     _copy_entry_to,
@@ -1622,3 +1623,83 @@ class _OpsMixin:
             parent.children = []
         if child not in parent.children:
             parent.children = sorted([*parent.children, child], key=_sort_key)
+
+    def _folder_size_text(self, node: Node, mtime_ns: int) -> str:
+        """The Get Info/Properties panel's own Size line for a directory
+        (#210, `views.info.single_node_lines`): a recursive byte total
+        computed off the dispatch thread through `self._task_engine` --
+        the same engine every copy/move/duplicate/trash batch already
+        runs on (#196) -- instead of the old direct-children-only count.
+        `mtime_ns` is the caller's own already-fetched `st_mtime_ns` for
+        `node.path` (`single_node_lines` has one on hand already; this
+        method never stats the path a second time).
+
+        Memoized on `(str(node.path), mtime_ns)` in `self._size_cache`,
+        the same "re-render the same selection without re-walking it"
+        convention `preview_content.folder_listing` already uses for its
+        own one-level scan: a folder whose immediate contents changed
+        (bumping its own directory mtime) starts a fresh walk; a change
+        nested deeper, with no effect on this directory's own mtime,
+        keeps the stale total until the next one anyway -- the same
+        limitation that one-level scan already accepts.
+
+        "Calculating…" (plus the walk's own running total, once
+        `report()` has delivered one) while the job backing
+        `self._size_tasks[key]` hasn't finished; "Size: <human total>"
+        once `_start_folder_size_task`'s own `on_done` has moved it into
+        `_size_cache`."""
+        key = str(node.path)
+        cached = self._size_cache.get(key)
+        if cached is not None and cached[0] == mtime_ns:
+            return f"Size: {human_size(cached[1])}"
+        task = self._size_tasks.get(key)
+        if task is None:
+            task = self._start_folder_size_task(node, key, mtime_ns)
+        bytes_done = task.bytes_done
+        if bytes_done <= 0:
+            return "Calculating…"
+        return f"Calculating… ({human_size(bytes_done)})"
+
+    def _start_folder_size_task(self, node: Node, key: str, mtime_ns: int) -> Task:
+        """Starts one `self._task_engine` job recursively summing `node`'s
+        own byte total (#210) -- `_folder_size_text`'s own cache-miss
+        path. `work` is a plain function given no `self`, the same shape
+        `_plan_paste_one`/`_plan_duplicate_one` already use for the same
+        reason: it runs on the engine's own worker thread, where
+        `self.actions`/model-tree access would race the dispatch thread
+        (this module's own doc). `report(file_count, bytes_so_far)` is what
+        lets `_folder_size_text`'s own "Calculating… (<running total>)"
+        grow live between deliveries, the same coalescing `report()`
+        every batch job already calls (#196); `task.cancel` (the Show
+        Tasks overlay's own per-job Cancel, #198) is checked the same way
+        too. A cancelled walk's own partial total never lands in
+        `_size_cache` -- `on_done` only caches a walk that actually
+        finished -- so the next look at this path starts over, same as a
+        folder this session has simply never sized yet."""
+        path = node.path
+
+        def work(task: Task, report: Callable[[int, int], None]) -> int:
+            total = 0
+            count = 0
+            for root, _dirs, files in os.walk(path, onerror=lambda exc: None):
+                if task.cancel.is_set():
+                    break
+                for name in files:
+                    try:
+                        total += (Path(root) / name).stat().st_size
+                    except OSError:
+                        pass
+                    count += 1
+                report(count, total)
+            return total
+
+        task = self._task_engine.run(self.waker, "Size", work)
+        self._size_tasks[key] = task
+
+        def on_done(task: Task) -> None:
+            self._size_tasks.pop(key, None)
+            if task.error is None and not task.cancel.is_set():
+                self._size_cache[key] = (mtime_ns, task.result or 0)
+
+        task.on_done = on_done
+        return task

@@ -236,17 +236,20 @@ def test_get_info_shows_kind_size_dates_and_permissions(sample_tree, h):
     assert "Permissions:" in screen
 
 
-def test_get_info_on_a_folder_shows_an_item_count_instead_of_a_size(sample_tree, h):
+def test_get_info_on_a_folder_shows_a_recursive_size(sample_tree, h):
+    """A folder's Get Info Size is a recursive byte total (#210), not an
+    item count -- `alpha` holds one 5-byte file (`notes.txt`)."""
     fm = FileManager(sample_tree)
     ui = h(fm)
     _open_root_tab(fm)
     _select(ui, "alpha")
 
     fm.step(_accel("fm:accel:get_info_cmd"))
+    settle_tasks(fm)
 
     screen = fm.app.screen()
     assert "Kind: Folder" in screen
-    assert "Contains: 1 items" in screen
+    assert "Size: 5 B" in screen
 
 
 def test_get_info_with_nothing_selected_reports_a_message_and_does_not_raise(sample_tree):
@@ -275,8 +278,11 @@ def test_get_info_from_the_background_context_menu_shows_the_browsed_folder(samp
     fm.step({"ContextMenuItemActivated": "get_info"})
 
     assert fm.info_panel_open
+    settle_tasks(fm)
     screen = fm.app.screen()
-    assert "Contains: 3 items" in screen
+    # The root's recursive total (#210): `alpha/notes.txt` (5 bytes) plus
+    # `readme.txt` (5 bytes) -- `beta` contributes nothing, it's empty.
+    assert "Size: 10 B" in screen
     assert "Where:" in screen
 
 
