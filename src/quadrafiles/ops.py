@@ -1647,8 +1647,18 @@ class _OpsMixin:
         `report()` has delivered one) while the job backing
         `self._size_tasks[key]` hasn't finished; "Size: <human total>"
         once `_start_folder_size_task`'s own `on_done` has moved it into
-        `_size_cache`."""
+        `_size_cache`.
+
+        At most one walk ever runs at once: `single_node_lines` only ever
+        asks about whichever one folder is selected *right now*, so a key
+        other than this call's own `key` already in `_size_tasks` is a
+        walk for a folder the selection has since moved off of --
+        `_cancel_other_size_tasks` cancels it before this method does
+        anything else, rather than leaving it to keep occupying a worker
+        thread on `self._task_engine`'s shared pool, the same one Paste/
+        Duplicate/Trash batches run their own jobs through."""
         key = str(node.path)
+        self._cancel_other_size_tasks(key)
         cached = self._size_cache.get(key)
         if cached is not None and cached[0] == mtime_ns:
             return f"Size: {human_size(cached[1])}"
@@ -1659,6 +1669,19 @@ class _OpsMixin:
         if bytes_done <= 0:
             return "Calculating…"
         return f"Calculating… ({human_size(bytes_done)})"
+
+    def _cancel_other_size_tasks(self, keep_key: str) -> None:
+        """Sets `Task.cancel` on every `self._size_tasks` entry except
+        `keep_key`'s own -- `_folder_size_text`'s own "only one walk at a
+        time" rule (#210 review). `work` (`_start_folder_size_task`)
+        notices `cancel` on its own, between directories and between
+        files, and returns early without `on_done` ever caching a
+        cancelled walk's partial total -- the next look at that same path
+        starts a fresh walk from zero, same as a folder never sized this
+        session at all."""
+        for key, task in list(self._size_tasks.items()):
+            if key != keep_key:
+                task.cancel.set()
 
     def _start_folder_size_task(self, node: Node, key: str, mtime_ns: int) -> Task:
         """Starts one `self._task_engine` job recursively summing `node`'s
@@ -1685,6 +1708,13 @@ class _OpsMixin:
                 if task.cancel.is_set():
                     break
                 for name in files:
+                    # Checked per-file, not just per-directory (the review's
+                    # own finding): a single huge directory (a cache folder,
+                    # a maildir) would otherwise have to stat every entry in
+                    # it before a cancel from `_cancel_other_size_tasks`
+                    # could take effect at all.
+                    if task.cancel.is_set():
+                        break
                     try:
                         total += (Path(root) / name).stat().st_size
                     except OSError:

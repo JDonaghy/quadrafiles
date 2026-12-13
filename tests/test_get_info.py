@@ -72,6 +72,43 @@ def test_get_info_panel_recursive_size_includes_grandchildren(tmp_path):
     assert "Size: 350 B" in fm.app.screen()
 
 
+def test_moving_the_selection_off_a_folder_cancels_its_own_size_walk(sample_tree):
+    """Only one recursive size walk ever runs at a time (#210 review):
+    asking `fm._folder_size_text` about a different folder than whichever
+    one's own walk is still running must cancel that older walk rather
+    than leaving it to keep occupying a worker thread on the same task
+    engine Paste/Duplicate/Trash batches share."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    alpha = fm._node_for(sample_tree / "alpha")
+    beta = fm._node_for(sample_tree / "beta")
+
+    fm._folder_size_text(alpha, alpha.path.stat().st_mtime_ns)
+    alpha_task = fm._size_tasks[str(alpha.path)]
+    assert not alpha_task.cancel.is_set()
+
+    fm._folder_size_text(beta, beta.path.stat().st_mtime_ns)
+
+    assert alpha_task.cancel.is_set(), "selecting a different folder must cancel the old one's walk"
+    settle_tasks(fm)
+
+
+def test_a_cancelled_size_walk_is_never_cached(sample_tree):
+    """`_start_folder_size_task`'s own `on_done` must not cache a
+    cancelled walk's partial total -- the next look at the same path
+    should start over, same as a folder never sized this session at
+    all."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    alpha = fm._node_for(sample_tree / "alpha")
+    mtime_ns = alpha.path.stat().st_mtime_ns
+
+    fm._folder_size_text(alpha, mtime_ns)
+    task = fm._size_tasks[str(alpha.path)]
+    task.cancel.set()
+    settle_tasks(fm)
+
+    assert str(alpha.path) not in fm._size_cache
+
+
 def test_get_info_panels_close_control_closes_it(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step(_key_event(DOWN_KEY))

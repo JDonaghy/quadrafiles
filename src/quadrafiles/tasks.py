@@ -1,7 +1,8 @@
 """Background execution for copy/move/duplicate/trash (#196), and for the
 Get Info/Properties panel's own recursive folder sizing (#210,
 `_OpsMixin._start_folder_size_task`): a small task/engine abstraction that
-keeps `_OpsMixin`'s own filesystem work off the dispatch thread -- the thread `_handle`/`_dispatch` run on, and the one
+keeps `_OpsMixin`'s own filesystem work off the dispatch thread -- the
+thread `_handle`/`_dispatch` run on, and the one
 `run_tui()`/`run_native()` block for their whole session (`QuiApp`/
 `QuiAppActions` are both `#[unsendable]`; a `self.actions.*` call from any
 other thread panics the PyO3 borrow the same way a reentrant call from
