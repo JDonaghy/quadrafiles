@@ -258,6 +258,28 @@ def test_get_info_with_nothing_selected_reports_a_message_and_does_not_raise(sam
     assert "select something" in fm.message
 
 
+def test_get_info_from_the_background_context_menu_shows_the_browsed_folder(sample_tree, h):
+    """Get Info from a right-click on the grid's own empty space -- with
+    nothing selected, so `overlays.background_context_menu_items`'s own
+    "Get Info" item fires -- must still show the folder it targets
+    (that item's own doc), not an empty "nothing selected" panel: the
+    panel reads the live selection, which is empty on exactly this path,
+    so `info_pane` falls back to the folder being browsed whenever
+    there's nothing selected."""
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+    assert fm.selected_file is None
+
+    _right_click_empty_grid_space(ui)
+    fm.step({"ContextMenuItemActivated": "get_info"})
+
+    assert fm.info_panel_open
+    screen = fm.app.screen()
+    assert "Contains: 3 items" in screen
+    assert "Where:" in screen
+
+
 # --- context menu contents --------------------------------------------------
 
 

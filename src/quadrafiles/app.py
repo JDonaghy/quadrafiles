@@ -4180,17 +4180,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         )
 
     def _open_tag_picker(self, node: Node) -> None:
-        """Get Info's "Tags…" button (#54): opens `overlays.tag_menu_items(node)`
+        """Get Info's "Tags…" row (#54, #209): opens `overlays.tag_menu_items(node)`
         as a standalone context menu, with `self._menu_target` set to `node`
         so `_on_menu_item`'s existing `"tag:<name>"` handling applies the
         pick -- the exact same path a right-click's own "Tags" submenu
-        uses, just reached from a different door. A real button click
-        resolves (and the backend's own widget removes) the Get Info
-        dialog before this ever runs, so there is nothing here to dismiss
-        by calling `self.actions.dismiss_overlay("message_dialog")`; only a
-        *synthetic* `MessageDialogResolved` pushed straight at `step()`,
-        skipping that real click, leaves the dialog's own box stacked
-        underneath this."""
+        uses, just reached from a different door. The Get Info panel
+        (`views.info._tags_leaf`) calls this straight from its own click
+        handler; it's not a dialog's own button, so there's no dialog to
+        dismiss or resolve first the way the modal Get Info this replaced
+        once needed."""
         self._menu_target = node
         self.actions.show_overlay("context_menu", {"items": overlays.tag_menu_items(self, node)}, (2, 2, 0.0, 0.0))
 
