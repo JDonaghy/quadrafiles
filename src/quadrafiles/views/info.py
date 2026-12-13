@@ -7,14 +7,25 @@ identically on every backend, same as every other view module here.
 
 Unlike the modal dialog it replaces, this panel never steals real engine
 focus (no `set_focus(_NO_FOCUS_ID)` anywhere in here, unlike the dialog's
-own doc) -- it's an ordinary `Column` of non-interactive leaves (a
-`StatusBar` header/tags row, a `text_display` body) sitting in the detail
-split's second pane, the exact same "the details grid keeps real focus the
-whole time" story `preview_pane` already tells for the ordinary file
-preview. `app.py`'s own `_render` swaps this pane in for `details.
-preview_pane` whenever `FileManager.info_panel_open` is set, regardless of
-`preview_visible` -- Get Info docks into that same column rather than
-opening a second split of its own.
+own doc) -- it's an ordinary `Column` of non-interactive leaves (`StatusBar`
+rows for the header/Name-Extension/Locked/Tags…, a `text_display` body)
+sitting in the detail split's second pane, the exact same "the details grid
+keeps real focus the whole time" story `preview_pane` already tells for the
+ordinary file preview. `app.py`'s own `_render` swaps this pane in for
+`details.preview_pane` whenever `FileManager.info_panel_open` is set,
+regardless of `preview_visible` -- Get Info docks into that same column
+rather than opening a second split of its own.
+
+Name and Extension (#211) are editable the same lightweight way: a click on
+either segment opens the exact inline rename box F2 already does
+(`_name_ext_leaf`, `FileManager._start_rename`/`_rename_box_new_name`),
+seeded with just that half of the name and spliced back onto the other,
+untouched half on commit -- Enter still runs the one real `Path.rename`
+every other rename in this app already does. Locked (#211) is a checkbox
+painted the same clickable-segment way rather than the engine's own
+`Checkbox` leaf, for the same "no real focus" reason -- `ops._is_locked`/
+`FileManager._set_locked` do the actual `chflags`/`FILE_ATTRIBUTE_READONLY`
+work, or nothing at all on a platform with neither concept.
 
 "Follows the current selection" (the issue's own phrase) means exactly
 that: `info_pane` below reads `fm._selection_candidates()` itself, every
@@ -37,6 +48,7 @@ from stat import filemode
 
 from quadraui.app import Column, Node, StatusBar
 
+from .. import ops
 from ..fmt import human_kind, human_mtime, human_size
 from ..fs import Node as FsNode
 from ..theme import _styled_text
@@ -51,9 +63,14 @@ except ImportError:  # pragma: no cover -- exercised on Windows only
 
 INFO_PANEL_CLOSE_ACTION = "fm:info:close"
 INFO_PANEL_TAGS_ACTION = "fm:info:tags"
+INFO_PANEL_NAME_ACTION = "fm:info:rename:name"
+INFO_PANEL_EXT_ACTION = "fm:info:rename:ext"
+INFO_PANEL_LOCKED_ACTION = "fm:info:locked"
 INFO_PANEL_HEADER_ID = "fm:info_header"
 INFO_PANEL_CONTENT_ID = "fm:info_content"
 INFO_PANEL_TAGS_ROW_ID = "fm:info_tags_row"
+INFO_PANEL_NAME_ROW_ID = "fm:info_name_row"
+INFO_PANEL_LOCKED_ROW_ID = "fm:info_locked_row"
 
 # "Where: " -- wrapped continuation lines line up under the value rather
 # than the label, the same convention a man page's own hanging indent uses.
@@ -201,15 +218,17 @@ def _cap_lines(lines: list[str], capacity: int) -> list[str]:
     return lines[: capacity - 1] + ["… (truncated)"]
 
 
-def _content_capacity(fm, *, has_tags_row: bool) -> int:
+def _content_capacity(fm, *, extra_rows: int) -> int:
     """How many body rows the panel's `text_display` gets: the shared row
-    band `fm._tree_capacity()` measures, less the header row and (if
-    shown) the Tags… row -- both fixed-size `Column` children, which
-    (unlike a `Split`) reserve no extra divider row of their own
-    (`details.details_pane`'s own doc on why every chrome bar here moved
-    onto a `Column` for exactly this reason)."""
+    band `fm._tree_capacity()` measures, less the header row and
+    `extra_rows` more fixed-size `Column` children -- the Name/Extension
+    row and/or the Locked row (#211) and/or the Tags… row, whichever of
+    those are shown for the current selection -- none of which (unlike a
+    `Split`) reserve an extra divider row of their own (`details.
+    details_pane`'s own doc on why every chrome bar here moved onto a
+    `Column` for exactly this reason)."""
     total_rows = max(3.0, float(fm._tree_capacity()))
-    reserved = 2 if has_tags_row else 1
+    reserved = 1 + extra_rows
     return max(1, int(total_rows) - reserved)
 
 
@@ -277,6 +296,58 @@ def _header_leaf(fm, *, title_text: str) -> Node:
     )
 
 
+def _name_ext_leaf(fm, node: FsNode) -> Node:
+    """The panel's own editable "Name:"/"Extension:" row (#211): clicking
+    either segment opens the exact same inline rename box F2 already
+    does (`FileManager._start_rename`, `edit_mode == "rename"`) -- just
+    seeded with that one half of the name instead of the whole thing, and
+    (`_rename_box_new_name`) spliced back onto the other, untouched half
+    on commit. `_start_rename` already reports "can't rename ..." for a
+    protected node (a filesystem root, a sidebar place), so there is
+    nothing extra to guard here. No "Extension:" segment at all for a
+    node with none (`ops._name_stem_suffix`'s own "directories have no
+    extension" rule, or a plain extensionless file) -- there is nothing
+    for that row to edit."""
+    stem, suffix = ops._name_stem_suffix(node)
+    segments = [chrome._segment(fm, f" Name: {stem} ", action_id=INFO_PANEL_NAME_ACTION)]
+    if suffix:
+        segments.append(
+            chrome._segment(fm, f" Extension: {suffix[1:]} ", action_id=INFO_PANEL_EXT_ACTION)
+        )
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == INFO_PANEL_NAME_ACTION:
+            fm._start_rename(node, field="name")
+        elif clicked_id == INFO_PANEL_EXT_ACTION:
+            fm._start_rename(node, field="ext")
+        fm._after_event()
+
+    return StatusBar(segments, [], id=INFO_PANEL_NAME_ROW_ID, on_segment_click=on_segment_click)
+
+
+def _locked_leaf(fm, node: FsNode) -> Node:
+    """The panel's own Locked/read-only checkbox (#211), painted as a
+    clickable "[x] Locked "/"[ ] Locked " segment -- the same lightweight
+    "non-interactive `StatusBar` leaf, click dispatches, never steals
+    real engine focus" shape every other row in this panel already uses
+    (this module's own doc), rather than the engine's own `Checkbox`
+    leaf, which would be the first widget in this panel real keyboard
+    focus could ever land on. `ops._is_locked`/`FileManager._set_locked`
+    do the actual `chflags`/`FILE_ATTRIBUTE_READONLY` work (or nothing,
+    on a platform with neither concept) -- this just reads the bit fresh
+    every render and reports the click back."""
+    locked = ops._is_locked(node)
+    glyph = "x" if locked else " "
+    segments = [chrome._segment(fm, f" [{glyph}] Locked ", action_id=INFO_PANEL_LOCKED_ACTION)]
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == INFO_PANEL_LOCKED_ACTION:
+            fm._set_locked(node, not locked)
+        fm._after_event()
+
+    return StatusBar(segments, [], id=INFO_PANEL_LOCKED_ROW_ID, on_segment_click=on_segment_click)
+
+
 def _tags_leaf(fm, node: FsNode) -> Node:
     """The panel's own "Tags…" row (macOS only, gated by `fm._tags_supported`
     the same way the old dialog's own button was): a single clickable
@@ -312,7 +383,8 @@ def info_pane(fm) -> Node:
     `overlays.background_context_menu_items` targets that same folder
     precisely because nothing is selected on that path, so without this
     fallback the panel would always land on "nothing selected" instead of
-    showing the folder it was asked about. A plain `Column` (header, body,
+    showing the folder it was asked about. A plain `Column` (header,
+    optional Name/Extension row (#211), body, optional Locked row (#211),
     optional Tags… row), not a `Split`: none of its own rows is a
     user-resizable divider, same reasoning `details.details_pane`'s own
     doc gives for every chrome bar here."""
@@ -328,12 +400,24 @@ def info_pane(fm) -> Node:
         title_text = f"{len(nodes)} items"
         lines = multi_node_lines(nodes)
 
+    show_name_ext = node is not None  # a multi-selection has no single name to edit
+    show_locked = node is not None
     show_tags_row = node is not None and fm._tags_supported
+    extra_rows = int(show_name_ext) + int(show_locked) + int(show_tags_row)
     header_px = details._fixed_size_px(fm._chrome_line_height, fm._line_height)
     header = _header_leaf(fm, title_text=title_text)
     header.layout["size"] = {"Fixed": header_px}
-    content = _content_leaf(_cap_lines(lines, _content_capacity(fm, has_tags_row=show_tags_row)))
-    children: list = [header, content]
+    content = _content_leaf(_cap_lines(lines, _content_capacity(fm, extra_rows=extra_rows)))
+    children: list = [header]
+    if show_name_ext:
+        name_ext_row = _name_ext_leaf(fm, node)
+        name_ext_row.layout["size"] = {"Fixed": header_px}
+        children.append(name_ext_row)
+    children.append(content)
+    if show_locked:
+        locked_row = _locked_leaf(fm, node)
+        locked_row.layout["size"] = {"Fixed": header_px}
+        children.append(locked_row)
     if show_tags_row:
         tags_row = _tags_leaf(fm, node)
         tags_row.layout["size"] = {"Fixed": header_px}

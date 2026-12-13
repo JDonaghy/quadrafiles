@@ -934,6 +934,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # needs.
         self._delete_target: Node | list[Node] | None = None
         self._menu_target: Node | list[Node] | Path | None = None
+        # Which half of `rename_target`'s own name a "rename" `edit_mode`
+        # would commit onto: `None` for the whole name (F2, the Get Info
+        # panel's own doc, every existing caller), "name" or "ext" when
+        # the Get Info panel's own editable Name/Extension row (#211)
+        # started this edit instead -- `_commit_edit` splices the edited
+        # half back onto `rename_target`'s *current* other half rather
+        # than whatever it was when editing started. Reset to `None` by
+        # both `_commit_edit` and `_cancel_edit`, same as `rename_target`
+        # itself.
+        self._rename_field: str | None = None
         # Set right before `_request_hidden_rename_confirm`'s own dialog
         # opens, consumed by the very next `_commit_edit` -- "Use '.'"'s
         # one-shot bypass of the guard that put the dialog up in the first
@@ -3492,11 +3502,17 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.edit_mode = "filter"
         self.edit_text = self.filter_text
 
-    def _start_rename(self, node: Node | None) -> None:
+    def _start_rename(self, node: Node | None, *, field: str | None = None) -> None:
         """F2: open an inline rename box seeded with `node`'s current name,
         and mark the window dirty (C13) where that's safe (see
         `native_window_chrome`'s own doc) -- cleared again by
-        `_commit_edit`/`_cancel_edit`."""
+        `_commit_edit`/`_cancel_edit`. `field` is the Get Info panel's own
+        "Name:"/"Extension:" row (#211): `"name"` seeds just the stem,
+        `"ext"` just the extension (without its leading "."), and
+        `_commit_edit` splices whichever one was edited back onto
+        `rename_target`'s current other half rather than replacing the
+        whole name -- the same box F2 opens (`edit_mode == "rename"`
+        either way), just seeded and committed differently."""
         if node is None:
             self.message = "select something to rename"
             return
@@ -3505,7 +3521,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         self.edit_mode = "rename"
         self.rename_target = node
-        self.edit_text = node.name
+        self._rename_field = field
+        stem, suffix = ops._name_stem_suffix(node)
+        if field == "name":
+            self.edit_text = stem
+        elif field == "ext":
+            self.edit_text = suffix[1:] if suffix else ""
+        else:
+            self.edit_text = node.name
         if self.native_window_chrome:
             self.actions.set_document_edited(True)
 
@@ -3634,6 +3657,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # -- ignore.
         return True
 
+    def _rename_box_new_name(self) -> str:
+        """The full filename `_commit_edit` would try to rename
+        `rename_target` to right now: the raw edit buffer, stripped, when
+        editing the whole name (F2, `_rename_field is None`); otherwise
+        that buffer spliced back onto `rename_target`'s *current* other
+        half (#211's Get Info panel "Name:"/"Extension:" row) -- read
+        fresh here rather than snapshotted when `_start_rename` opened the
+        box, in case something else renamed the target in between. An
+        edited name half left empty (no "." at all) is Finder's own "no
+        extension" shape, not an error."""
+        text = self.edit_text.strip()
+        target = self.rename_target
+        if self._rename_field is None or target is None:
+            return text
+        stem, suffix = ops._name_stem_suffix(target)
+        if self._rename_field == "name":
+            return f"{text}{suffix}"
+        return f"{stem}.{text}" if text else stem
+
     def _commit_edit(self) -> None:
         """Enter: a rename becomes a real rename on disk; a filter's query
         was already live -- this just closes the box and leaves it applied.
@@ -3666,7 +3708,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.edit_error = None
             return
         if self.edit_mode == "rename" and not self._hidden_rename_confirmed:
-            new_name = self.edit_text.strip()
+            new_name = self._rename_box_new_name()
             target = self.rename_target
             if (
                 target is not None
@@ -3679,12 +3721,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._hidden_rename_confirmed = False
         was_renaming = self.edit_mode == "rename"
         if was_renaming:
-            self._rename(self.rename_target, self.edit_text)
+            self._rename(self.rename_target, self._rename_box_new_name())
         elif self.edit_mode == "search":
             self.table_focus = True  # results stay; the keyboard goes back to the list
         self.edit_mode = None
         self.rename_target = None
         self.edit_text = ""
+        self._rename_field = None
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
 
@@ -3703,6 +3746,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.rename_target = None
         self.edit_text = ""
         self.edit_error = None
+        self._rename_field = None
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
 
