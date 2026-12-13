@@ -97,10 +97,12 @@ def _where_lines(where: Path, *, width: int) -> list[str]:
     """"Where: <path>" wrapped to `width` columns instead of cut off (the
     issue's own ask) -- continuation lines indented under the path itself,
     not the label, via `textwrap.wrap`'s own `subsequent_indent`.
-    `break_long_words`/`break_on_hyphens` both default `True`/`True` in
-    `textwrap`, which would otherwise chop a long name mid-word in an
-    unhelpful place (a path has no hyphenation convention at all); turned
-    off here the same way a code-line wrap would want."""
+    `break_long_words=True` is needed, not just `textwrap`'s own default:
+    a path has no spaces for it to break on at all, so without this a
+    name longer than `width` would never wrap and fall back to the
+    unwrapped `text` below. `break_on_hyphens=False`, unlike that default,
+    since a path's hyphens are literal characters, not a hyphenation
+    point to break at."""
     text = f"{_WHERE_LABEL}{where}"
     wrapped = textwrap.wrap(
         text,
@@ -225,15 +227,36 @@ def _content_leaf(lines: list[str]) -> dict:
     }
 
 
+def _header_name_max_chars(fm, title_label: str) -> int:
+    """How many characters the header's name segment gets before
+    `details._ellipsize` has to cut it: the panel's own column width,
+    less the title segment sitting next to it (bold, never dropped, so
+    it must always fit too) and `details._PREVIEW_HEADER_RESERVED_CELLS`
+    for the close control and the left/right min gap -- the same budget
+    `details.preview_header_name_max_chars` computes for its own size
+    segment, just swapped for this panel's title segment. Without this, a
+    long file/folder name can push the close control clean off the
+    column (`details.preview_header_leaf`'s own doc on why its name
+    segment is ellipsized the same way)."""
+    column_width = int(details.preview_column_width_cells(fm))
+    title_cells = len(title_label) + 2  # padded " <title> "
+    name_padding = 2  # padded " <name> "
+    budget = column_width - title_cells - details._PREVIEW_HEADER_RESERVED_CELLS - name_padding
+    return max(4, budget)
+
+
 def _header_leaf(fm, *, title_text: str) -> Node:
     """The panel's one-line header: the panel's own title ("Info"/
     "Properties", bold) and the selected name (or "<N> items") as left
     segments, a close (×) control as the lone right segment -- the same
     `StatusBar`-with-an-`action_id`-segment shape `details.
     preview_header_leaf` already uses for its own close control, reused
-    rather than reinvented."""
+    rather than reinvented. `title_text` is ellipsized (`_header_name_max_chars`)
+    so a long name can't push the close control out of the column."""
+    title_label = info_panel_title()
+    title_text = details._ellipsize(title_text, _header_name_max_chars(fm, title_label))
     left_segments = [
-        chrome._segment(fm, f" {info_panel_title()} ", bold=True),
+        chrome._segment(fm, f" {title_label} ", bold=True),
         chrome._segment(fm, f" {title_text} "),
     ]
     right_segments = [chrome._segment(fm, " × ", action_id=INFO_PANEL_CLOSE_ACTION)]
@@ -278,17 +301,22 @@ def info_pane(fm) -> Node:
     into the same preview column either way. Reads `fm._selection_candidates()`
     fresh, so the panel always shows whatever is selected *right now* --
     the issue's own "follows the current selection" ask -- rather than
-    whatever was selected when it was opened. A plain `Column` (header,
-    body, optional Tags… row), not a `Split`: none of its own rows is a
+    whatever was selected when it was opened. With nothing selected, falls
+    back to `fm._search_root()` -- the folder being browsed -- the same way
+    Finder's own Get Info targets the enclosing window when nothing is
+    selected in it. That fallback is also what makes the background
+    (empty-space) right-click's own "Get Info" work:
+    `overlays.background_context_menu_items` targets that same folder
+    precisely because nothing is selected on that path, so without this
+    fallback the panel would always land on "nothing selected" instead of
+    showing the folder it was asked about. A plain `Column` (header, body,
+    optional Tags… row), not a `Split`: none of its own rows is a
     user-resizable divider, same reasoning `details.details_pane`'s own
     doc gives for every chrome bar here."""
-    nodes = fm._selection_candidates()
+    nodes = fm._selection_candidates() or [fm._search_root()]
     width = max(10, int(details.preview_column_width_cells(fm)) - 2)
     node: FsNode | None = nodes[0] if len(nodes) == 1 else None
-    if not nodes:
-        title_text = "No Selection"
-        lines = ["Nothing selected"]
-    elif len(nodes) == 1:
+    if len(nodes) == 1:
         title_text = node.name
         lines = single_node_lines(fm, node, width=width)
         if fm._tags_supported:
