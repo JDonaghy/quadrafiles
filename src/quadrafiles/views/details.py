@@ -27,16 +27,23 @@ from __future__ import annotations
 import math
 import mimetypes
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
-from ..fs import Node, _is_under, _natural_key, _sort_key, ensure_loaded
+from ..fs import Node, _is_under, _natural_key, _sort_key, date_added, ensure_loaded
 from ..icons import image_wire, image_wire_for
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
+from ..settings import (
+    DEFAULT_COLUMN_ORDER,
+    DEFAULT_HIDDEN_COLUMNS,
+    resolved_column_order,
+    resolved_hidden_columns,
+)
 from ..tags import _tag_dot_span
 from ..theme import _styled_text
 from . import chrome
@@ -147,14 +154,136 @@ def _filter_children(children: list[Node], query: str) -> list[Node]:
     return [c for c in children if q in c.name.lower()]
 
 
-# The four standard columns' own `Flex` weights, in column order (Name,
-# Size, Modified, Kind) -- shared between `details_table`'s own `columns`
-# list and `_modified_column_width_cells`'s proportional-share math below,
-# so the two can never silently drift apart. `_WHERE_FLEX_WEIGHT` is the
-# fifth, search-only Where column's own weight (#56).
-_COLUMN_FLEX_WEIGHTS = (2.0, 1.0, 1.5, 1.2)
-_WHERE_FLEX_WEIGHT = 2.0
-_MODIFIED_COLUMN_INDEX = 2
+@dataclass(frozen=True)
+class _ColumnSpec:
+    """One dynamic (non-Name) details-grid column's own title/`Flex`
+    weight/alignment (#205/#98's own `settings.COLUMN_IDS`) -- the single
+    per-id lookup `_column_defs`/`_column_cell_text`/`_column_flex_weight`
+    all key off, instead of a hardcoded position in a fixed tuple. Name
+    itself (always shown, always first, never reorderable -- `settings.
+    COLUMN_IDS`'s own doc) and the search-only Where column (#56) aren't
+    in this table at all; both are still fixed, so they stay their own
+    named constants (`_NAME_COLUMN_FLEX_WEIGHT`/`_WHERE_FLEX_WEIGHT`)
+    below."""
+
+    title: str
+    flex: float
+    align: str = "Left"
+
+
+# Every column `settings.COLUMN_IDS` names, by id -- Size/Modified/Kind's
+# own title/weight/alignment unchanged from the old fixed-position tuple
+# this replaces (so a default/untouched `Settings` paints exactly the same
+# three columns, in the same order, at the same widths, as before this
+# existed), plus Created/Date Added/Tags/Permissions (#205/#98), hidden by
+# default (`settings.DEFAULT_HIDDEN_COLUMNS`) until a header menu/View
+# Options checks one on (#207).
+_COLUMN_SPECS: dict[str, _ColumnSpec] = {
+    "size": _ColumnSpec("Size", 1.0, "Right"),
+    "modified": _ColumnSpec("Modified", 1.5),
+    "kind": _ColumnSpec("Kind", 1.2),
+    "created": _ColumnSpec("Created", 1.5),
+    "date_added": _ColumnSpec("Date Added", 1.5),
+    "tags": _ColumnSpec("Tags", 1.0),
+    "permissions": _ColumnSpec("Permissions", 1.2),
+}
+_NAME_COLUMN_FLEX_WEIGHT = 2.0
+_WHERE_FLEX_WEIGHT = 2.0  # search-only Where column's own weight (#56)
+
+# Date-valued columns this app also narrows for a tight column, the same
+# way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
+# `created` rides the same `stat()` call every entry already pays
+# (`fs._safe_ctime`), same as `modified` (`fs._safe_mtime`). `date_added`
+# is deliberately excluded: `fs.date_added` costs a subprocess per call
+# (its own doc), so nothing here calls it just to measure a width, only
+# once a row actually needs painting (`_column_cell_text`'s own "date_added"
+# branch).
+_DATE_COLUMN_IDS = ("modified", "created")
+
+
+def _column_flex_weight(col_id: str) -> float:
+    """`col_id`'s own `Flex` weight -- `_NAME_COLUMN_FLEX_WEIGHT`/
+    `_WHERE_FLEX_WEIGHT` for the two fixed ids outside `_COLUMN_SPECS`,
+    else that table's own entry. Used to build the dynamic `weights` list
+    `_flex_column_width_cells` shares with `_modified_column_width_cells`'s
+    own fixed-position call."""
+    if col_id == "name":
+        return _NAME_COLUMN_FLEX_WEIGHT
+    if col_id == "where":
+        return _WHERE_FLEX_WEIGHT
+    return _COLUMN_SPECS[col_id].flex
+
+
+def _column_defs(column_ids: Sequence[str]) -> list[dict]:
+    """The wire `columns` list for `column_ids` (Name first, then every
+    visible non-Name id in order, then Where last when present -- see
+    `_visible_column_ids`/`_list_leaf`'s own doc for how that list is
+    built) -- one dict per id, in the same order, each a `Flex`-width
+    column def exactly like the old fixed four always were."""
+    defs = []
+    for col_id in column_ids:
+        if col_id == "name":
+            defs.append({"title": "Name", "width": {"Flex": _NAME_COLUMN_FLEX_WEIGHT}, "align": "Left"})
+        elif col_id == "where":
+            defs.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
+        else:
+            spec = _COLUMN_SPECS[col_id]
+            defs.append({"title": spec.title, "width": {"Flex": spec.flex}, "align": spec.align})
+    return defs
+
+
+def _visible_column_ids(
+    column_order: Sequence[str] | None, hidden_columns: frozenset[str] | None
+) -> list[str]:
+    """The non-Name column ids actually shown, in order: `column_order`
+    (`settings.DEFAULT_COLUMN_ORDER` when `None` -- a direct caller, or a
+    live `fm` whose `_settings` carries no override) filtered to drop
+    whatever `hidden_columns` (`settings.DEFAULT_HIDDEN_COLUMNS` when
+    `None`) names, and any id this build doesn't recognize at all (a
+    newer build's column, written to a settings file an older build then
+    reads -- degrades the same way `settings._settings_from_dict` already
+    does for a malformed field, rather than crashing on it)."""
+    order = DEFAULT_COLUMN_ORDER if column_order is None else column_order
+    hidden = DEFAULT_HIDDEN_COLUMNS if hidden_columns is None else hidden_columns
+    return [col for col in order if col in _COLUMN_SPECS and col not in hidden]
+
+
+def _column_cell_text(
+    node: Node,
+    col_id: str,
+    *,
+    width_chars: float | None = None,
+    tag_color_for: Callable[[Node], str | None] | None = None,
+) -> str:
+    """One dynamic (non-Name) column's own cell text for `node` -- the
+    per-id counterpart to `_column_defs`'s per-id header, shared by
+    `details_table`'s flat rows and `_tree_row_cells`'s tree rows.
+    `width_chars` only narrows a date-valued column (`_DATE_COLUMN_IDS`);
+    every other id ignores it. `tag_color_for` (#54) is `None` for a
+    direct caller that doesn't care about tags, same as the Name cell's
+    own leading dot -- the Tags column just reads back empty for every
+    row then, rather than raising."""
+    if col_id == "size":
+        if node.is_dir:
+            return human_folder_size(len(node.children) if node.children is not None else None)
+        return human_size(node.size_bytes)
+    if col_id == "modified":
+        return human_mtime(node.mtime, width_chars=width_chars)
+    if col_id == "kind":
+        return human_kind(node.name, node.is_dir)
+    if col_id == "created":
+        return human_mtime(node.ctime, width_chars=width_chars)
+    if col_id == "date_added":
+        # Costs a subprocess per call on macOS, never cached onto `Node`
+        # itself (`fs.date_added`'s own doc) -- reached only for a row
+        # this column is actually painting, same contract every other
+        # cell here already has (compute it, don't pre-fetch it).
+        return human_mtime(date_added(node.path))
+    if col_id == "tags":
+        return (tag_color_for(node) or "") if tag_color_for is not None else ""
+    if col_id == "permissions":
+        return node.permissions or ""
+    return ""
 
 
 def _size_sort_key(node: Node) -> tuple[bool, int]:
@@ -181,17 +310,65 @@ def _where_sort_key(node: Node) -> tuple[str, str]:
     return (str(node.path.parent).lower(), node.name.lower())
 
 
-_COLUMN_SORT_KEYS = {0: _sort_key, 1: _size_sort_key, 2: _mtime_sort_key, 3: _kind_sort_key, 4: _where_sort_key}
+def _created_sort_key(node: Node) -> tuple[bool, float]:
+    """Created-time ascending, with a missing value first -- same shape
+    as `_mtime_sort_key`, just off `Node.ctime` (#205) instead of
+    `.mtime`."""
+    return (node.ctime is None, node.ctime or 0.0)
 
 
-def _sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
-    """`children` ordered by details-table column `col` (0 Name, 1 Size, 2
-    Modified, 3 Kind). Name sorts directories first then case-insensitive
-    name -- the tree's own order, so the unsorted (`col == 0`, not
-    `reverse`) case matches a freshly loaded folder exactly. Size/Modified
-    sort purely by value, with a missing value (a directory's size) sorting
-    first; Kind sorts by its label, directories first, name as tiebreak."""
-    key = _COLUMN_SORT_KEYS.get(col, _sort_key)
+def _permissions_sort_key(node: Node) -> tuple[bool, str]:
+    """Permissions ascending by their own rendered string (#205's
+    `Node.permissions`), with a missing value first."""
+    return (node.permissions is None, node.permissions or "")
+
+
+# Every column id's own sort key, by id rather than a fixed position --
+# `_sort_children`/`_tree_sort_children` look a `col`'s own id up in
+# `column_ids` first, then here, so reordering/hiding a column (#205)
+# never has to renumber this table. "tags"/"date_added" have no entry:
+# a tag's color lives behind the caller's own `tag_color_for` callback,
+# not a `Node` field, and Date Added costs a subprocess per call
+# (`_column_cell_text`'s own doc) -- sorting a whole folder by either
+# falls back to the Name key below, same as any id this dict doesn't
+# recognize at all.
+_SORT_KEY_BY_ID: dict[str, Callable[[Node], tuple]] = {
+    "name": _sort_key,
+    "size": _size_sort_key,
+    "modified": _mtime_sort_key,
+    "kind": _kind_sort_key,
+    "where": _where_sort_key,
+    "created": _created_sort_key,
+    "permissions": _permissions_sort_key,
+}
+
+# The historical fixed column order `_sort_children`/`_tree_sort_children`
+# fall back to when a caller doesn't pass its own `column_ids` -- every
+# existing caller (`FileManager._visible_children`'s own `_row_list` call,
+# in `app.py`, not yet column-id-aware) keeps sorting exactly this way,
+# matching the fixed four(+Where) columns that were the only ones that
+# ever existed before #205/#206.
+_DEFAULT_SORT_COLUMN_IDS: tuple[str, ...] = ("name", "size", "modified", "kind", "where")
+
+
+def _sort_children(
+    children: list[Node],
+    col: int,
+    reverse: bool,
+    column_ids: Sequence[str] = _DEFAULT_SORT_COLUMN_IDS,
+) -> list[Node]:
+    """`children` ordered by details-table column `col` -- an index into
+    `column_ids` (defaulting to the historical fixed Name/Size/Modified/
+    Kind/Where order; a caller building a dynamic column list, #206,
+    passes its own instead so `col`'s own id resolves against whatever is
+    actually rendered at that position). Name sorts directories first
+    then case-insensitive name -- the tree's own order, so the unsorted
+    (`col == 0`, not `reverse`) case matches a freshly loaded folder
+    exactly. Size/Modified/Created sort purely by value, with a missing
+    value (a directory's size, say) sorting first; Kind sorts by its
+    label, directories first, name as tiebreak."""
+    col_id = column_ids[col] if 0 <= col < len(column_ids) else "name"
+    key = _SORT_KEY_BY_ID.get(col_id, _sort_key)
     ordered = sorted(children, key=key)
     return list(reversed(ordered)) if reverse else ordered
 
@@ -208,23 +385,33 @@ def _folders_first(ordered: list[Node]) -> list[Node]:
     return dirs + files
 
 
-def _tree_sort_children(children: list[Node], col: int, reverse: bool) -> list[Node]:
+def _tree_sort_children(
+    children: list[Node],
+    col: int,
+    reverse: bool,
+    column_ids: Sequence[str] = _DEFAULT_SORT_COLUMN_IDS,
+) -> list[Node]:
     """One `TreeTableController` level's own children (#132), `col`/
     `reverse`-ordered with directories pinned ahead of files regardless of
-    column -- `_sort_children` only gives that for free on columns 0
-    (Name) and 3 (Kind); Size/Modified sort purely by value (see
-    `_size_sort_key`/`_mtime_sort_key`'s own doc), which can and does
-    interleave a directory in among same-magnitude files. `TreeTable`'s
-    own `folders_first` flag would otherwise do exactly this, but only as
+    column -- `_sort_children` only gives that for free on Name/Kind;
+    Size/Modified/Created sort purely by value (see `_size_sort_key`/
+    `_mtime_sort_key`'s own doc), which can and does interleave a
+    directory in among same-magnitude files. `TreeTable`'s own
+    `folders_first` flag would otherwise do exactly this, but only as
     part of the engine's own per-level re-sort -- disabled here
     (`_list_leaf`'s own `sort_override=True`, needed so Size/Modified sort
     by real value rather than cell text), so this app has to pin it back
-    on itself."""
-    return _folders_first(_sort_children(children, col, reverse))
+    on itself. `column_ids` is `_sort_children`'s own -- see its doc."""
+    return _folders_first(_sort_children(children, col, reverse, column_ids))
 
 
 def _row_list_key(
-    folder: Node, sort_col: int, sort_reverse: bool, filter_text: str, preserve_order: bool = False
+    folder: Node,
+    sort_col: int,
+    sort_reverse: bool,
+    filter_text: str,
+    preserve_order: bool = False,
+    column_ids: Sequence[str] = _DEFAULT_SORT_COLUMN_IDS,
 ) -> tuple:
     """Everything `_row_list`'s result depends on, for one `folder`: `folder`
     and `folder.children` themselves (not their `id()`), so a reload --
@@ -252,8 +439,15 @@ def _row_list_key(
     a column), so this never changes without `sort_col`/`sort_reverse`
     changing right alongside it. Carried explicitly anyway rather than
     relied on implicitly, so this key's own doc stays the single place that
-    has to reason about it."""
-    return (folder, folder.children, sort_col, sort_reverse, filter_text, preserve_order)
+    has to reason about it.
+
+    `column_ids` (#206) is part of the key for the same reason: `sort_col`
+    is only ever an index into it, so a column list that reorders/hides a
+    column (#205) while `sort_col` itself stays numerically the same can
+    still change what that index actually sorts by -- a tuple, not a list,
+    since this key must stay hashable-by-value, the same way every other
+    element here already is."""
+    return (folder, folder.children, sort_col, sort_reverse, filter_text, preserve_order, tuple(column_ids))
 
 
 def _row_list_key_matches(a: tuple, b: tuple) -> bool:
@@ -269,7 +463,13 @@ def _row_list_key_matches(a: tuple, b: tuple) -> bool:
 
 
 def _row_list(
-    folder: Node, *, sort_col: int, sort_reverse: bool, filter_text: str, preserve_order: bool = False
+    folder: Node,
+    *,
+    sort_col: int,
+    sort_reverse: bool,
+    filter_text: str,
+    preserve_order: bool = False,
+    column_ids: Sequence[str] = _DEFAULT_SORT_COLUMN_IDS,
 ) -> list[Node]:
     """`folder`'s children, filtered and sorted for the details table --
     memoized on `folder` itself (`Node._row_cache`, #74) so that repeating
@@ -289,13 +489,15 @@ def _row_list(
     `_sort_children` column re-sort entirely, keeping `folder.children` in
     whatever order it already arrived in -- most-recently-used first for
     Recents, by name for a tag, both decided once by `_virtual_listing_
-    worker`, never by this app-global column sort."""
-    key = _row_list_key(folder, sort_col, sort_reverse, filter_text, preserve_order)
+    worker`, never by this app-global column sort. `column_ids` (#206) is
+    `_sort_children`'s own -- see `_row_list_key`'s doc for why it's part
+    of the cache key too."""
+    key = _row_list_key(folder, sort_col, sort_reverse, filter_text, preserve_order, column_ids)
     cached = folder._row_cache
     if cached is not None and _row_list_key_matches(cached[0], key):
         return cached[1]
     shown = _filter_children(folder.children or [], filter_text)
-    rows = shown if preserve_order else _sort_children(shown, sort_col, sort_reverse)
+    rows = shown if preserve_order else _sort_children(shown, sort_col, sort_reverse, column_ids)
     folder._row_cache = (key, rows)
     return rows
 
@@ -367,6 +569,8 @@ def details_table(
     window_start: int | None = None,
     window_total: int | None = None,
     show_extensions: bool = True,
+    column_order: Sequence[str] | None = None,
+    hidden_columns: frozenset[str] | None = None,
 ) -> dict:
     """A flat data_table descriptor for one opened folder's contents, as the
     content subtree of tab `index` -- a pure dict builder with no `fm`/
@@ -438,16 +642,23 @@ def details_table(
     on when it was loaded, see `fs.load_children`) paints `"decoration":
     "Muted"`, the same dim-text treatment the empty/no-matches placeholder
     rows above already use, so a shown dotfile/hidden entry reads as
-    secondary rather than identical to an ordinary row."""
+    secondary rather than identical to an ordinary row.
+
+    `column_order`/`hidden_columns` (#205/#206) pick which non-Name
+    columns actually show, and in what order -- `settings.
+    DEFAULT_COLUMN_ORDER`/`DEFAULT_HIDDEN_COLUMNS` (Size, Modified, Kind,
+    in that order; everything else hidden) for a direct caller that
+    doesn't pass either, which paints exactly the same three columns, in
+    the same order, this function always has. `sort_col`/`column_overrides`
+    are both positions into the resulting column list (Name first, then
+    every visible id in `column_order`, then Where last when `where_for`
+    is given), not a fixed Name/Size/Modified/Kind/Where position any
+    more -- see `_visible_column_ids`/`_column_defs`."""
     table_id = f"fm:grid:{index}"
-    columns = [
-        {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
-        {"title": "Size", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[1]}, "align": "Right"},
-        {"title": "Modified", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[2]}, "align": "Left"},
-        {"title": "Kind", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[3]}, "align": "Left"},
-    ]
+    column_ids = ["name", *_visible_column_ids(column_order, hidden_columns)]
     if where_for is not None:
-        columns.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
+        column_ids.append("where")
+    columns = _column_defs(column_ids)
     if 0 <= sort_col < len(columns):
         arrow = "▼" if sort_reverse else "▲"
         columns[sort_col] = {**columns[sort_col], "title": f"{columns[sort_col]['title']} {arrow}"}
@@ -483,23 +694,22 @@ def details_table(
                 name = f"{_codicon_glyph(child)} {display_name}"
             else:
                 name = display_name
-            if child.is_dir:
-                size = human_folder_size(len(child.children) if child.children is not None else None)
-            else:
-                size = human_size(child.size_bytes)
-            modified = human_mtime(child.mtime, width_chars=modified_width_chars)
-            kind = human_kind(child.name, child.is_dir)
             dot = _tag_dot_span(tag_color_for(child)) if tag_color_for is not None else None
             name_spans = [dot] if dot is not None else []
             name_spans.append({"text": name, "fg": None, "bg": None})
-            cells = [{"spans": name_spans}, _styled_text(size), _styled_text(modified), _styled_text(kind)]
-            if where_for is not None:
-                cells.append(_styled_text(where_for(child)))
+            cells = [{"spans": name_spans}]
+            for col_id in column_ids[1:]:
+                width = modified_width_chars if col_id == "modified" else None
+                cells.append(
+                    _styled_text(_column_cell_text(child, col_id, width_chars=width, tag_color_for=tag_color_for))
+                )
             row = {"cells": cells}
             if child.hidden:
                 row["decoration"] = "Muted"
             rows.append(row)
 
+    overrides = [None] * len(columns) if column_overrides is None else list(column_overrides)
+    overrides = (overrides + [None] * len(columns))[: len(columns)]
     result = {
         "id": table_id,
         "columns": columns,
@@ -521,7 +731,7 @@ def details_table(
         # a 16-color terminal rounds the stripe back to the row's own
         # color and simply drops it, nothing this app needs to branch on.
         "striped": True,
-        "column_overrides": [None] * len(columns) if column_overrides is None else column_overrides,
+        "column_overrides": overrides,
     }
     if window_start is not None and window_total is not None:
         result["items_window"] = {"start": window_start, "total": window_total}
@@ -949,48 +1159,38 @@ def _grid_pane_width_cells(fm) -> float:
     return remainder
 
 
-def _modified_column_width_cells(
-    fm, *, extra_column: bool, overrides: list[float | None] | None = None
+def _flex_column_width_cells(
+    fm, *, weights: Sequence[float], col_index: int, overrides: Sequence[float | None]
 ) -> float:
-    """How many *character cells* the Modified column actually has to
-    paint into right now -- `column_overrides[_MODIFIED_COLUMN_INDEX]`
-    if the user has dragged that column to a pinned width, else this
-    column's own share of `_grid_pane_width_cells`'s Flex pool (any
-    *other* pinned column's own width comes out of that pool first, same
-    as a real divider drag narrows every column next to it). `extra_column`
-    is `True` for a search tab's own fifth (Where) column (#56), which
-    shares the same pool. Feeds `fmt.human_mtime`'s own `width_chars`,
-    which compares it against `len()` of a candidate date string -- a
-    *character* count on every backend, never pixels.
+    """How many *character cells* the column at `col_index` of `weights`'s
+    own `Flex` pool actually has to paint into right now --
+    `overrides[col_index]` if the user has dragged that column to a
+    pinned width, else that column's own share of `_grid_pane_width_cells`'s
+    pool (any *other* pinned column's own width comes out of that pool
+    first, same as a real divider drag narrows every column next to it).
+    The shared math `_modified_column_width_cells` (the live grid's fixed
+    Name/Size/Modified/Kind[/Where] case) and `_date_column_widths_by_id`
+    (#206's own dynamic, settings-driven column list) both reduce to --
+    neither has to re-derive it, just its own `weights`/`col_index`.
 
-    `_grid_pane_width_cells` and `column_overrides` are both in the
-    viewport's own native unit: TUI columns on the TUI (`fm._char_width
-    <= 1.0`), but pixels on a real pixel backend (`QuiApp.viewport()`'s
-    own doc). Everything in between stays in that native unit -- the
-    border inset and the one-divider-per-column-gap both go through
-    `_quantise_divider` so they're never a whole pixel short when
-    `_grid_pane_width_cells`'s own pixel total is -- and only the final
-    result is converted to a character count, by dividing by
-    `fm._char_width` once, right before returning. Skipping that last
-    division (comparing a pixel count against `len()` directly) is
-    exactly the TUI-only bug this converts away from: a ~150px column
-    would read as "150 chars" wide, the widest date tier would always
-    "fit", and the engine would truncate it mid-value on every native
-    backend -- see `_grid_pane_width_cells`'s own doc for why
-    underestimating the character count here is always safe, same as
-    underestimating the pixel width was.
-
-    `overrides` is the painted tab's own pinned widths
-    (`Model.tab_column_overrides[index]`); `None` reads the active tab's
-    (`fm.column_overrides`)."""
-    overrides = list(fm.column_overrides if overrides is None else overrides)
-    weights = list(_COLUMN_FLEX_WEIGHTS)
-    if extra_column:
-        overrides.append(getattr(fm, "_where_width", None))
-        weights.append(_WHERE_FLEX_WEIGHT)
-    modified_override = overrides[_MODIFIED_COLUMN_INDEX]
-    if modified_override is not None:
-        width = max(1.0, float(modified_override))
+    `_grid_pane_width_cells` and `overrides` are both in the viewport's
+    own native unit: TUI columns on the TUI (`fm._char_width <= 1.0`),
+    but pixels on a real pixel backend (`QuiApp.viewport()`'s own doc).
+    Everything in between stays in that native unit -- the border inset
+    and the one-divider-per-column-gap both go through `_quantise_divider`
+    so they're never a whole pixel short when `_grid_pane_width_cells`'s
+    own pixel total is -- and only the final result is converted to a
+    character count, by dividing by `fm._char_width` once, right before
+    returning. Skipping that last division (comparing a pixel count
+    against `len()` directly) is exactly the TUI-only bug this converts
+    away from: a ~150px column would read as "150 chars" wide, the widest
+    date tier would always "fit", and the engine would truncate it
+    mid-value on every native backend -- see `_grid_pane_width_cells`'s
+    own doc for why underestimating the character count here is always
+    safe, same as underestimating the pixel width was."""
+    pinned = overrides[col_index] if col_index < len(overrides) else None
+    if pinned is not None:
+        width = max(1.0, float(pinned))
     else:
         fixed_total = sum(ov for ov in overrides if ov is not None)
         flex_total = sum(w for w, ov in zip(weights, overrides) if ov is None)
@@ -1001,10 +1201,83 @@ def _modified_column_width_cells(
         if flex_total <= 0:
             width = max(1.0, content)
         else:
-            width = max(1.0, content * (_COLUMN_FLEX_WEIGHTS[_MODIFIED_COLUMN_INDEX] / flex_total))
+            width = max(1.0, content * (weights[col_index] / flex_total))
     if fm._char_width > 1.0:
         return max(1.0, width / fm._char_width)
     return width
+
+
+# The fixed Name/Size/Modified/Kind weights `_modified_column_width_cells`
+# itself (not the dynamic, settings-driven column list) always assumes --
+# Modified is always at `_MODIFIED_COLUMN_INDEX` in this one fixed list,
+# same position it's always held since before #205/#206 existed.
+_FIXED_COLUMN_FLEX_WEIGHTS = (_NAME_COLUMN_FLEX_WEIGHT, 1.0, 1.5, 1.2)
+_MODIFIED_COLUMN_INDEX = 2
+
+
+def _modified_column_width_cells(
+    fm, *, extra_column: bool, overrides: list[float | None] | None = None
+) -> float:
+    """How many *character cells* the Modified column actually has to
+    paint into right now, assuming the fixed Name/Size/Modified/Kind[/
+    Where] column list every caller of this function still paints
+    (`_FIXED_COLUMN_FLEX_WEIGHTS`/`_MODIFIED_COLUMN_INDEX`) -- a thin,
+    backward-compatible wrapper over `_flex_column_width_cells`'s own
+    general math. `extra_column` is `True` for a search tab's own fifth
+    (Where) column (#56), which shares the same pool. Feeds `fmt.
+    human_mtime`'s own `width_chars`, which compares it against `len()`
+    of a candidate date string -- a *character* count on every backend,
+    never pixels. `overrides` is the painted tab's own pinned widths
+    (`Model.tab_column_overrides[index]`); `None` reads the active tab's
+    (`fm.column_overrides`).
+
+    A caller whose column list is actually dynamic (#206's own settings-
+    driven order/visibility, `_list_leaf`) reaches for
+    `_date_column_widths_by_id` instead -- that one keys off a column's
+    own id, found at whatever position it currently sits at, rather than
+    this function's permanently-fixed `_MODIFIED_COLUMN_INDEX`."""
+    overrides = list(fm.column_overrides if overrides is None else overrides)
+    weights = list(_FIXED_COLUMN_FLEX_WEIGHTS)
+    if extra_column:
+        overrides.append(getattr(fm, "_where_width", None))
+        weights.append(_WHERE_FLEX_WEIGHT)
+    return _flex_column_width_cells(fm, weights=weights, col_index=_MODIFIED_COLUMN_INDEX, overrides=overrides)
+
+
+def _date_column_widths_by_id(
+    fm, column_ids: Sequence[str], overrides: Sequence[float | None]
+) -> dict[str, float]:
+    """`{"modified": width_chars, "created": width_chars}` for whichever
+    of `_DATE_COLUMN_IDS` actually appears in `column_ids` (Name first,
+    then every currently-visible id, in order, #206) -- the settings-
+    driven generalization of `_modified_column_width_cells`'s own fixed-
+    position math: `column_ids.index(col_id)` finds each date column's
+    *current* position instead of a hardcoded one, so a column that gets
+    reordered, or hidden and shown again, still narrows right. `overrides`
+    is `column_ids`-shaped (one entry per id, `None` for an unpinned one);
+    `_list_leaf` pads/truncates the tab's own stored list to match before
+    calling this, since that list was always sized for the old fixed
+    four columns, not however many are visible now."""
+    weights = [_column_flex_weight(col_id) for col_id in column_ids]
+    widths: dict[str, float] = {}
+    for col_id in _DATE_COLUMN_IDS:
+        if col_id in column_ids:
+            widths[col_id] = _flex_column_width_cells(
+                fm, weights=weights, col_index=column_ids.index(col_id), overrides=overrides
+            )
+    return widths
+
+
+def _padded_overrides(overrides: Sequence[float | None] | None, count: int) -> list[float | None]:
+    """`overrides` (`None` treated as empty) resized to exactly `count`
+    entries: padded with `None` (unpinned) when shorter, truncated when
+    longer. `Model.tab_column_overrides[index]` (`app.py`) is still sized
+    for the old fixed four columns, never the dynamic, settings-driven
+    list #206 adds -- every one of this module's own column-list builders
+    pads/truncates through here rather than indexing the raw stored list
+    directly, so a custom column count never over/under-runs it."""
+    padded = list(overrides or [])
+    return (padded + [None] * count)[:count]
 
 
 def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int, int]:
@@ -1046,37 +1319,27 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
     return start, count
 
 
-def _tree_columns(
-    where_for: Callable[[Node], str] | None,
-    overrides: list[float | None] | None = None,
-    where_width: float | None = None,
-) -> list[dict]:
-    """The `TreeTableController`'s own `columns` -- the same four (plus a
-    search tab's Where, #56) `details_table` paints, minus its own manual
-    ▲/▼ title marker: that marker only exists there because the raw
+def _tree_columns(column_ids: Sequence[str], overrides: Sequence[float | None] | None = None) -> list[dict]:
+    """The `TreeTableController`'s own `columns` for `column_ids` (Name
+    first, then every currently-visible id, in order, then Where last
+    when present -- `_list_leaf`'s own doc) -- the same per-id defs
+    `details_table` paints (`_column_defs`), minus its own manual ▲/▼
+    title marker: that marker only exists there because the raw
     `data_table` dict never carries a `sort` field at all (see
     `details_table`'s own doc) -- `_list_leaf`'s `TreeTable` call passes
     `sort=` instead, and the engine paints the header's own sort arrow
     from that directly, so baking a second one into the title here would
     just double it up.
 
-    `overrides` is the painted tab's own pinned widths (one per base
-    column, `None` for unpinned) and `where_width` the Where column's;
-    a pinned column paints at exactly that width in the viewport's native
+    `overrides` is the painted tab's own pinned widths, one per entry of
+    `column_ids` (`None` for unpinned) -- `_list_leaf` pads/truncates the
+    tab's own stored list to that length first (`_padded_overrides`)
+    before calling this, same as `_date_column_widths_by_id` requires. A
+    pinned column paints at exactly that width in the viewport's native
     unit (`{"Native": w}`, the same unit `ColumnResized` reports), every
     other column keeps its Flex share of what's left."""
-    columns = [
-        {"title": "Name", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[0]}, "align": "Left"},
-        {"title": "Size", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[1]}, "align": "Right"},
-        {"title": "Modified", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[2]}, "align": "Left"},
-        {"title": "Kind", "width": {"Flex": _COLUMN_FLEX_WEIGHTS[3]}, "align": "Left"},
-    ]
-    if where_for is not None:
-        columns.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
-    pinned = list(overrides or [])
-    if where_for is not None:
-        pinned.append(where_width)
-    for column, width in zip(columns, pinned):
+    columns = _column_defs(column_ids)
+    for column, width in zip(columns, overrides or []):
         if width is not None:
             column["width"] = {"Native": float(width)}
     return columns
@@ -1085,22 +1348,27 @@ def _tree_columns(
 def _tree_row_cells(
     node: Node,
     *,
+    column_ids: Sequence[str],
     collisions: frozenset[str],
     show_extensions: bool,
     nerd_fonts_enabled: bool,
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
-    modified_width_chars: float | None,
+    width_chars_by_id: dict[str, float],
     muted_fg: dict | None,
     cut_paths: frozenset[Path] = frozenset(),
 ) -> list[dict]:
-    """One `TreeTableControllerNode`'s own `cells`, in the same column
-    order and with the same Name-cell marker/tag-dot/extension-hiding
-    treatment `details_table`'s row loop gives a flat row for `node` --
-    `collisions` is always computed against `node`'s own siblings
-    (`_extension_collisions` of whichever `children` list `node` came
-    from), never the whole tree, the same scope a flat table's single
-    listing already gave it.
+    """One `TreeTableControllerNode`'s own `cells`, in `column_ids`'s own
+    order (Name first, then every currently-visible id, then Where last
+    when `where_for` is given -- `_list_leaf`'s own doc) and with the same
+    Name-cell marker/tag-dot/extension-hiding treatment `details_table`'s
+    row loop gives a flat row for `node` -- `collisions` is always
+    computed against `node`'s own siblings (`_extension_collisions` of
+    whichever `children` list `node` came from), never the whole tree,
+    the same scope a flat table's single listing already gave it.
+    `width_chars_by_id` (`_date_column_widths_by_id`) only narrows a
+    date-valued column id (`_DATE_COLUMN_IDS`) that's actually present;
+    every other id's own cell ignores it (`_column_cell_text`'s own doc).
 
     `TreeTableControllerNode` has no row-level `decoration` the way a flat
     `DataTable` row does -- there is no field to ask the engine to mute a
@@ -1123,34 +1391,32 @@ def _tree_row_cells(
     dot = _tag_dot_span(tag_color_for(node)) if tag_color_for is not None else None
     name_spans = [dot] if dot is not None else []
     name_spans.append({"text": name, "fg": fg, "bg": None})
-    if node.is_dir:
-        size = human_folder_size(len(node.children) if node.children is not None else None)
-    else:
-        size = human_size(node.size_bytes)
 
     def _muted(text: str) -> dict:
         return {"spans": [{"text": text, "fg": fg, "bg": None}]}
 
-    cells = [
-        {"spans": name_spans},
-        _muted(size),
-        _muted(human_mtime(node.mtime, width_chars=modified_width_chars)),
-        _muted(human_kind(node.name, node.is_dir)),
-    ]
-    if where_for is not None:
-        cells.append(_muted(where_for(node)))
+    cells = [{"spans": name_spans}]
+    for col_id in column_ids[1:]:
+        if col_id == "where":
+            text = where_for(node) if where_for is not None else ""
+        else:
+            text = _column_cell_text(
+                node, col_id, width_chars=width_chars_by_id.get(col_id), tag_color_for=tag_color_for
+            )
+        cells.append(_muted(text))
     return cells
 
 
 def _tree_table_node(
     node: Node,
     *,
+    column_ids: Sequence[str],
     collisions: frozenset[str],
     show_extensions: bool,
     nerd_fonts_enabled: bool,
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
-    modified_width_chars: float | None,
+    width_chars_by_id: dict[str, float],
     muted_fg: dict | None,
     sort_col: int,
     sort_reverse: bool,
@@ -1189,12 +1455,13 @@ def _tree_table_node(
         "id": node_id,
         "cells": _tree_row_cells(
             node,
+            column_ids=column_ids,
             collisions=collisions,
             show_extensions=show_extensions,
             nerd_fonts_enabled=nerd_fonts_enabled,
             tag_color_for=tag_color_for,
             where_for=where_for,
-            modified_width_chars=modified_width_chars,
+            width_chars_by_id=width_chars_by_id,
             muted_fg=muted_fg,
             cut_paths=cut_paths,
         ),
@@ -1208,12 +1475,13 @@ def _tree_table_node(
             payload["children"] = [
                 _tree_table_node(
                     child,
+                    column_ids=column_ids,
                     collisions=child_collisions,
                     show_extensions=show_extensions,
                     nerd_fonts_enabled=nerd_fonts_enabled,
                     tag_color_for=tag_color_for,
                     where_for=where_for,
-                    modified_width_chars=modified_width_chars,
+                    width_chars_by_id=width_chars_by_id,
                     muted_fg=muted_fg,
                     sort_col=sort_col,
                     sort_reverse=sort_reverse,
@@ -1221,7 +1489,7 @@ def _tree_table_node(
                     expanded_ids=expanded_ids,
                     cut_paths=cut_paths,
                 )
-                for child in _tree_sort_children(node.children, sort_col, sort_reverse)
+                for child in _tree_sort_children(node.children, sort_col, sort_reverse, column_ids)
             ]
     return payload
 
@@ -1239,6 +1507,25 @@ def _tree_empty_node(index: int, note: str, column_count: int) -> dict:
         "id": f"fm:grid:{index}:empty",
         "cells": [_styled_text(note), *[blank] * (column_count - 1)],
     }
+
+
+def _resolved_columns_for(fm, folder: Node) -> tuple[Sequence[str] | None, frozenset[str] | None]:
+    """The column order/hidden-set actually in effect for `folder`'s own
+    tab, straight off `fm._settings` (#205's own `Settings`/`FolderView`,
+    loaded once at startup, `settings.resolved_column_order`/
+    `resolved_hidden_columns` applying the per-folder-else-global
+    fallback) -- `(None, None)` when `fm` carries no `_settings` at all,
+    the same `getattr`-guarded "work with a geometry-only stub" story
+    `_modified_column_width_cells`'s own `_where_width` lookup already
+    follows, so a bare test double with none of `FileManager`'s own
+    persistence keeps building the exact fixed three-column (Size/
+    Modified/Kind) grid it always has -- `_visible_column_ids` already
+    treats `None`/`None` as "use the defaults" for exactly that reason."""
+    settings_obj = getattr(fm, "_settings", None)
+    if settings_obj is None:
+        return None, None
+    folder_key = str(folder.path)
+    return resolved_column_order(settings_obj, folder_key), resolved_hidden_columns(settings_obj, folder_key)
 
 
 def _list_leaf(
@@ -1272,7 +1559,7 @@ def _list_leaf(
     # Modified lexicographically ("10 KB" ahead of "2 KB", a later date
     # ahead of an earlier one spelled with a lower first digit) rather
     # than by the real byte count/timestamp `_sort_children`'s own
-    # `_COLUMN_SORT_KEYS` already gets right -- so this app keeps sorting
+    # `_SORT_KEY_BY_ID` already gets right -- so this app keeps sorting
     # each directory's own children itself (`_tree_table_node`/
     # `_tree_sort_children`), same as `details_table` already did for a
     # flat listing. `folders_first=True` is still passed (a cheap no-op
@@ -1295,10 +1582,26 @@ def _list_leaf(
     # `search` here is `grid_leaf`'s own `search or virtual` -- a `SearchState`
     # or a `VirtualListing` (#164, Recents/a tag); both carry `.finished`,
     # which is all this needs.
-    tab_overrides = fm.model.tab_column_overrides[index]
-    modified_width_chars = _modified_column_width_cells(
-        fm, extra_column=search is not None, overrides=tab_overrides
-    )
+    #
+    # `column_ids` (#205/#206): Name first, then every currently-visible
+    # non-Name id (`_resolved_columns_for`'s own `fm._settings` lookup),
+    # then Where last when this tab has one -- the live grid's own
+    # settings-driven replacement for the old permanently-fixed Name/
+    # Size/Modified/Kind[/Where] list. `tab_overrides` is the painted
+    # tab's own pinned widths (`Model.tab_column_overrides`, still sized
+    # for that old fixed list in `app.py`), padded/truncated to match
+    # `column_ids`'s own length (`_padded_overrides`) -- the Where slot,
+    # when present, is never part of that stored list at all (never was,
+    # even before this), so it's filled in from `fm._where_width`
+    # separately, same as the old `_tree_columns` call always did.
+    column_order, hidden_columns = _resolved_columns_for(fm, folder)
+    column_ids = ["name", *_visible_column_ids(column_order, hidden_columns)]
+    if where_for is not None:
+        column_ids.append("where")
+    tab_overrides = _padded_overrides(fm.model.tab_column_overrides[index], len(column_ids))
+    if where_for is not None:
+        tab_overrides[-1] = getattr(fm, "_where_width", None)
+    width_chars_by_id = _date_column_widths_by_id(fm, column_ids, tab_overrides)
     empty_note = None if search is None else ("(searching…)" if not search.finished else "(no results)")
     # `fm._visible_children` already applies `fm.sort_col`/`fm.sort_reverse`
     # (and the live filter) -- `_folders_first` only needs to pin
@@ -1323,12 +1626,13 @@ def _list_leaf(
         nodes = [
             _tree_table_node(
                 child,
+                column_ids=column_ids,
                 collisions=top_collisions,
                 show_extensions=fm.show_extensions,
                 nerd_fonts_enabled=fm._nerd_fonts_enabled,
                 tag_color_for=fm._tag_color_for,
                 where_for=where_for,
-                modified_width_chars=modified_width_chars,
+                width_chars_by_id=width_chars_by_id,
                 muted_fg=fm._muted_fg,
                 sort_col=fm.sort_col,
                 sort_reverse=fm.sort_reverse,
@@ -1340,7 +1644,7 @@ def _list_leaf(
         ]
     else:
         note = "(no matches)" if folder.children else (empty_note or "(empty folder)")
-        nodes = [_tree_empty_node(index, note, len(_tree_columns(where_for)))]
+        nodes = [_tree_empty_node(index, note, len(column_ids))]
     # `fm.selected_file` only paints as selected here when it sits
     # somewhere under `folder` -- any depth, not just a direct child, the
     # same "is this row even painted by this table" guard
@@ -1424,7 +1728,7 @@ def _list_leaf(
     )
 
     return TreeTable(
-        _tree_columns(where_for, tab_overrides, getattr(fm, "_where_width", None)),
+        _tree_columns(column_ids, tab_overrides),
         nodes,
         id=f"fm:grid:{index}",
         selected_id=selected_id,
