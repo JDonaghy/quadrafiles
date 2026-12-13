@@ -1,9 +1,12 @@
 """Persisted app settings (#83): the last open tabs and their folders, each
 folder's own remembered sort/view, the sidebar/preview ratios and
-visibility, and the two global View toggles (`show_hidden`/
-`show_extensions`) -- one JSON file in the platform's own config dir,
-loaded once at startup (`app.py`'s `FileManager.__init__`) and written back
-whenever any of it changes.
+visibility, the two global View toggles (`show_hidden`/`show_extensions`),
+and the details grid's own column order/visibility (#205/#98) -- global
+(`Settings.column_order`/`.hidden_columns`) with an optional per-folder
+override (`FolderView.column_order`/`.hidden_columns`,
+`resolved_column_order`/`resolved_hidden_columns`) -- one JSON file in the
+platform's own config dir, loaded once at startup (`app.py`'s
+`FileManager.__init__`) and written back whenever any of it changes.
 
 Framework-free, like `favorites.py` -- no `quadraui` import. Unlike
 `favorites.py` (always `~/.config`, no platform split -- see that module's
@@ -53,6 +56,23 @@ def settings_path(platform: str | None = None, home: Path | None = None) -> Path
     return _config_dir(platform, home) / _SETTINGS_FILENAME
 
 
+# Every details-grid column besides Name (#205/#98's own "Name (fixed)"):
+# always shown, always first, never reorderable, so it carries no id here
+# at all -- `column_order`/`hidden_columns` (on `Settings` and, optionally,
+# on `FolderView` below) only ever name one of these seven. The order
+# they're listed in here doubles as `DEFAULT_COLUMN_ORDER`'s own order --
+# Size, Modified, Kind first (matching the three fixed columns
+# `views.details` already paints after Name today), then the four new
+# column types this slice adds the backing metadata for (`fs.Node.ctime`/
+# `.permissions`, `fs.date_added`, and `tags`'s already-existing Finder
+# color tags), each starting hidden (`DEFAULT_HIDDEN_COLUMNS`) until a
+# header menu/View Options checks one on (#207).
+COLUMN_IDS: tuple[str, ...] = ("size", "modified", "kind", "created", "date_added", "tags", "permissions")
+
+DEFAULT_COLUMN_ORDER: tuple[str, ...] = COLUMN_IDS
+DEFAULT_HIDDEN_COLUMNS: frozenset[str] = frozenset({"created", "date_added", "tags", "permissions"})
+
+
 @dataclass
 class FolderView:
     """One folder's own remembered sort/view (Finder's per-folder "View
@@ -70,6 +90,20 @@ class FolderView:
     # order (`search._virtual_preserves_order`) after visiting an ordinary
     # folder that never had its sort touched by hand.
     sort_user_set: bool = False
+
+    # This folder's own column order/visibility override (Finder shows/
+    # orders columns per-folder where it remembers a folder at all, #98's
+    # own "Visibility and order persist per folder where Finder does,
+    # otherwise globally" rule) -- `None` on both means "no override here,
+    # follow `Settings.column_order`/`.hidden_columns`", the same
+    # not-yet-touched-vs-an-explicit-choice tri-state `Settings.
+    # sidebar_visible`'s own doc already uses, just per-folder instead of
+    # global. `resolved_column_order`/`resolved_hidden_columns` below are
+    # the one place that fallback is actually applied -- nothing else in
+    # this module (or `fs.py`) needs to know this folder-vs-global split
+    # exists.
+    column_order: tuple[str, ...] | None = None
+    hidden_columns: frozenset[str] | None = None
 
 
 @dataclass
@@ -100,6 +134,35 @@ class Settings:
     show_hidden: bool = False
     show_extensions: bool = True
 
+    # Global column order/visibility (#205/#98): every folder without its
+    # own `FolderView.column_order`/`.hidden_columns` override follows
+    # these -- see `resolved_column_order`/`resolved_hidden_columns`.
+    column_order: tuple[str, ...] = field(default_factory=lambda: DEFAULT_COLUMN_ORDER)
+    hidden_columns: frozenset[str] = field(default_factory=lambda: DEFAULT_HIDDEN_COLUMNS)
+
+
+def resolved_column_order(settings: Settings, folder: str) -> tuple[str, ...]:
+    """The column order actually in effect for `folder` (its own path as
+    `str`, the same key `Settings.folders` itself uses): that folder's own
+    `FolderView.column_order` override when it has one recorded, else
+    `Settings.column_order` -- the one place this module applies the
+    per-folder-vs-global fallback `FolderView.column_order`'s own doc
+    describes, so nothing else needs to re-derive it."""
+    view = settings.folders.get(folder)
+    if view is not None and view.column_order is not None:
+        return view.column_order
+    return settings.column_order
+
+
+def resolved_hidden_columns(settings: Settings, folder: str) -> frozenset[str]:
+    """The hidden-column set actually in effect for `folder` -- same
+    per-folder-else-global fallback as `resolved_column_order`, just for
+    `FolderView.hidden_columns`/`Settings.hidden_columns`."""
+    view = settings.folders.get(folder)
+    if view is not None and view.hidden_columns is not None:
+        return view.hidden_columns
+    return settings.hidden_columns
+
 
 def load_settings(path: Path | None = None) -> tuple[Settings, str | None]:
     """`(settings, error)`: `settings` is always usable -- defaults on a
@@ -124,19 +187,40 @@ def load_settings(path: Path | None = None) -> tuple[Settings, str | None]:
     return settings, None
 
 
+def _str_list(value: object) -> list[str] | None:
+    """`value` coerced to a list of its `str` elements (dropping any
+    other-typed one), or `None` when `value` itself isn't a list at all --
+    a missing key, an explicit `null`, or a hand-edited scalar. The same
+    "degrade instead of raising on a malformed value" contract every other
+    `_settings_from_dict` field here already follows -- callers tell
+    "wasn't a list" (`None`) apart from "was an empty list" (`[]`, a real,
+    deliberate "no columns" choice) exactly so a per-folder override's own
+    `None`-means-no-override tri-state (`FolderView.column_order`'s own
+    doc) isn't confused with that."""
+    if not isinstance(value, list):
+        return None
+    return [v for v in value if isinstance(v, str)]
+
+
 def _settings_from_dict(raw: dict) -> Settings:
     folders: dict[str, FolderView] = {}
     raw_folders = raw.get("folders")
     if isinstance(raw_folders, dict):
         for key, value in raw_folders.items():
             if isinstance(key, str) and isinstance(value, dict):
+                folder_column_order = _str_list(value.get("column_order"))
+                folder_hidden_columns = _str_list(value.get("hidden_columns"))
                 folders[key] = FolderView(
                     sort_col=int(value.get("sort_col", 0)),
                     sort_reverse=bool(value.get("sort_reverse", False)),
                     view_mode=str(value.get("view_mode", "list")),
                     sort_user_set=bool(value.get("sort_user_set", False)),
+                    column_order=None if folder_column_order is None else tuple(folder_column_order),
+                    hidden_columns=None if folder_hidden_columns is None else frozenset(folder_hidden_columns),
                 )
     sidebar_visible = raw.get("sidebar_visible")
+    column_order = _str_list(raw.get("column_order"))
+    hidden_columns = _str_list(raw.get("hidden_columns"))
     return Settings(
         tabs=[str(t) for t in raw.get("tabs", []) if isinstance(t, str)],
         active_tab=int(raw.get("active_tab", 0)),
@@ -147,6 +231,8 @@ def _settings_from_dict(raw: dict) -> Settings:
         sidebar_visible=bool(sidebar_visible) if sidebar_visible is not None else None,
         show_hidden=bool(raw.get("show_hidden", False)),
         show_extensions=bool(raw.get("show_extensions", True)),
+        column_order=DEFAULT_COLUMN_ORDER if column_order is None else tuple(column_order),
+        hidden_columns=DEFAULT_HIDDEN_COLUMNS if hidden_columns is None else frozenset(hidden_columns),
     )
 
 
@@ -160,6 +246,8 @@ def _settings_to_dict(settings: Settings) -> dict:
                 "sort_reverse": view.sort_reverse,
                 "view_mode": view.view_mode,
                 "sort_user_set": view.sort_user_set,
+                "column_order": None if view.column_order is None else list(view.column_order),
+                "hidden_columns": None if view.hidden_columns is None else sorted(view.hidden_columns),
             }
             for path, view in settings.folders.items()
         },
@@ -169,6 +257,8 @@ def _settings_to_dict(settings: Settings) -> dict:
         "sidebar_visible": settings.sidebar_visible,
         "show_hidden": settings.show_hidden,
         "show_extensions": settings.show_extensions,
+        "column_order": list(settings.column_order),
+        "hidden_columns": sorted(settings.hidden_columns),
     }
 
 

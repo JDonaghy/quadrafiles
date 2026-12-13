@@ -13,8 +13,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat as stat_module
+import subprocess
+import sys
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,6 +56,19 @@ class Node:
     is_dir: bool
     size_bytes: int | None = None
     mtime: float | None = None
+    # `stat()`'s own `st_ctime` -- on Linux/BSD that's the last *metadata*
+    # change (a rename, a chmod, as well as content), not creation; macOS's
+    # own `st_birthtime` would be the true creation time there, but this
+    # one field is what the Created column reads on every platform, the
+    # same "one cross-platform stat field, not a per-OS branch in the
+    # render path" rule the module doc's "no backend-specific branches"
+    # line already holds the render path to -- see `_safe_ctime`.
+    ctime: float | None = None
+    # A `stat.filemode`-formatted permission string ("-rw-r--r--",
+    # "drwxr-xr-x", ...) -- see `_safe_permissions`. `None` on the same
+    # `stat()` failure `size_bytes`/`mtime`/`ctime` already treat as
+    # "nothing to show" for that entry.
+    permissions: str | None = None
     parent: "Node | None" = field(default=None, repr=False)
     children: list["Node"] | None = None
     expanded: bool = False
@@ -140,15 +157,104 @@ def _safe_mtime(path: Path) -> float | None:
         return None
 
 
+def _safe_ctime(path: Path) -> float | None:
+    """`stat()`'s own `st_ctime` for `Node.ctime` -- see that field's own
+    doc for what this means on each platform. Same "a vanished/unreadable
+    entry just means nothing to show" contract `_safe_size`/`_safe_mtime`
+    already follow, not a raised error."""
+    try:
+        return path.stat().st_ctime
+    except OSError:
+        return None
+
+
+def _safe_permissions(path: Path) -> str | None:
+    """`Node.permissions`: `stat()`'s own mode bits rendered as
+    `stat.filemode` would ("-rw-r--r--", "drwxr-xr-x", ...) -- the exact
+    string `ls -l`'s own leftmost column prints, so it reads the same way
+    on every platform this app runs on (Windows' own mode bits are mostly
+    synthesized by its CRT, but `filemode` still formats whatever `stat()`
+    reports there rather than raising). Same "unreadable means nothing to
+    show" contract as `_safe_size`/`_safe_mtime`/`_safe_ctime`."""
+    try:
+        return stat_module.filemode(path.stat().st_mode)
+    except OSError:
+        return None
+
+
+# Absolute, so a `mdls` shadowed earlier on `$PATH` (a Homebrew/pip
+# lookalike) can't be picked up instead of the system Spotlight CLI --
+# `tags.py`'s own `_XATTR_BIN` makes the same call for `/usr/bin/xattr`.
+_MDLS_BIN = "/usr/bin/mdls"
+
+
+def _parse_mdls_date(text: str) -> float | None:
+    """One `mdls -raw`-formatted date value ("2024-01-02 03:04:05 +0000"),
+    as Unix epoch seconds, or `None` for `"(null)"` (the attribute was
+    never set/indexed) or anything else this doesn't recognize. Same
+    format, and the same parse, `search.py`'s own `_parse_mdfind_date`
+    uses for `mdfind -attr` output -- duplicated here rather than shared,
+    since `search.py` already imports `Node` from this module at runtime
+    and importing back the other way would be a cycle (see this module's
+    own `TYPE_CHECKING` guard above for why `search.py`'s own types can
+    only be referenced here as strings)."""
+    text = text.strip()
+    if not text or text == "(null)":
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        return None
+
+
+def date_added(path: Path) -> float | None:
+    """Best-effort macOS Date Added (`kMDItemDateAdded`, Spotlight's own
+    metadata for Finder's "Date Added" column) for `path`, or `None`
+    everywhere else -- no Spotlight index to ask on Linux/Windows, the
+    same macOS-only story `tags.py`'s own color tags and `places.py`'s own
+    Recents already follow (and for the same reason: no cross-platform
+    equivalent metadata to anchor on). `None` here too whenever `mdls` is
+    missing, times out, exits non-zero, or the attribute was never
+    indexed for this file (a volume Spotlight hasn't indexed, or indexing
+    disabled) -- "nothing to show", not an error.
+
+    Deliberately NOT read by `load_children`/populated onto `Node` at
+    listing time: unlike `ctime`/`permissions` above (free riders on the
+    `stat()` call every entry already pays), this needs one `mdls`
+    subprocess per call, so shelling out for every entry in a folder just
+    to populate a column most views don't even show by default
+    (`settings.DEFAULT_HIDDEN_COLUMNS`) would visibly stall a large
+    folder's first paint. A caller only reaches for this once a render
+    actually needs the Date Added column for a visible row -- the same
+    "compute the expensive thing only once it's actually requested" story
+    `app.py`'s own `_tag_color_for` already follows for the Finder tag
+    dot."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        result = subprocess.run(
+            [_MDLS_BIN, "-raw", "-name", "kMDItemDateAdded", str(path)],
+            capture_output=True,
+            timeout=1,
+            text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return _parse_mdls_date(result.stdout)
+
+
 # Windows' own `FILE_ATTRIBUTE_HIDDEN`/`FILE_ATTRIBUTE_SYSTEM` bits (the
 # values `stat.FILE_ATTRIBUTE_HIDDEN`/`FILE_ATTRIBUTE_SYSTEM` carry on every
 # platform, since Python's `stat` module defines the whole Windows attribute
 # set unconditionally rather than only when actually running on Windows) and
 # BSD/macOS's own `UF_HIDDEN` bit (`stat.UF_HIDDEN`), spelled out as plain
-# ints here instead of importing `stat` for them: `_folder_signature` below
-# already has its own local `stat` variable per entry, and a module-level
-# `import stat` would read as shadowed there for no benefit -- these three
-# bits never change across Python versions.
+# ints here rather than read off the module-level `stat_module` import
+# (added above for `_safe_permissions`'s own `filemode`): `_folder_signature`
+# below already has its own local `stat` variable per entry, and reaching for
+# `stat_module.FILE_ATTRIBUTE_HIDDEN` etc. here buys nothing over the literal
+# -- these three bits never change across Python versions.
 _FILE_ATTRIBUTE_HIDDEN = 0x2
 _FILE_ATTRIBUTE_SYSTEM = 0x4
 _UF_HIDDEN = 0x8000
@@ -324,6 +430,8 @@ def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
         is_dir=source.is_dir,
         size_bytes=None if source.is_dir else _safe_size(new_path),
         mtime=_safe_mtime(new_path),
+        ctime=_safe_ctime(new_path),
+        permissions=_safe_permissions(new_path),
         parent=parent,
     )
 
@@ -361,6 +469,8 @@ def load_children(node: Node, *, show_hidden: bool = False) -> None:
                 is_dir=child.is_dir(),
                 size_bytes=None if child.is_dir() else _safe_size(child),
                 mtime=_safe_mtime(child),
+                ctime=_safe_ctime(child),
+                permissions=_safe_permissions(child),
                 parent=node,
                 hidden=hidden,
             )
