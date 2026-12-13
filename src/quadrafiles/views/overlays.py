@@ -223,13 +223,37 @@ def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
     ]
 
 
-# Column titles in `views.details`'s own column order (`grid_leaf`'s
-# `columns = [...]`, `_COLUMN_SORT_KEYS`) -- kept here rather than imported
-# so this module's own `__future__`-only, `quadraui`-free import list
-# (this file's own doc) doesn't grow a dependency on `views.details` just
-# for four strings; `tests/test_context_menu.py` is what actually catches
-# the two ever drifting apart.
-_SORT_BY_COLUMNS = (("Name", 0), ("Size", 1), ("Modified", 2), ("Kind", 3))
+# Column titles and ids, in `views.details`'s own historical fixed order
+# (`grid_leaf`'s `columns = [...]`) -- kept here rather than imported so
+# this module's own `__future__`-only, `quadraui`-free import list (this
+# file's own doc) doesn't grow a dependency on `views.details` just for
+# four strings; `tests/test_context_menu.py` is what actually catches the
+# two ever drifting apart. The id, not a fixed ordinal, is what
+# `_sort_by_entries` below actually keys off (#206): once a column list is
+# dynamic (#205), "Size" isn't always at position 1 any more.
+_SORT_BY_COLUMNS = (("Name", "name"), ("Size", "size"), ("Modified", "modified"), ("Kind", "kind"))
+
+
+def _sort_by_entries(fm) -> list[tuple[str, int]]:
+    """`(title, position)` for each of `_SORT_BY_COLUMNS`'s own ids that's
+    actually visible right now: `position` is wherever that id currently
+    sits in the active tab's own resolved column list
+    (`fm._active_sort_column_ids`, #205/#206), not the historical fixed
+    Name=0/Size=1/Modified=2/Kind=3 ordinal any more -- so picking one
+    (`FileManager._on_header_clicked(position)`, same as a real header
+    click) and `checked` against `fm.sort_col` both mean the same column
+    a click on that header would. A column this fixed, four-entry menu
+    names but the active folder currently hides is left out rather than
+    pointing at the wrong position -- there is no menu yet to un-hide it
+    from here anyway (#207). `fm=None` (a direct caller building the wire
+    shape to inspect, `tests/test_menu_bar.py`'s own `_menu_bar_wire`)
+    keeps the historical fixed order/positions, the same the real app
+    always starts a fresh session with anyway."""
+    if fm is None:
+        return [(title, pos) for pos, (title, _) in enumerate(_SORT_BY_COLUMNS)]
+    column_ids = fm._active_sort_column_ids()
+    return [(title, column_ids.index(col_id)) for title, col_id in _SORT_BY_COLUMNS if col_id in column_ids]
+
 
 # View modes in the same order the View menu bar (`views.chrome._menu_bar`)
 # offers them.
@@ -243,13 +267,14 @@ _VIEW_MODES = (
 
 def sort_by_menu_items(fm) -> list[dict]:
     """The background context menu's own "Sort By" submenu: one entry per
-    details column, `checked` on whichever is `fm.sort_col` right now --
-    picking one is the same `FileManager._on_header_clicked` a column-
-    header click already runs, reached through `FileManager._on_menu_item`
-    `"sort_by:<col>"` branch instead of a real header click."""
+    visible details column `_sort_by_entries` names, `checked` on
+    whichever position is `fm.sort_col` right now -- picking one is the
+    same `FileManager._on_header_clicked` a column-header click already
+    runs, reached through `FileManager._on_menu_item`'s `"sort_by:<col>"`
+    branch instead of a real header click."""
     return [
-        {"id": f"sort_by:{col}", "label": _styled_text(title), "checked": fm.sort_col == col}
-        for title, col in _SORT_BY_COLUMNS
+        {"id": f"sort_by:{pos}", "label": _styled_text(title), "checked": fm.sort_col == pos}
+        for title, pos in _sort_by_entries(fm)
     ]
 
 

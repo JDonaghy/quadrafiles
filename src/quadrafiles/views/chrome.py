@@ -41,7 +41,7 @@ from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..tasks import progress_summary
 from ..theme import _styled_text
-from .overlays import _SORT_BY_COLUMNS
+from .overlays import _sort_by_entries
 
 # --- chrome: menu bar ---------------------------------------------------------
 #
@@ -164,10 +164,12 @@ def _menu_bar(
     defaults to `Model`'s own default ("list") for the same direct-caller
     reason `show_hidden`/`show_extensions` do. `sort_col` (#85) feeds the
     View menu's own "Sort By" submenu, built from the exact same
-    `overlays.sort_by_menu_items` the background context menu already
-    uses, so the two never drift apart. `fm`, unlike every other
-    parameter above, is the live `FileManager` itself rather than one
-    piece of state plucked out of it -- it only ever feeds
+    `overlays._sort_by_entries` the background context menu's own
+    `sort_by_menu_items` already uses, so the two never drift apart --
+    `fm` (below) is what that submenu also needs now (#206), to resolve
+    each entry's *current* position rather than a fixed one. `fm`, unlike
+    every other parameter above, is the live `FileManager` itself rather
+    than one piece of state plucked out of it -- it only ever feeds
     `_command_enabled`, for the handful of items below whose own
     `keymap.Command.enabled` this reuses directly rather than threading
     one more boolean kwarg through for each (Get Info/Rename/Duplicate/
@@ -297,18 +299,22 @@ def _menu_bar(
             MenuItem(
                 _styled_text("Sort By"),
                 id="view:sort_by",
-                # The same `(title, column)` pairs `overlays.
+                # The same `(title, position)` pairs `overlays.
                 # sort_by_menu_items` builds its own "Sort By" submenu
-                # from (the background context menu's), so the two menus'
-                # own column list can never drift apart; `sort_col` (a
-                # plain int, not a live `fm`) is all either one actually
-                # needs to pick `checked`. Typed `MenuItem`s, unlike that
-                # raw-dict sibling -- `MenuBar`'s own `submenu` walker
+                # from (the background context menu's) -- `_sort_by_entries`
+                # resolves each entry's *current* position against `fm`'s
+                # own active tab (#206), not a fixed ordinal, so the two
+                # menus' own column list can never drift apart either from
+                # each other or from a real header click; `sort_col` (a
+                # plain int, not `fm.sort_col`) is still all `checked`
+                # itself needs once `_sort_by_entries` has resolved the
+                # positions. Typed `MenuItem`s, unlike that raw-dict
+                # sibling -- `MenuBar`'s own `submenu` walker
                 # (`quadraui.app.nodes._menu_item_ids`) reads `.id` off
                 # each entry, which a plain dict doesn't have.
                 submenu=[
-                    MenuItem(_styled_text(title), id=f"sort_by:{col}", checked=sort_col == col)
-                    for title, col in _SORT_BY_COLUMNS
+                    MenuItem(_styled_text(title), id=f"sort_by:{pos}", checked=sort_col == pos)
+                    for title, pos in _sort_by_entries(fm)
                 ],
             ),
             MenuSeparator(),

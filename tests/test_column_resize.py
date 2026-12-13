@@ -50,12 +50,14 @@ def test_dragging_the_name_divider_pins_that_columns_width(sample_tree, h):
     fm = FileManager(sample_tree)
     ui = h(fm)
     _open_root_tab(fm)
-    assert fm.column_overrides == [None, None, None, None]
+    assert fm.column_overrides == {}
 
     _drag_divider(ui, 0, 10.0)
 
-    assert fm.column_overrides[0] is not None
-    assert fm.column_overrides[1:] == [None, None, None]
+    # Keyed by column id (#206), not position: dragging column 0 (Name)
+    # pins "name" only, not some other column's own entry.
+    assert fm.column_overrides.keys() == {"name"}
+    assert fm.column_overrides["name"] is not None
 
 
 def test_a_resize_survives_a_filter_and_a_re_render(sample_tree, h):
@@ -66,12 +68,12 @@ def test_a_resize_survives_a_filter_and_a_re_render(sample_tree, h):
     ui = h(fm)
     _open_root_tab(fm)
     _drag_divider(ui, 0, 10.0)
-    width = fm.column_overrides[0]
+    width = fm.column_overrides["name"]
 
     fm._start_filter()
     fm._cancel_edit()
 
-    assert fm.column_overrides[0] == width
+    assert fm.column_overrides["name"] == width
 
 
 def test_direct_callers_that_pass_no_overrides_get_the_plain_flex_columns(sample_tree):
@@ -83,3 +85,38 @@ def test_direct_callers_that_pass_no_overrides_get_the_plain_flex_columns(sample
     fm = FileManager(sample_tree)
     descriptor = details_table(fm.cursor, 0)
     assert descriptor["column_overrides"] == [None, None, None, None]
+
+
+def test_a_pinned_width_follows_its_own_column_through_a_hide(sample_tree):
+    """`_on_column_resized` keys a pin by column id (#206), not a
+    positional slot: pinning Modified (at its default position 2), then
+    hiding Size (which shifts Kind left into position 2) must never land
+    Modified's own pinned width on Kind -- each keeps its own entry."""
+    fm = FileManager(sample_tree, width=140, height=30)
+    _open_root_tab(fm)
+
+    fm._on_column_resized(2, 42.0, tab=0)  # Modified, at its default position
+    assert fm.column_overrides == {"modified": 42.0}
+
+    fm._settings.hidden_columns = frozenset({"size"})  # Kind shifts to position 2
+    fm._on_column_resized(2, 99.0, tab=0)  # now Kind, not Modified
+
+    assert fm.column_overrides == {"modified": 42.0, "kind": 99.0}
+
+
+def test_a_fifth_column_is_not_mistaken_for_the_search_only_where_column(sample_tree):
+    """The old bug treated `col == 4` (the historical fixed overrides
+    list's own length) as always the Where slot. With Created shown too,
+    making five real columns (name/size/modified/kind/created), position
+    4 is Created -- a divider dragged there has to pin Created, not read
+    as a search tab's Where column that isn't even present on this
+    (non-search) tab."""
+    fm = FileManager(sample_tree, width=160, height=30)
+    _open_root_tab(fm)
+    fm._settings.column_order = ("size", "modified", "kind", "created")
+    fm._settings.hidden_columns = frozenset()
+
+    fm._on_column_resized(4, 77.0, tab=0)  # Created, not Where
+
+    assert fm.column_overrides == {"created": 77.0}
+    assert getattr(fm, "_where_width", None) is None  # untouched: no Where column here

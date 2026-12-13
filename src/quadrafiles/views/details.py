@@ -28,6 +28,7 @@ import math
 import mimetypes
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -248,6 +249,23 @@ def _visible_column_ids(
     return [col for col in order if col in _COLUMN_SPECS and col not in hidden]
 
 
+@lru_cache(maxsize=4096)
+def _cached_date_added(path_str: str, mtime: float | None) -> float | None:
+    """`fs.date_added`, memoized by `(path, mtime)` -- without this,
+    `_column_cell_text`'s own "date_added" branch would shell out to
+    `mdls` again for every row this column paints on every render
+    (`render()` rebuilds the tree from scratch every frame, covering
+    every top-level node plus every expanded child), freezing a large
+    folder's keyboard response the moment Date Added is ever shown.
+    Keyed by `mtime` too, not just the path: a file replaced in place
+    keeps its own path but gets a new `mtime`, which this treats as a
+    fresh lookup rather than serving a stale Date Added from before the
+    replace. Bounded (not `@cache`'s unbounded growth) so a long session
+    that's shown Date Added across many large folders doesn't hold every
+    path it has ever painted in memory forever."""
+    return date_added(Path(path_str))
+
+
 def _column_cell_text(
     node: Node,
     col_id: str,
@@ -278,7 +296,11 @@ def _column_cell_text(
         # itself (`fs.date_added`'s own doc) -- reached only for a row
         # this column is actually painting, same contract every other
         # cell here already has (compute it, don't pre-fetch it).
-        return human_mtime(date_added(node.path))
+        # `_cached_date_added` still memoizes *that* call: `render()`
+        # rebuilds the tree every frame, so without a cache here a
+        # visible Date Added column would shell out to `mdls` again for
+        # every row on every keypress.
+        return human_mtime(_cached_date_added(str(node.path), node.mtime))
     if col_id == "tags":
         return (tag_color_for(node) or "") if tag_color_for is not None else ""
     if col_id == "permissions":
@@ -708,8 +730,7 @@ def details_table(
                 row["decoration"] = "Muted"
             rows.append(row)
 
-    overrides = [None] * len(columns) if column_overrides is None else list(column_overrides)
-    overrides = (overrides + [None] * len(columns))[: len(columns)]
+    overrides = _padded_overrides(column_overrides, len(columns))
     result = {
         "id": table_id,
         "columns": columns,
@@ -1210,8 +1231,16 @@ def _flex_column_width_cells(
 # The fixed Name/Size/Modified/Kind weights `_modified_column_width_cells`
 # itself (not the dynamic, settings-driven column list) always assumes --
 # Modified is always at `_MODIFIED_COLUMN_INDEX` in this one fixed list,
-# same position it's always held since before #205/#206 existed.
-_FIXED_COLUMN_FLEX_WEIGHTS = (_NAME_COLUMN_FLEX_WEIGHT, 1.0, 1.5, 1.2)
+# same position it's always held since before #205/#206 existed. Derived
+# from `_COLUMN_SPECS` itself (Size/Modified/Kind's own weights), not a
+# second hand-typed `1.0, 1.5, 1.2` tuple, so the two can never drift
+# apart the way the old single fixed tuple never could either.
+_FIXED_COLUMN_FLEX_WEIGHTS = (
+    _NAME_COLUMN_FLEX_WEIGHT,
+    _COLUMN_SPECS["size"].flex,
+    _COLUMN_SPECS["modified"].flex,
+    _COLUMN_SPECS["kind"].flex,
+)
 _MODIFIED_COLUMN_INDEX = 2
 
 
@@ -1255,9 +1284,11 @@ def _date_column_widths_by_id(
     *current* position instead of a hardcoded one, so a column that gets
     reordered, or hidden and shown again, still narrows right. `overrides`
     is `column_ids`-shaped (one entry per id, `None` for an unpinned one);
-    `_list_leaf` pads/truncates the tab's own stored list to match before
-    calling this, since that list was always sized for the old fixed
-    four columns, not however many are visible now."""
+    `_list_leaf` builds that list straight from the tab's own id-keyed
+    `Model.tab_column_overrides` dict (#206), one `.get(col_id)` per
+    entry in `column_ids`, so it is always exactly this shape already --
+    no separate padding/truncating step needed the way a positional list
+    sized for the old fixed four columns would have."""
     weights = [_column_flex_weight(col_id) for col_id in column_ids]
     widths: dict[str, float] = {}
     for col_id in _DATE_COLUMN_IDS:
@@ -1332,12 +1363,13 @@ def _tree_columns(column_ids: Sequence[str], overrides: Sequence[float | None] |
     just double it up.
 
     `overrides` is the painted tab's own pinned widths, one per entry of
-    `column_ids` (`None` for unpinned) -- `_list_leaf` pads/truncates the
-    tab's own stored list to that length first (`_padded_overrides`)
-    before calling this, same as `_date_column_widths_by_id` requires. A
-    pinned column paints at exactly that width in the viewport's native
-    unit (`{"Native": w}`, the same unit `ColumnResized` reports), every
-    other column keeps its Flex share of what's left."""
+    `column_ids` (`None` for unpinned) -- `_list_leaf` builds that list
+    straight off the tab's own id-keyed `Model.tab_column_overrides` dict
+    (#206) before calling this, already exactly this shape, same as
+    `_date_column_widths_by_id` requires. A pinned column paints at
+    exactly that width in the viewport's native unit (`{"Native": w}`,
+    the same unit `ColumnResized` reports), every other column keeps its
+    Flex share of what's left."""
     columns = _column_defs(column_ids)
     for column, width in zip(columns, overrides or []):
         if width is not None:
@@ -1528,6 +1560,39 @@ def _resolved_columns_for(fm, folder: Node) -> tuple[Sequence[str] | None, froze
     return resolved_column_order(settings_obj, folder_key), resolved_hidden_columns(settings_obj, folder_key)
 
 
+def _folder_has_where_column(folder: Node) -> bool:
+    """Whether `folder`'s own details grid paints the search-only Where
+    column (#56) -- a search result listing or a virtual one (Recents/a
+    tag, #164), the same two cases `grid_leaf` builds a real `where_for`
+    callback for. Kept as its own id-free check (not "is `where_for`
+    truthy", which only exists once a caller has already built one) so
+    `_resolved_column_ids` below can answer "what does this folder's
+    column list look like" without needing a `where_for` built first."""
+    return _search_of(folder) is not None or _virtual_of(folder) is not None
+
+
+def _resolved_column_ids(fm, folder: Node) -> list[str]:
+    """The exact `column_ids` list (#205/#206) `folder`'s own details
+    grid paints right now: Name first, then every currently-visible
+    non-Name id (`_resolved_columns_for`'s own per-folder-else-global
+    settings lookup), then Where last for a search/virtual listing
+    (`_folder_has_where_column`). The single place every caller that
+    needs to know what a column *position* currently means for this
+    folder goes through -- `_list_leaf` itself (the header/`sort=`/
+    `_tree_table_node` builder) and every `FileManager` call site that
+    used to default to the historical fixed `_DEFAULT_SORT_COLUMN_IDS`
+    instead (`_visible_children`/`_on_rows_requested`/
+    `_on_column_resized`/the Sort By menus' own `_active_sort_column_ids`)
+    -- so a header click, a Sort By pick, and the actual top-level sort
+    all agree on what position N names, even once a column's been
+    hidden or reordered (#205)."""
+    column_order, hidden_columns = _resolved_columns_for(fm, folder)
+    column_ids = ["name", *_visible_column_ids(column_order, hidden_columns)]
+    if _folder_has_where_column(folder):
+        column_ids.append("where")
+    return column_ids
+
+
 def _list_leaf(
     fm,
     index: int,
@@ -1583,22 +1648,21 @@ def _list_leaf(
     # or a `VirtualListing` (#164, Recents/a tag); both carry `.finished`,
     # which is all this needs.
     #
-    # `column_ids` (#205/#206): Name first, then every currently-visible
-    # non-Name id (`_resolved_columns_for`'s own `fm._settings` lookup),
-    # then Where last when this tab has one -- the live grid's own
-    # settings-driven replacement for the old permanently-fixed Name/
-    # Size/Modified/Kind[/Where] list. `tab_overrides` is the painted
-    # tab's own pinned widths (`Model.tab_column_overrides`, still sized
-    # for that old fixed list in `app.py`), padded/truncated to match
-    # `column_ids`'s own length (`_padded_overrides`) -- the Where slot,
-    # when present, is never part of that stored list at all (never was,
-    # even before this), so it's filled in from `fm._where_width`
-    # separately, same as the old `_tree_columns` call always did.
-    column_order, hidden_columns = _resolved_columns_for(fm, folder)
-    column_ids = ["name", *_visible_column_ids(column_order, hidden_columns)]
-    if where_for is not None:
-        column_ids.append("where")
-    tab_overrides = _padded_overrides(fm.model.tab_column_overrides[index], len(column_ids))
+    # `column_ids` (#205/#206) -- `_resolved_column_ids`'s own doc --
+    # is the live grid's own settings-driven replacement for the old
+    # permanently-fixed Name/Size/Modified/Kind[/Where] list, and the
+    # one list every position below (the header, `sort=`, this folder's
+    # own `FileManager.sort_col`/`_on_column_resized`) has to agree on.
+    # `tab_overrides` is the painted tab's own pinned widths, keyed by
+    # column id (`Model.tab_column_overrides`, #206) rather than a
+    # positional slot that would silently point at a different column
+    # the moment a column is hidden/reordered/added -- the Where slot,
+    # when present, is never part of that per-tab dict at all (never
+    # was), so it's filled in from `fm._where_width` separately, same as
+    # the old `_tree_columns` call always did.
+    column_ids = _resolved_column_ids(fm, folder)
+    overrides_by_id = fm.model.tab_column_overrides[index]
+    tab_overrides = [overrides_by_id.get(col_id) for col_id in column_ids]
     if where_for is not None:
         tab_overrides[-1] = getattr(fm, "_where_width", None)
     width_chars_by_id = _date_column_widths_by_id(fm, column_ids, tab_overrides)
@@ -1616,7 +1680,7 @@ def _list_leaf(
     windowed_children = ordered_children
     if is_active and total:
         preserve_order = _virtual_preserves_order(folder, fm.sort_user_set)
-        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text, preserve_order)
+        key = _row_list_key(folder, fm.sort_col, fm.sort_reverse, fm.filter_text, preserve_order, column_ids)
         focus_idx = ordered_children.index(fm.selected_file) if fm.selected_file in ordered_children else None
         start, count = _grid_window(fm, key, total, focus_idx)
         if start > 0 or count < total:
