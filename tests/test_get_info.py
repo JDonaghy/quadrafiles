@@ -14,6 +14,7 @@ from pathlib import Path
 
 from conftest import click as _click
 from conftest import find_row as _find_row
+from conftest import settle_tasks
 
 from quadrafiles import FileManager
 from quadrafiles.app import DOWN_KEY, _key_event
@@ -27,22 +28,48 @@ def _accel(accel_id: str) -> dict:
 def test_get_info_panel_follows_the_selection_without_stealing_focus(sample_tree):
     """Up/Down keeps moving the grid's own selection while the panel is
     open (`fm.table_focus` never drops), and the panel's own content moves
-    with it -- `alpha` has one child, `beta` none, so the Contains: count
-    is the signal that the panel re-read the selection rather than caching
-    whichever node was selected when it opened."""
+    with it -- `alpha` has one 5-byte child (`notes.txt`), `beta` none, so
+    the recursive Size total (#210) is the signal that the panel re-read
+    the selection rather than caching whichever node was selected when it
+    opened."""
     fm = FileManager(sample_tree, width=120, height=30)
     fm.step(_key_event(DOWN_KEY))  # -> alpha
     assert fm.selected_file.name == "alpha"
 
     fm.step(_accel("fm:accel:get_info_cmd"))
     assert fm.info_panel_open
-    assert "Contains: 1 items" in fm.app.screen()
+    assert "Calculating" in fm.app.screen()
+    settle_tasks(fm)
+    assert "Size: 5 B" in fm.app.screen()
 
     fm.step(_key_event(DOWN_KEY))  # -> beta, panel should follow
     assert fm.selected_file.name == "beta"
     assert fm.table_focus, "Down must still move the grid, not get swallowed by the panel"
     assert fm.info_panel_open, "the panel stays open across a selection change"
-    assert "Contains: 0 items" in fm.app.screen()
+    settle_tasks(fm)
+    assert "Size: 0 B" in fm.app.screen()
+
+
+def test_get_info_panel_recursive_size_includes_grandchildren(tmp_path):
+    """A folder's Size field is a recursive byte total (#210), not the
+    direct-children count the old modal dialog (and #209's first cut of
+    this panel) showed: `folder` has one direct file (100 bytes) and one
+    subfolder holding a grandchild file (250 bytes) -- the 350-byte total
+    only shows up once the grandchild is walked into it too."""
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder" / "child.txt").write_text("a" * 100)
+    (tmp_path / "folder" / "sub").mkdir()
+    (tmp_path / "folder" / "sub" / "grandchild.txt").write_text("b" * 250)
+    fm = FileManager(tmp_path, width=120, height=30)
+    fm.step(_key_event(DOWN_KEY))  # -> folder
+    assert fm.selected_file.name == "folder"
+
+    fm.step(_accel("fm:accel:get_info_cmd"))
+    assert "Calculating" in fm.app.screen()
+
+    settle_tasks(fm)
+
+    assert "Size: 350 B" in fm.app.screen()
 
 
 def test_get_info_panels_close_control_closes_it(sample_tree):

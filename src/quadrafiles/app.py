@@ -384,7 +384,7 @@ from .ops import (
 # macOS host) only ever reaches that live attribute on `ops` itself, same
 # as it already does for the handful of `_OpsMixin` methods that read
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
-from .tasks import TASK_WAKE, TaskEngine
+from .tasks import TASK_WAKE, Task, TaskEngine
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
@@ -947,6 +947,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `FileManager`'s whole lifetime; it starts no thread of its own
         # until the first batch actually runs (`TaskEngine._ensure_loop`).
         self._task_engine = TaskEngine()
+        # The Get Info/Properties panel's own recursive folder sizing
+        # (#210, `ops._OpsMixin._folder_size_text`), keyed by
+        # `str(node.path)`: `_size_cache` holds the last completed total
+        # tagged with the directory's own `st_mtime_ns` at scan start,
+        # `_size_tasks` whichever `Task` is still walking a given path.
+        # Both outlive any one selection -- re-selecting an already-sized
+        # folder reads `_size_cache` straight back out instead of
+        # re-walking it.
+        self._size_cache: dict[str, tuple[int, int]] = {}
+        self._size_tasks: dict[str, Task] = {}
         # The conflict/error dialog a copy/move/duplicate batch is
         # currently paused on (#198), or `None` while none is -- set right
         # before `_OpsMixin._show_conflict_dialog`/`_show_error_dialog`
@@ -3746,10 +3756,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         selection with no further action from this method once it's open.
         `ensure_loaded` still runs up front for a folder target, the same
         one-shot "make sure its children are scanned" step the old dialog
-        did -- `views.info.single_node_lines`'s own `Contains:` count reads
-        a detached, memoized scan instead (`preview_content.folder_listing`),
-        but a folder this panel is about to show is also the one about to
-        be outline-expandable/watched, which still wants a real load."""
+        did -- `views.info.single_node_lines`'s own recursive Size total
+        (`fm._folder_size_text`, #210) runs its own background walk
+        instead, but a folder this panel is about to show is also the one
+        about to be outline-expandable/watched, which still wants a real
+        load."""
         if node is None:
             self.message = "select something to get info about"
             return
