@@ -3065,40 +3065,49 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.sort_user_set = True
         self.table_focus = True
 
-    def _on_column_resized(self, col: int, width: float, tab: int | None = None) -> None:
+    def _on_column_resized(self, col: int, overrides: list[float | None], tab: int | None = None) -> None:
         """A real column-divider drag (`DataTableEvent::ColumnResized`):
-        pin that column to its new width in tab `tab` only (the table
-        that raised it; the active tab when `None`) -- column widths are
-        per-tab (`Model.tab_column_overrides`), so every other open tab
-        keeps its own.
+        pin every column in tab `tab` only (the table that raised it; the
+        active tab when `None`) to `overrides`'s reported widths -- column
+        widths are per-tab (`Model.tab_column_overrides`), so every other
+        open tab keeps its own.
 
-        Column-indexed on the wire, but `col` is only a *position* into
-        whichever column list that tab's own folder resolves to right now
-        (#205/#206) -- `_resolved_column_ids` turns it into the actual
-        column id before storing it, so the pin follows that column
-        wherever it moves to after a later hide/reorder instead of
-        silently landing on whatever happens to sit at `col` by then. A
-        `col` outside that folder's own current column count is a stale
-        drag (a tab/folder/column-list change landed between the drag
-        starting and this event reaching here) and is dropped, same as
-        every other stale-event guard in this class.
+        `overrides` is the complete `column_overrides`-shaped result
+        quadraui reports (quadraui#3390), not just the dragged column's own
+        width -- a reciprocal two-column drag can move its neighbor's width
+        too, so this applies the whole vector wholesale rather than writing
+        only `overrides[col]`.
+
+        Column-indexed on the wire, but `col`/`overrides` are only
+        *positions* into whichever column list that tab's own folder
+        resolves to right now (#205/#206) -- `_resolved_column_ids` turns
+        each position into its actual column id before storing it, so a
+        pin follows that column wherever it moves to after a later
+        hide/reorder instead of silently landing on whatever happens to
+        sit at that position by then. A `col`/`overrides` length outside
+        that folder's own current column count is a stale drag (a
+        tab/folder/column-list change landed between the drag starting and
+        this event reaching here) and is dropped, same as every other
+        stale-event guard in this class.
 
         Column-indexed, not row-indexed -- there is no node id to resolve
         here, so this is untouched by `_select_detail`/`_activate_detail`'s
         own idx-to-id move. Called from the list view's own `TreeTable`
-        (`views.details._list_leaf`, quadraui 0.17.0/#3291's own
+        (`views.details._list_leaf`, quadraui 0.20.0/#3291's own
         `ColumnResized` binding)."""
         index = self.active_tab if tab is None else tab
         if not (0 <= index < len(self.open)):
             return
         column_ids = _resolved_column_ids(self, self.open[index])
-        if not (0 <= col < len(column_ids)):
+        if not (0 <= col < len(column_ids)) or len(overrides) != len(column_ids):
             return
-        col_id = column_ids[col]
-        if col_id == "where":
-            self._where_width = width  # a search tab's own Where column (#56)
-        else:
-            self.model.tab_column_overrides[index][col_id] = width
+        for col_id, width in zip(column_ids, overrides):
+            if col_id == "where":
+                self._where_width = width  # a search tab's own Where column (#56)
+            elif width is None:
+                self.model.tab_column_overrides[index].pop(col_id, None)
+            else:
+                self.model.tab_column_overrides[index][col_id] = width
 
     def _type_select(self, char: str) -> None:
         """Finder/Explorer type-ahead (#73): a plain printable character
@@ -4399,9 +4408,24 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         context menu, a toast, an open/reveal/trash, or a `SystemThemeChanged`
         palette switch -- see `_dispatch`'s own doc), exactly as `run_tui`'s/
         `run_native`'s own pump does, so one call leaves the app in the state
-        a real session would show."""
+        a real session would show.
+
+        `run_in_terminal` (`ops.py`'s own module comment) is deferred like
+        every other action above -- queued here, actually run inside this
+        same `self.app.step()` call, where a backend that doesn't implement
+        it raises `QuadrauiError` straight out of the drain, past
+        `ops._run_in_terminal`'s own try/except around the *enqueue* call
+        (which never fails). Caught here instead and turned into the same
+        fallback message, rather than crashing the whole event pump over
+        one unsupported deferred action."""
         self.app.push_event(event)
-        self.app.step()
+        try:
+            self.app.step()
+        except QuadrauiError as exc:
+            if str(exc).startswith("run_in_terminal:"):
+                self.message = ops._NEEDS_TERMINAL_SUSPEND
+                return
+            raise
 
     # The mixin modules `FileManager` is built from, dependency-first (a
     # module must appear after everything it imports from, so its own

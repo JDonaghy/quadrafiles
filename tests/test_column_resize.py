@@ -47,6 +47,10 @@ def _drag_divider(ui: Harness, col: int, dx: float) -> None:
 
 
 def test_dragging_the_name_divider_pins_that_columns_width(sample_tree, h):
+    """quadraui#3390: `ColumnResized` reports the complete `column_overrides`
+    vector, not just the dragged column's own width, so one drag pins every
+    currently-visible column's current width -- not only "name", the column
+    actually dragged."""
     fm = FileManager(sample_tree)
     ui = h(fm)
     _open_root_tab(fm)
@@ -54,10 +58,10 @@ def test_dragging_the_name_divider_pins_that_columns_width(sample_tree, h):
 
     _drag_divider(ui, 0, 10.0)
 
-    # Keyed by column id (#206), not position: dragging column 0 (Name)
-    # pins "name" only, not some other column's own entry.
-    assert fm.column_overrides.keys() == {"name"}
-    assert fm.column_overrides["name"] is not None
+    # Keyed by column id (#206), not position -- every default-visible
+    # column (name/size/modified/kind) ends up pinned by the one drag.
+    assert fm.column_overrides.keys() == {"name", "size", "modified", "kind"}
+    assert all(width is not None for width in fm.column_overrides.values())
 
 
 def test_a_resize_survives_a_filter_and_a_re_render(sample_tree, h):
@@ -91,15 +95,20 @@ def test_a_pinned_width_follows_its_own_column_through_a_hide(sample_tree):
     """`_on_column_resized` keys a pin by column id (#206), not a
     positional slot: pinning Modified (at its default position 2), then
     hiding Size (which shifts Kind left into position 2) must never land
-    Modified's own pinned width on Kind -- each keeps its own entry."""
+    Modified's own pinned width on Kind -- each keeps its own entry.
+
+    `overrides` (quadraui#3390) is the complete per-position vector the
+    engine would report -- an untouched column's own current width carries
+    through at its own position, same as a real divider drag only ever
+    changes the one or two columns either side of it."""
     fm = FileManager(sample_tree, width=140, height=30)
     _open_root_tab(fm)
 
-    fm._on_column_resized(2, 42.0, tab=0)  # Modified, at its default position
+    fm._on_column_resized(2, [None, None, 42.0, None], tab=0)  # Modified, at its default position
     assert fm.column_overrides == {"modified": 42.0}
 
-    fm._settings.hidden_columns = frozenset({"size"})  # Kind shifts to position 2
-    fm._on_column_resized(2, 99.0, tab=0)  # now Kind, not Modified
+    fm._settings.hidden_columns = frozenset({"size"})  # Kind shifts to position 2; Created/Date Added/Tags/Permissions (otherwise hidden by default) also become visible
+    fm._on_column_resized(2, [None, 42.0, 99.0, None, None, None, None], tab=0)  # now Kind, not Modified; Modified's own pin carries through unchanged at its new position 1
 
     assert fm.column_overrides == {"modified": 42.0, "kind": 99.0}
 
@@ -116,7 +125,7 @@ def test_a_fifth_column_is_not_mistaken_for_the_search_only_where_column(sample_
     fm._settings.column_order = ("size", "modified", "kind", "created")
     fm._settings.hidden_columns = frozenset()
 
-    fm._on_column_resized(4, 77.0, tab=0)  # Created, not Where
+    fm._on_column_resized(4, [None, None, None, None, 77.0], tab=0)  # Created, not Where
 
     assert fm.column_overrides == {"created": 77.0}
     assert getattr(fm, "_where_width", None) is None  # untouched: no Where column here

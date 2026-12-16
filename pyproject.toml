@@ -12,25 +12,27 @@ license = { text = "MIT" }
 authors = [{ name = "John Donaghy" }]
 keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 
-# quadraui-py is on PyPI as `quadraui`; 0.17.0 picks up the 0.12 through 0.17
+# quadraui-py is on PyPI as `quadraui`; 0.20.0 picks up the 0.12 through 0.20
 # changes from quadraui's CHANGELOG, including TreeTable's selected_ids/
 # selection_mode/striped/items_window + SelectionSet/ContextMenuRequested/
-# ColumnResized app-layer bindings (quadraui#3291/#3295), and the typed
+# ColumnResized app-layer bindings (quadraui#3291/#3295), the typed
 # `Table` node's own on_select/on_activate/on_sort/on_column_resized/
-# on_rows_requested/on_context_menu bindings (quadraui#3087) the details
-# grid is built from (`views/details.py`'s `_details_table_node`).
+# on_rows_requested/on_context_menu bindings (quadraui#3087), and the
+# draggable=/drop_target= kwargs + on_drag_started/on_dropped callbacks
+# (quadraui#3320/#3321/#3322/#3323) #53 needs the details grid is built
+# from (`views/details.py`'s `_details_table_node`).
 # Prebuilt wheels:
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
 # built from source with the `gtk` feature).
-# Still pinned to 0.17.0, not bumped for #94 (real OS file icons/thumbnails):
-# `icon_for_path`/`thumbnail_for_path` aren't in 0.17.0 or any later release
-# yet (quadrauiJDonaghy/quadraui#3103) -- `src/quadrafiles/icons.py` probes
-# for them (same `hasattr` convention `ops.py`'s own module comment
-# describes for #92/quadraui#3097), so this pin moves the moment a release
-# has both.
+# Still pinned short of #94 (real OS file icons/thumbnails): 0.19.0 added
+# the `icon_for_path`/`thumbnail_for_path` seam (quadraui#3400), but every
+# in-tree backend still returns Unsupported from it -- the actual
+# GTK/macOS/Windows wiring is quadraui#3103, still open -- so
+# `src/quadrafiles/icons.py`'s `hasattr` probe would find the method now
+# but get nothing usable back; #94 stays blocked on #3103, not on this pin.
 dependencies = [
-    "quadraui==0.17.0",
+    "quadraui==0.20.0",
 ]
 
 [project.optional-dependencies]

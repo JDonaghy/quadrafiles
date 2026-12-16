@@ -11,17 +11,19 @@ Two different pictures, two different stories:
   raster MIME types, no new quadraui capability required.
 * A **real OS icon** -- the exact bitmap Finder/Explorer paint for a
   folder or a file of this type, from the platform's own icon theme/shell
-  API. No released `quadraui` exposes this at all
-  (quadrauiJDonaghy/quadraui#3103) -- `_BackendIconService` is a `getattr`
+  API. `quadraui` exposes the seam (`icon_for_path`/`thumbnail_for_path`,
+  quadraui#3400) but every in-tree backend still raises `QuadrauiError`
+  from it -- the actual GTK icon-theme/macOS `NSWorkspace`/Windows
+  `SHGetFileInfo` wiring behind it is separate, still-open follow-on work
+  (quadrauiJDonaghy/quadraui#3103). `_BackendIconService` is a `getattr`
   probe against `qui` (`FileManager.app.qui`, the object `backend_caps()`/
-  `waker()` already live on) rather than a straight call, the same
-  convention `ops.py`'s own `_run_in_terminal` already uses for a
-  primitive quadraui hasn't shipped yet (quadrauiJDonaghy/quadraui#3097,
-  #92) -- so this module still imports and runs against every `quadraui`
-  pinned so far, and starts actually returning something the moment the
-  primitive lands. Until then every lookup returns `None` and the caller
-  keeps painting the existing codicon, exactly as before this module
-  existed.
+  `waker()` already live on) that also catches that `QuadrauiError`, the
+  same convention `ops.py`'s own `_run_in_terminal` uses for
+  `run_in_terminal` (quadrauiJDonaghy/quadraui#3097, #92) -- another seam
+  that exists everywhere now but still only actually runs on one backend.
+  Until #3103 lands on a given backend, every lookup there returns `None`
+  and the caller keeps painting the existing codicon, exactly as before
+  this module existed.
 
 `IconService` is the seam a test replaces with a stub (see
 `tests/test_os_icons.py`) to exercise `IconCache`'s gating/caching without
@@ -37,7 +39,8 @@ such gate: the `Image` widget already decides per-backend whether it has
 real pixels to paint, the same way `gallery.py`'s filmstrip already relies
 on it.
 
-Even once `icon_for_path`/`thumbnail_for_path` land, the list view's own
+Even once a backend actually implements `icon_for_path`/`thumbnail_for_path`
+(#3103), the list view's own
 Name cell (`views/details.py`'s `TreeTable` row) cannot show either
 result: `quadraui`'s own `TreeTableControllerNode` row shape only takes
 an `Icon` (a codicon or a single Unicode glyph, plus an ASCII fallback) for
@@ -50,6 +53,8 @@ from __future__ import annotations
 import mimetypes
 from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
+
+from quadraui import QuadrauiError
 
 from .fs import Node
 
@@ -126,8 +131,12 @@ class IconService(Protocol):
 
 class _BackendIconService:
     """Probes `qui` for `icon_for_path`/`thumbnail_for_path` -- see the
-    module doc. Returns `None` for both on every quadraui pinned so far,
-    since neither name exists on the installed build yet."""
+    module doc. Both names exist on every backend's `qui` as of
+    quadraui#3400 (0.19.0), but every in-tree backend still raises
+    `QuadrauiError` when called (the actual GTK/macOS/Windows wiring is
+    quadraui#3103, still open), so a plain `getattr` probe alone no longer
+    tells apart "not callable" from "callable but still unsupported here"
+    -- returns `None` for both either way."""
 
     def __init__(self, qui: Any) -> None:
         self._qui = qui
@@ -136,13 +145,19 @@ class _BackendIconService:
         fetch = getattr(self._qui, "icon_for_path", None)
         if fetch is None:
             return None
-        return fetch(str(path))
+        try:
+            return fetch(str(path))
+        except QuadrauiError:
+            return None
 
     def thumbnail_for_path(self, path: Path, mtime: float | None) -> Optional[ImageSourceSpec]:
         fetch = getattr(self._qui, "thumbnail_for_path", None)
         if fetch is None:
             return None
-        return fetch(str(path))
+        try:
+            return fetch(str(path))
+        except QuadrauiError:
+            return None
 
 
 def _type_key(path: Path, is_dir: bool) -> str:
