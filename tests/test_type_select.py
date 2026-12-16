@@ -106,25 +106,26 @@ def test_repeating_one_letter_cycles_through_its_matches(tmp_path, h):
     assert fm.selected_file.name == "bravo"
 
 
-def test_space_on_a_selected_file_row_is_silently_swallowed_upstream(tmp_path, h):
-    """Documents a known upstream gap (`BLOCKED_ON_UPSTREAM` on this
-    issue), not this app's own intended behaviour: Finder/Explorer
-    continue an in-progress type-ahead buffer across a Space rather than
-    ever treating it as a fresh ("") buffer of its own, and that is still
-    what `FileManager._type_select` itself implements -- but the installed
-    quadraui build's own `TreeTableController` widget claims a bare Space
-    on a selected *non-branch* row for its own (here, no-op) `ToggleExpand`
-    handling before it ever becomes a plain `KeyPressed`, so the space
-    never reaches `_type_select` at all: typing "big d" lands on "big
-    data" anyway (the unique "big" prefix already got there), but with
-    the space silently dropped from the buffer rather than kept in it."""
+def test_space_continues_the_in_progress_type_select_buffer(tmp_path, h):
+    """Finder/Explorer convention, `FileManager._type_select`'s own
+    intended behaviour: a Space continues an in-progress type-ahead
+    buffer rather than ever being treated as a fresh ("") buffer of its
+    own. Previously blocked (`BLOCKED_ON_UPSTREAM`): the installed
+    quadraui build's own `TreeTableController` widget claimed a bare
+    Space on a selected *non-branch* row for its own (here, no-op)
+    `ToggleExpand` handling before it ever became a plain `KeyPressed`, so
+    the space never reached `_type_select` at all. Fixed upstream in
+    0.18.0 (quadraui#3338): a Space with nothing to expand/collapse now
+    resolves to `Handled::Ignored` and reaches `_type_select` normally, so
+    "big d" keeps its own space in the buffer instead of silently
+    dropping it."""
     fm = FileManager(_make_virtualized_tree(tmp_path), width=120, height=30)
     ui = h(fm)
 
-    ui.type("big d")  # the space between "big" and "d" never reaches the buffer (see above)
+    ui.type("big d")
 
     assert fm.selected_file.name == "big data"
-    assert fm._typeahead_buffer == "bigd"
+    assert fm._typeahead_buffer == "big d"
 
 
 def test_a_lone_space_with_no_buffer_is_a_no_op(tmp_path, h):

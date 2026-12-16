@@ -3,19 +3,18 @@ toggles with the type-ahead buffer empty (`FileManager._toggle_quick_look`,
 `FileManager._type_select`'s own doc).
 
 Every test here opens the tab in Icons view (`MENU_VIEW_ICONS_ID`), not the
-default List view: the installed quadraui build's `TreeTableController`
-(#175, the list view's own grid) claims a bare Space on a selected
-*non-branch* row for its own (here, no-op) `ToggleExpand` handling before
-it ever becomes a plain `KeyPressed` -- confirmed with a trace that zero
-Python-visible event of any kind fires for that keystroke, and that a
-registered `Global`-scope accelerator for the same chord doesn't reach it
-either -- so Quick Look's Space has no way to reach
-`FileManager._toggle_quick_look` for a selected file row in List view at
-all right now. This is a known upstream gap (`BLOCKED_ON_UPSTREAM` on this
-issue); `IconGrid` has no such claim on Space, so every test below still
-exercises the real Quick Look overlay/cycling logic, just not through the
-one view mode that's currently blocked. `test_list_view_space_is_swallowed_
-by_the_grid_not_reaching_quick_look` documents that gap directly."""
+default List view: until quadraui 0.18.0, the installed build's
+`TreeTableController` (#175, the list view's own grid) claimed a bare Space
+on a selected *non-branch* row for its own (here, no-op) `ToggleExpand`
+handling before it ever became a plain `KeyPressed`, so Quick Look's Space
+had no way to reach `FileManager._toggle_quick_look` for a selected file
+row in List view at all. Fixed upstream in 0.18.0 (quadraui#3338): a Space
+with nothing to expand/collapse now resolves to `Handled::Ignored` instead
+of `Handled::Consumed`, so it reaches the host normally --
+`test_list_view_space_opens_quick_look_in_the_list_view_too` covers that.
+`IconGrid` never had this claim on Space, so every other test below still
+exercises the real Quick Look overlay/cycling logic through Icons view,
+which stays a valid, simpler way to drive the same logic."""
 
 from quadrafiles import FileManager
 from quadrafiles.app import DELETE_KEY, _key_event
@@ -144,16 +143,14 @@ def test_at_80_columns_the_overlay_fills_the_window(tmp_path, h):
     assert lines[0][0] == "┌"  # a box-drawing top-left corner, at column 0
 
 
-def test_list_view_space_is_swallowed_by_the_grid_not_reaching_quick_look(tmp_path, h):
-    """Documents the upstream gap every other test in this file routes
-    around by using Icons view instead (see the module doc): in the
-    default List view, a selected file row is a non-branch
-    `TreeTableController` node, and a bare Space on it never reaches
-    Python at all -- no `on_toggle_expand`, no plain `KeyPressed`, nothing
-    -- so `quick_look_open` simply never flips. `DELETE_KEY` (unrelated to
-    Space) still reaches `_handle` normally on the same row, confirming
-    this is specific to the engine's own Space handling on the grid, not a
-    wider "this row's events never arrive" problem."""
+def test_list_view_space_opens_quick_look_in_the_list_view_too(tmp_path, h):
+    """quadraui#3338 (0.18.0): a bare Space on a selected non-branch
+    `TreeTableController` row (the default List view's own grid, #175) no
+    longer gets claimed by the engine's own (here, no-op) `ToggleExpand`
+    handling -- it now reaches Python as a plain `KeyPressed`, same as
+    every other view mode, so Quick Look opens here too (see the module
+    doc for the history: every other test in this file still uses Icons
+    view, which never had this gap)."""
     fm = FileManager(_make_tree(tmp_path), width=120, height=30)
     ui = h(fm)
     ui.click_text("a.py")
@@ -161,8 +158,8 @@ def test_list_view_space_is_swallowed_by_the_grid_not_reaching_quick_look(tmp_pa
 
     ui.press(" ")
 
-    assert fm.quick_look_open is False
-    assert not fm.app.screen_contains("QUICKLOOK_A_FIRST_LINE")
+    assert fm.quick_look_open is True
+    assert fm.app.screen_contains("QUICKLOOK_A_FIRST_LINE")
 
     # A sanity check that this file's own row still receives *other* keys
     # normally -- Delete still queues the trash confirmation dialog.

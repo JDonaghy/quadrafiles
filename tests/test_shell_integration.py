@@ -5,15 +5,19 @@ session (or spawns the desktop's own terminal app on a native/GUI one,
 `FileManager._gui_session`), and `--choosedir FILE` writes the folder the
 app quit from.
 
-`run_in_terminal` is a terminal-suspend primitive no released `quadraui`
-ships yet (quadrauiJDonaghy/quadraui#3097, `ops.py`'s own module comment);
-`test_open_in_editor_runs_editor_through_run_in_terminal` and
+`run_in_terminal` is a terminal-suspend primitive the real TUI backend
+implements, but the installed `quadraui`'s headless testing backend still
+raises `QuadrauiError` for (`ops.py`'s own module comment) -- same as a
+real native/GUI session would, per 0.19.0's own changelog entry ("TUI is
+the one real implementation; every other backend keeps the Unsupported
+default"). `test_open_in_editor_runs_editor_through_run_in_terminal` and
 `test_open_in_terminal_runs_a_subshell_through_run_in_terminal` below
 monkeypatch it straight onto the per-test `_NoDesktopActions` wrapper
-(`conftest.py`) to exercise the call this app makes once that primitive
-exists. `test_open_in_editor_without_quadraui_support_shows_a_message_
-not_a_crash` covers today's actual fallback, against the real installed
-`quadraui`, which has no such method at all."""
+(`conftest.py`) to exercise the call this app makes against a backend that
+does support it. `test_open_in_editor_without_quadraui_support_shows_a_
+message_not_a_crash` covers today's actual fallback, against the real
+installed `quadraui`, whose headless backend has the method but can't
+run it."""
 
 from conftest import activate_child as _activate_child
 
@@ -47,13 +51,13 @@ def test_open_in_editor_runs_editor_through_run_in_terminal(sample_tree, monkeyp
 
 def test_open_in_editor_without_quadraui_support_shows_a_message_not_a_crash(sample_tree, monkeypatch):
     monkeypatch.setenv("EDITOR", "myeditor")
-    fm = FileManager(sample_tree)  # real `_NoDesktopActions`: no `run_in_terminal` yet
+    fm = FileManager(sample_tree)  # real backend: has run_in_terminal, but raises QuadrauiError on it (headless)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
 
     fm.step(_accel("fm:accel:open_in_editor"))
 
-    assert "quadrauiJDonaghy/quadraui#3097" in fm.message
+    assert "quadraui backend can't suspend the terminal" in fm.message
     assert fm.app.screen()  # still rendering, not crashed
 
 

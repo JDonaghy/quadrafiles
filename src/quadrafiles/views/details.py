@@ -1764,8 +1764,8 @@ def _list_leaf(
         fm._on_header_clicked(col)
         fm._after_event()
 
-    def on_column_resized(col: int, width: float) -> None:
-        fm._on_column_resized(col, width, tab=index)
+    def on_column_resized(col: int, overrides: list[float | None]) -> None:
+        fm._on_column_resized(col, overrides, tab=index)
         fm._after_event()
 
     def on_rows_requested(start: int, count: int) -> None:

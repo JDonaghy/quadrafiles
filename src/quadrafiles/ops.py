@@ -8,8 +8,12 @@ class statement); every method here runs with a `self` that is a live
 `FileManager` instance, same as if it were defined directly on that class.
 Not framework-free like `fs.py`/`places.py`/`search.py`/`tags.py` -- these
 methods reach `self.actions`, the deferred `QuiApp` handle `FileManager.
-__init__` builds -- but importing `quadraui` itself is still unnecessary
-here; every call goes through that handle, never straight at `self.app`.
+__init__` builds, never straight at `self.app`. `_run_in_terminal` below
+is the one exception that does import `quadraui` directly (`QuadrauiError`,
+same convention `native_chrome.py`/`app.py` already use): `run_in_terminal`
+exists on every backend's `QuiAppActions` now, but still raises on any
+backend that hasn't actually implemented it, so catching that at the call
+site is the only way left to tell "unsupported here" from "really ran".
 `quadrafiles.app` re-exports every public name here; tests keep importing
 them from there.
 
@@ -45,6 +49,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from quadraui import QuadrauiError
 
 from .fmt import human_size
 from .fs import (
@@ -461,29 +467,33 @@ def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem
 
 # Open in Editor/Open in Terminal (#92) need `QuiAppActions` to suspend the
 # real terminal -- give it to `$EDITOR`/a subshell -- then restore and
-# repaint, a primitive no released `quadraui` ships yet
-# (quadrauiJDonaghy/quadraui#3097). `_run_in_terminal` below is a `hasattr`
-# probe rather than a straight `self.actions.run_in_terminal(argv)` call so
-# this module still imports and runs against every `quadraui` pinned so
-# far; `_open_in_editor`/`_open_in_terminal` fall back to `self.message`
-# instead of raising `AttributeError` into the event pump, where this app
-# has no way to catch it.
-# TODO(#92): once quadraui ships the primitive and `pyproject.toml`'s pin
-# moves to a release that has it, drop this probe and call
-# `self.actions.run_in_terminal(argv)` directly.
-_NEEDS_TERMINAL_SUSPEND = (
-    "Needs quadraui's terminal-suspend support, not released yet "
-    "(quadrauiJDonaghy/quadraui#3097)"
-)
+# repaint: `QuiAppActions.run_in_terminal` (quadraui#3097, shipped as
+# quadraui#3383 in 0.19.0). Every backend's `QuiAppActions` carries the
+# method now, but "TUI is the one real implementation; every other backend
+# keeps the Unsupported default" (0.19.0's own changelog entry) -- the
+# headless testing backend this repo's own black-box suite runs against is
+# one of those "every other backend"s, same as a real native/GUI session
+# would be. So `_run_in_terminal` below still has to probe, just no longer
+# with a plain `hasattr`: it calls through and catches the backend's own
+# `QuadrauiError` (raised at call time, not import time, now that the
+# method always exists), falling back to `self.message` the same way
+# `_open_in_editor`/`_open_in_terminal` always have rather than letting a
+# `QuadrauiError` reach the event pump, where this app has no way to catch
+# it.
+_NEEDS_TERMINAL_SUSPEND = "This session's quadraui backend can't suspend the terminal"
 
 
 def _run_in_terminal(actions, argv: list[str]) -> bool:
     """Calls `actions.run_in_terminal(argv)` if this build of `quadraui`
-    has it, else returns `False` -- see the module comment above."""
+    has it *and* the active backend actually implements it, else returns
+    `False` -- see the module comment above."""
     run = getattr(actions, "run_in_terminal", None)
     if run is None:
         return False
-    run(argv)
+    try:
+        run(argv)
+    except QuadrauiError:
+        return False
     return True
 
 
