@@ -41,7 +41,7 @@ from ..fmt import human_size
 from ..search import SEARCH_FIELD_ACTION, SEARCH_SCOPE_ACTION_PREFIX, SEARCH_SCOPE_FOLDER, SEARCH_SCOPE_MAC, _search_of
 from ..tasks import progress_summary
 from ..theme import _styled_text
-from .overlays import _sort_by_entries
+from .overlays import _COLUMN_TITLES, _hidden_columns_for, _sort_by_entries
 
 # --- chrome: menu bar ---------------------------------------------------------
 #
@@ -80,6 +80,9 @@ MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
+MENU_VIEW_SHOW_VIEW_OPTIONS_ID = "view:show_view_options"
+MENU_VIEW_COLUMN_MOVE_LEFT_ID = "view:column_move_left"
+MENU_VIEW_COLUMN_MOVE_RIGHT_ID = "view:column_move_right"
 MENU_VIEW_ICONS_ID = "view:icons"
 MENU_VIEW_LIST_ID = "view:list"
 MENU_VIEW_COLUMNS_ID = "view:columns"
@@ -173,11 +176,15 @@ def _menu_bar(
     `_command_enabled`, for the handful of items below whose own
     `keymap.Command.enabled` this reuses directly rather than threading
     one more boolean kwarg through for each (Get Info/Rename/Duplicate/
-    Move to Trash/the Go menu's well-known-folder jumps); `None` (a direct
-    caller building the wire dict to inspect its shape, same convention
-    `_menu_bar_wire` in `tests/test_menu_bar.py` relies on) leaves every
-    one of those enabled, the same "nothing to show yet" default
-    `undo_label`/`redo_label` already fall back to."""
+    Move to Trash/the Go menu's well-known-folder jumps/"Move Column
+    Left"/"Right", #207); `None` (a direct caller building the wire dict
+    to inspect its shape, same convention `_menu_bar_wire` in `tests/
+    test_menu_bar.py` relies on) leaves every one of those enabled, the
+    same "nothing to show yet" default `undo_label`/`redo_label` already
+    fall back to. `fm` also feeds `_hidden_columns_for` (#207), for "Show
+    View Options"'s own column-visibility checkmarks -- see that
+    submenu's own doc."""
+    hidden_columns = _hidden_columns_for(fm)
     file_menu = Menu(
         "&File",
         [
@@ -294,6 +301,44 @@ def _menu_bar(
                     "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
                 ),
                 id=MENU_VIEW_EXTENSIONS_ID,
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Show View Options"),
+                id=MENU_VIEW_SHOW_VIEW_OPTIONS_ID,
+                # Finder's own column-picker, held open as a submenu here
+                # rather than a separate non-modal panel (#207, #98) -- the
+                # same checkable list `overlays.column_menu_items` builds
+                # for the background context menu's own "Columns" submenu
+                # (that module's own doc on why there's no real header
+                # right-click to anchor this at yet), plus "Move Column
+                # Left/Right" underneath it: the menu-driven stand-in for a
+                # real header drag this app can offer until
+                # quadrauiJDonaghy/quadraui#3101 lands. `_COLUMN_TITLES`/
+                # `_hidden_columns_for` are `overlays.column_menu_items`'s
+                # own building blocks, rebuilt here as typed `MenuItem`s
+                # instead of that raw-dict sibling -- same "`MenuBar`'s own
+                # submenu walker needs `.id`" reason `view:sort_by`'s own
+                # doc just gave.
+                submenu=[
+                    MenuItem(_styled_text(title), id=f"column:{col_id}", checked=col_id not in hidden_columns)
+                    for title, col_id in _COLUMN_TITLES
+                ]
+                + [
+                    MenuSeparator(),
+                    MenuItem(
+                        _styled_text("Move Column Left"),
+                        id=MENU_VIEW_COLUMN_MOVE_LEFT_ID,
+                        enabled=_command_enabled(fm, "fm:accel:column_move_left"),
+                        key_equivalent=keymap.key_equivalent("fm:accel:column_move_left"),
+                    ),
+                    MenuItem(
+                        _styled_text("Move Column Right"),
+                        id=MENU_VIEW_COLUMN_MOVE_RIGHT_ID,
+                        enabled=_command_enabled(fm, "fm:accel:column_move_right"),
+                        key_equivalent=keymap.key_equivalent("fm:accel:column_move_right"),
+                    ),
+                ],
             ),
             MenuSeparator(),
             MenuItem(
