@@ -39,12 +39,15 @@ def test_right_expands_the_selected_folder_with_indented_children_and_a_down_che
 
     fm.step(_key_event(DOWN_KEY))  # folders sort first -- this selects alpha
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
-    assert "▸ alpha" in fm.app.screen(), "a collapsed folder should paint a right-pointing chevron"
+    # `/` is `FOLDER_ICON`'s own ASCII fallback (#181's own real `Icon`
+    # field, painted before the chevron's own text) -- unconditional, same
+    # as every other view that already paints `FOLDER_ICON`/`FILE_ICON`.
+    assert "▸ / alpha" in fm.app.screen(), "a collapsed folder should paint a right-pointing chevron"
 
     fm.step(_key_event(RIGHT_KEY))
 
     screen = fm.app.screen()
-    assert "▾ alpha" in screen, "expanding should flip the chevron"
+    assert "▾ / alpha" in screen, "expanding should flip the chevron"
     lines = screen.splitlines()
     alpha_line = next(line for line in lines if "alpha" in line)
     inside_line = next(line for line in lines if "inside.txt" in line)
@@ -64,7 +67,7 @@ def test_left_collapses_an_expanded_folder(tmp_path):
     fm.step(_key_event(LEFT_KEY))
 
     assert "inside.txt" not in fm.app.screen()
-    assert "▸ alpha" in fm.app.screen()
+    assert "▸ / alpha" in fm.app.screen()
     assert fm.cursor.subdirs()[0].expanded is False
 
 
@@ -159,6 +162,6 @@ def test_list_view_has_chevrons_from_the_start_no_mode_switch_needed(tmp_path):
     fm = FileManager(tmp_path, width=100, height=30)
 
     assert fm.view_mode == "list"
-    assert "▸ alpha" in fm.app.screen()
+    assert "▸ / alpha" in fm.app.screen()
     fm.step(_key_event(DOWN_KEY))
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"

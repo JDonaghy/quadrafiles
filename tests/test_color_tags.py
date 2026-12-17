@@ -164,7 +164,12 @@ def test_get_info_tags_button_opens_a_picker_with_every_color(sample_tree):
 def test_clicking_a_get_info_tag_picker_color_applies_the_tag(sample_tree):
     (sample_tree / "readme.txt").write_text("hello")
     reader = _StubTagReader()
-    fm = FileManager(sample_tree, tag_reader=reader)
+    # Wider than this suite's usual default (100): `sample_tree` *is*
+    # `tmp_path`, whose own name embeds this test's own (unusually long)
+    # name, and the Name column's own `Icon` marker (#181) narrows its
+    # text budget by a couple more cells than a baked-text row ever did --
+    # together, narrow enough to ellipsis "readme.txt" at the default width.
+    fm = FileManager(sample_tree, tag_reader=reader, width=140)
     _open_root_tab(fm)
     _select(fm, "readme.txt")
 
