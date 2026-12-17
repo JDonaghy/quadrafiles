@@ -252,6 +252,10 @@ _COLUMN_SPECS: dict[str, _ColumnSpec] = {
 }
 _NAME_COLUMN_FLEX_WEIGHT = 2.0
 _WHERE_FLEX_WEIGHT = 2.0  # search-only Where column's own weight (#56)
+# One space of breathing room a `Right`-aligned header title's own wire
+# text ends in, so it never paints flush against the divider that follows
+# it (#183) -- `_column_defs`'s own doc for why.
+_RIGHT_ALIGN_HEADER_PAD = " "
 
 # Date-valued columns this app also narrows for a tight column, the same
 # way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
@@ -282,7 +286,20 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
     visible non-Name id in order, then Where last when present -- see
     `_visible_column_ids`/`_list_leaf`'s own doc for how that list is
     built) -- one dict per id, in the same order, each a `Flex`-width
-    column def exactly like the old fixed four always were."""
+    column def exactly like the old fixed four always were.
+
+    A `Right`-aligned header title (today, only "size") gets one trailing
+    space baked in (`_RIGHT_ALIGN_HEADER_PAD`): the engine paints a header
+    title flush against its own column's edge -- there is no `cell_padding_x`
+    knob on the wire `tree_table_controller`/`data_table` descriptors this
+    builds for (#183) -- so a right-aligned title's last glyph otherwise
+    lands right on the 1px/1-cell divider rule, with nothing visually
+    separating it from the next column's own title starting flush on the
+    other side (`Size` immediately followed by `Modified` reads as one
+    "SizeModified" run, most visibly on a pixel backend where that divider
+    is a thin rule rather than a full monospace `"│"` glyph). A `Left`-
+    aligned title never needs this: it already sits away from its own
+    right edge unless the column is sized to exactly fit it."""
     defs = []
     for col_id in column_ids:
         if col_id == "name":
@@ -291,7 +308,8 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
             defs.append({"title": "Where", "width": {"Flex": _WHERE_FLEX_WEIGHT}, "align": "Left"})
         else:
             spec = _COLUMN_SPECS[col_id]
-            defs.append({"title": spec.title, "width": {"Flex": spec.flex}, "align": spec.align})
+            title = spec.title + _RIGHT_ALIGN_HEADER_PAD if spec.align == "Right" else spec.title
+            defs.append({"title": title, "width": {"Flex": spec.flex}, "align": spec.align})
     return defs
 
 
