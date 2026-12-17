@@ -9,9 +9,12 @@ issue's own verification note asks: the installed quadraui build resolves
 a mouse gesture into `TreeTableControllerWireEvent::SelectionSet` itself
 (`selection_mode="Multi"`, `views.details._list_leaf`'s own doc) --
 nothing here pushes a `SelectionSet` event by hand. The *keyboard*
-Shift/plain-arrow variants of the same gestures have two known upstream
-gaps on the list view's own `TreeTableController` (#175,
-`BLOCKED_ON_UPSTREAM`) that a flat `DataTable` never had -- see
+Shift/plain-arrow variants of the same gestures have a known upstream gap
+on the list view's own `TreeTableController` (#192, `BLOCKED_ON_UPSTREAM`)
+that a flat `DataTable` never had: `TreeTableController::move_selection_by`
+has no `mods.shift`-gated `extend` the way `DataTable::move_cursor`
+already does, so neither a Shift+arrow extends nor a plain arrow collapses
+an existing multi-selection -- see
 `test_shift_down_on_the_list_views_own_tree_table_does_not_yet_extend`/
 `test_arrow_key_nav_on_the_list_views_own_tree_table_does_not_yet_collapse`
 below for exactly what's missing; every click-driven test here is
@@ -82,9 +85,9 @@ def test_cmd_ctrl_click_toggles_one_row_in_and_out_of_the_selection(sample_tree,
 
 
 def test_shift_down_on_the_list_views_own_tree_table_does_not_yet_extend(sample_tree, h):
-    """Documents a known upstream gap (`BLOCKED_ON_UPSTREAM` on #175), not
+    """Documents a known upstream gap (`BLOCKED_ON_UPSTREAM` on #192), not
     this app's own intended behaviour: the installed quadraui build's
-    `TreeTableController` (the list view's own grid since #175) reports a
+    `TreeTableController` (the list view's own grid, #132/#175) reports a
     Shift+Down as a plain `RowSelected` for the new row alone, never the
     `SelectionSet` its own doc promises for `selection_mode="Multi"` --
     confirmed empirically, not something this app's own code decides.
@@ -116,7 +119,7 @@ def test_plain_click_collapses_a_multi_selection_to_one_row(sample_tree, h):
 
 def test_arrow_key_nav_on_the_list_views_own_tree_table_does_not_yet_collapse(sample_tree, h):
     """Documents another known upstream gap (`BLOCKED_ON_UPSTREAM` on
-    #175), not this app's own intended behaviour: once the installed
+    #192), not this app's own intended behaviour: once the installed
     quadraui build's `TreeTableController` has a multi-selection active, a
     plain (unmodified) Down arrow -- confirmed empirically -- reports no
     wire event at all, not even a `RowSelected` for the row the cursor
