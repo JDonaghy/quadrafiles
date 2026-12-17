@@ -35,9 +35,11 @@ from quadrafiles.fs import Node
 from quadrafiles.views import details as _details
 from quadrafiles.views.details import (
     _column_cell_text,
+    _column_defs,
     _date_column_widths_by_id,
     _row_list,
     _sort_children,
+    _tree_columns,
     _visible_column_ids,
     details_table,
 )
@@ -133,6 +135,30 @@ def test_column_cell_text_date_added_blank_on_a_non_mac_host():
     assert _column_cell_text(_node("a.txt"), "date_added") == ""
 
 
+# --- _column_defs: header padding (#183) -------------------------------------
+
+
+def test_right_aligned_header_title_ends_in_a_padding_space():
+    # "Size" is the only `Right`-aligned column -- its wire title must end
+    # in a space of its own, or its header text paints flush against the
+    # divider that follows it, right into "Modified"'s own flush-left
+    # title (the reported "SizeModified" merge, most visible on a pixel
+    # backend where that divider is a thin rule rather than a full
+    # monospace "│" glyph).
+    titles = {d["title"]: d["align"] for d in _column_defs(["size", "modified", "kind"])}
+    assert titles["Size "] == "Right"
+    assert "Modified" in titles and "Kind" in titles
+
+
+def test_tree_columns_also_pads_the_right_aligned_title():
+    # `_tree_columns` is what the live grid (`_list_leaf`'s `TreeTable`)
+    # actually paints -- it must carry the same padding `_column_defs`
+    # gives `details_table`, not just the unused-by-the-live-app flat
+    # `data_table` path.
+    titles = [c["title"] for c in _tree_columns(["name", "size", "modified", "kind"])]
+    assert titles == ["Name", "Size ", "Modified", "Kind"]
+
+
 # --- details_table: the dynamic column list ----------------------------------
 
 
@@ -144,7 +170,10 @@ def test_details_table_default_columns_are_unchanged():
     # this test only cares about the column list itself, not the sort
     # marker `details_table`'s own doc already covers separately.
     table = details_table(folder, 0, children=[child], sort_col=-1)
-    assert [c["title"] for c in table["columns"]] == ["Name", "Size", "Modified", "Kind"]
+    # "Size " (#183): a `Right`-aligned header title ends in one padding
+    # space of its own, so it never paints flush against the divider that
+    # follows it, into "Modified"'s own flush-left title.
+    assert [c["title"] for c in table["columns"]] == ["Name", "Size ", "Modified", "Kind"]
 
 
 def test_details_table_paints_a_custom_column_order():
@@ -177,7 +206,7 @@ def test_details_table_hides_a_column_the_order_still_names():
         column_order=("size", "kind"),
         hidden_columns=frozenset({"kind"}),
     )
-    assert [c["title"] for c in table["columns"]] == ["Name", "Size"]
+    assert [c["title"] for c in table["columns"]] == ["Name", "Size "]  # #183's own trailing pad
 
 
 def test_details_table_column_overrides_are_padded_to_the_dynamic_column_count():
