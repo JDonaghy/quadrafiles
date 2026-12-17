@@ -934,7 +934,10 @@ def status_leaf(fm, *, on_segment_click=None) -> dict:
 def edit_leaf(fm) -> Node:
     """The outer split's bottom pane while the filter/rename box is open: a
     live `quadraui.app.TextField` showing its label and buffer, swapped
-    in for the status bar (JDonaghy/quadraui#3090).
+    in for the status bar (JDonaghy/quadraui#3090) -- plus, for a rename
+    whose last attempt was rejected (`FileManager._commit_edit`'s own
+    "stay open on a bad name" branch), a trailing error segment, same
+    shape `_goto_field_leaf` already paints its own `edit_error` with.
 
     `has_focus=True` is a paint hint only here, the same way the raw
     `text_input` leaf this replaced used it -- `FileManager.edit_mode`'s
@@ -953,9 +956,41 @@ def edit_leaf(fm) -> Node:
     correct for non-ASCII text too. The label and the buffer stay one
     baked-together `value` (`TextField` takes a single plain string, no
     separate label slot of its own) -- same as the raw leaf's one-line
-    `lines` list."""
+    `lines` list.
+
+    A plain F2/New Folder rename (`_rename_field is None`, #211's Get
+    Info "Name:"/"Extension:" fields already isolate stem vs. extension
+    and don't need this) instead paints a selection over just
+    `rename_target`'s own stem while the buffer is still exactly the name
+    `_start_rename` seeded it with -- Explorer/Finder convention, where a
+    real text-editing widget would let the first character typed replace
+    the whole selection outright. This box's own edit path
+    (`FileManager._handle_edit_key`'s hand-rolled `Backspace`/`CharTyped`)
+    never acts on a selection, so there's nothing to visually replace past
+    the first keystroke either way: the highlight just drops the moment
+    the buffer no longer matches the seeded name, same as any other edit.
+    `anchor` pins the selection's start right after the label, `cursor`
+    its end at the stem's own last byte -- both in byte offsets, same
+    reason the no-selection caret above is."""
     label = "Filter" if fm.edit_mode == "filter" else "Rename"
-    text = f"{label}: {fm.edit_text}"
-    return TextField(
-        text, id="fm:edit", selection=(len(text.encode("utf-8")), None), has_focus=True
+    prefix = f"{label}: "
+    text = f"{prefix}{fm.edit_text}"
+    cursor = len(text.encode("utf-8"))
+    anchor = None
+    target = fm.rename_target
+    if fm.edit_mode == "rename" and fm._rename_field is None and target is not None and fm.edit_text == target.name:
+        stem, _ = ops._name_stem_suffix(target)
+        anchor = len(prefix.encode("utf-8"))
+        cursor = anchor + len(stem.encode("utf-8"))
+    field = TextField(text, id="fm:edit", selection=(cursor, anchor), has_focus=True)
+    if not fm.edit_error:
+        return field
+    return Row(
+        field,
+        StatusBar(
+            [],
+            [_segment(fm, f" {fm.edit_error} ", accent=True, bold=True)],
+            id="fm:edit:error",
+            size="content",
+        ),
     )

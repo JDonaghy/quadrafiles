@@ -158,7 +158,7 @@ class Model:
     edit_mode: str | None = None
     edit_text: str = ""  # live buffer for whichever box is open
     rename_target: "Node | None" = None  # node a "rename" edit_mode would commit onto
-    edit_error: str | None = None  # "goto"'s own inline error (a missing/non-folder path); unused by the other three
+    edit_error: str | None = None  # "goto"'s own inline error (a missing/non-folder path), or a rename's own (a duplicate/invalid name); unused by "filter"/"search"
 
     # Type-to-select (#73): the details table's own Finder/Explorer-style
     # "typing a name's first letters jumps to it" buffer -- distinct from

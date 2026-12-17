@@ -3562,7 +3562,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_commit_edit` splices whichever one was edited back onto
         `rename_target`'s current other half rather than replacing the
         whole name -- the same box F2 opens (`edit_mode == "rename"`
-        either way), just seeded and committed differently."""
+        either way), just seeded and committed differently. Clearing
+        `edit_error` here (rather than only at `_commit_edit`/
+        `_cancel_edit`'s own close) means Tab-to-the-next-row
+        (`_commit_rename_and_advance`) never carries a rejected rename's
+        error onto the fresh box it opens on a different row. `field is
+        None` (plain F2/New Folder) is also `views.chrome.edit_leaf`'s own
+        cue to paint the stem -- not the whole seeded name -- selected."""
         if node is None:
             self.message = "select something to rename"
             return
@@ -3572,6 +3578,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self.edit_mode = "rename"
         self.rename_target = node
         self._rename_field = field
+        self.edit_error = None
         stem, suffix = ops._name_stem_suffix(node)
         if field == "name":
             self.edit_text = stem
@@ -3701,10 +3708,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._cancel_edit()
         elif key == "Tab" and self.edit_mode == "goto":
             self._goto_complete()
+        elif key == "Tab" and self.edit_mode == "rename":
+            self._commit_rename_and_advance()
         elif len(key) == 1:
             self._edit_insert(key)
-        # else: a non-printable named key (Up/Down/Tab outside "goto"/F2/...)
-        # -- ignore.
+        # else: a non-printable named key (Up/Down/Tab outside "goto"/
+        # "rename"/...) -- ignore.
         return True
 
     def _rename_box_new_name(self) -> str:
@@ -3741,7 +3750,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         node for one that doesn't exist -- `is_dir` is just `False` on it)
         sets `edit_error` and returns with the field still open instead of
         falling through to the common close below, the same "stay open on
-        a bad name" shape the hidden-rename confirm just above uses."""
+        a bad name" shape the hidden-rename confirm just above uses -- a
+        duplicate-name/invalid-character rename (`ops._rename` returning
+        `False`, its own `edit_error` already set) takes that same early
+        return rather than the common close."""
         if self.edit_mode == "goto":
             target = os.path.expanduser(self.edit_text.strip()) or str(self.cursor.path)
             node = self._node_for(Path(target))
@@ -3771,15 +3783,46 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._hidden_rename_confirmed = False
         was_renaming = self.edit_mode == "rename"
         if was_renaming:
-            self._rename(self.rename_target, self._rename_box_new_name())
+            if not self._rename(self.rename_target, self._rename_box_new_name()):
+                return  # duplicate name/invalid character: `edit_error` is set, box stays open
         elif self.edit_mode == "search":
             self.table_focus = True  # results stay; the keyboard goes back to the list
         self.edit_mode = None
         self.rename_target = None
         self.edit_text = ""
+        self.edit_error = None
         self._rename_field = None
         if was_renaming and self.native_window_chrome:
             self.actions.set_document_edited(False)
+
+    def _commit_rename_and_advance(self) -> None:
+        """Tab while the rename box is open (Explorer convention): commit
+        the row being renamed, then reopen the box on whichever row sits
+        directly below it in the details table's own display order right
+        now -- `_visible_children`, the same list a rename's own re-sort
+        (`ops._perform_rename`) may just have moved things around in, so
+        "next" means the next row actually on screen, not wherever the
+        renamed row used to sit. `_commit_edit` already declines to close
+        the box over a rejected rename (a duplicate name, an invalid
+        character, or the hidden-rename confirm taking over) -- `edit_mode`
+        staying `"rename"` after it returns is exactly that signal, so this
+        leaves the box open on the same row instead of advancing, same as
+        a bare Enter would. Identity (`is`), not `Node.__eq__`, finds the
+        renamed row's own new position -- a dataclass `__eq__` walks every
+        field, parent/children included, the same cost #48's review found
+        too expensive to run per row."""
+        target = self.rename_target
+        folder = self.cursor
+        self._commit_edit()
+        if self.edit_mode is not None or target is None:
+            return  # rejected, or the hidden-rename confirm dialog took over
+        children = self._visible_children(folder)
+        index = next((i for i, c in enumerate(children) if c is target), None)
+        if index is None or index + 1 >= len(children):
+            return  # renamed out of this listing, or already the last row
+        next_node = children[index + 1]
+        self._set_selected_file(next_node)
+        self._start_rename(next_node)
 
     def _cancel_edit(self) -> None:
         """Escape: discard the rename (or clear the filter query) and close

@@ -161,8 +161,8 @@ def test_f2_rename_with_a_path_separator_is_rejected_not_raised(sample_tree):
     """A slash in the typed name would make `Path.with_name` raise
     `ValueError` if unguarded -- the real crash this file manager must
     never hit on a plausible keystroke (see `app.py`'s `_invalid_rename_name`
-    doc). It must be reported via the status message, not escape the
-    handler."""
+    doc). It must be reported inline, with the box still open (#79), not
+    escape the handler."""
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_file(fm, "readme.txt")
@@ -173,10 +173,15 @@ def test_f2_rename_with_a_path_separator_is_rejected_not_raised(sample_tree):
     _type(fm, "sub/name")
     fm.step(_key_event(ENTER_KEY))  # must not raise out of the handler
 
-    assert fm.edit_mode is None
+    assert fm.edit_mode == "rename"  # rejected: stays open with an inline error
+    assert "separator" in fm.edit_error
     assert (sample_tree / "readme.txt").exists()
     assert "readme.txt" in _listing(fm)
     assert "separator" in fm.app.screen()
+
+    fm.step(_key_event(ESCAPE_KEY))
+    assert fm.edit_mode is None
+    assert (sample_tree / "readme.txt").exists()
 
 
 def test_f2_rename_to_a_bare_dot_is_rejected_not_raised(sample_tree):
@@ -192,7 +197,8 @@ def test_f2_rename_to_a_bare_dot_is_rejected_not_raised(sample_tree):
     _type(fm, ".")
     fm.step(_key_event(ENTER_KEY))  # must not raise out of the handler
 
-    assert fm.edit_mode is None
+    assert fm.edit_mode == "rename"  # rejected: stays open with an inline error
+    assert fm.edit_error
     assert (sample_tree / "readme.txt").exists()
     assert "readme.txt" in _listing(fm)
 
