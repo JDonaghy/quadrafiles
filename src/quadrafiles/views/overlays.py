@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 from .. import ops
 from ..fmt import human_mtime, human_size
 from ..fs import Node
+from ..settings import DEFAULT_HIDDEN_COLUMNS, resolved_hidden_columns
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
 from ..tasks import progress_summary
 from ..theme import _styled_text
@@ -289,6 +290,62 @@ def view_menu_items(fm) -> list[dict]:
     ]
 
 
+# Every optional details-grid column's own title/id pair (#205/#98's own
+# "Name (fixed)" is never listed here -- it has no row of its own in any
+# column picker, always shown, never hideable or reorderable), in
+# `settings.COLUMN_IDS`'s own order -- the same order a freshly-toggled-on
+# column lands at the end of (`settings.DEFAULT_COLUMN_ORDER`). Kept here
+# rather than imported from `settings.COLUMN_IDS` directly so this list
+# can pair each id with its own display title in one place, the same
+# "titles live beside the ids they label" convention `_SORT_BY_COLUMNS`
+# above already follows.
+_COLUMN_TITLES: tuple[tuple[str, str], ...] = (
+    ("Size", "size"),
+    ("Modified", "modified"),
+    ("Kind", "kind"),
+    ("Created", "created"),
+    ("Date Added", "date_added"),
+    ("Tags", "tags"),
+    ("Permissions", "permissions"),
+)
+
+
+def _hidden_columns_for(fm) -> frozenset[str]:
+    """Which column ids are hidden right now (#207): the active tab's own
+    resolved `hidden_columns` (`settings.resolved_hidden_columns`'s own
+    per-folder-else-global fallback -- the same one `views.details.
+    _resolved_columns_for` reads for the live grid), or `settings.
+    DEFAULT_HIDDEN_COLUMNS` for a direct caller building a menu's wire
+    shape to inspect (`fm=None`, the same convention `_sort_by_entries`'s
+    own doc already follows) -- the same default a fresh session's own
+    `Settings` starts with anyway."""
+    if fm is None:
+        return DEFAULT_HIDDEN_COLUMNS
+    return resolved_hidden_columns(fm._settings, str(fm.cursor.path))
+
+
+def column_menu_items(fm) -> list[dict]:
+    """The column-picker submenu (#207, #98's own header-menu/"Show View
+    Options" list): one checkable entry per `_COLUMN_TITLES`, `checked` on
+    whichever are currently visible (`_hidden_columns_for`). Picking one
+    flips that column's visibility through `FileManager._on_menu_item`'s
+    `"column:<id>"` branch (`_toggle_column_visibility`) -- the same id
+    `views.chrome._menu_bar`'s own "Show View Options" submenu uses, so
+    the two can never disagree on what's checked. This is the nearest
+    thing to a real column-header right-click this app can offer until
+    quadrauiJDonaghy/quadraui#3101 lands (a header click/drag has no
+    per-column hit-test to open a menu *at* yet) -- reachable instead from
+    the background context menu (`background_context_menu_items`, right-
+    click on empty space) and the View menu bar, same "menu instead of a
+    direct click" degradation `sort_by_menu_items`'s own doc already
+    describes for Sort By."""
+    hidden = _hidden_columns_for(fm)
+    return [
+        {"id": f"column:{col_id}", "label": _styled_text(title), "checked": col_id not in hidden}
+        for title, col_id in _COLUMN_TITLES
+    ]
+
+
 def background_context_menu_items(fm, folder: Node) -> list[dict]:
     """A right-click that lands on a listing's own empty space with
     nothing selected -- Finder's background menu, not `context_menu_items`'s
@@ -296,17 +353,20 @@ def background_context_menu_items(fm, folder: Node) -> list[dict]:
     none of those have a one-file target here. "New Folder"/"Paste" always
     land in `folder` (`FileManager._request_context_menu`'s own doc on why
     those two never pass through `fm._menu_target` even on the single-row
-    menu either). "Sort By"/"View" are reachable here as submenus for a
-    user who hasn't found the column headers or the menu bar; "Show
-    Hidden" mirrors the View menu's own toggle (`checked` on
-    `fm.show_hidden`). "Get Info" targets `folder` itself, same as the
-    menu bar's own Get Info with nothing selected."""
+    menu either). "Sort By"/"View"/"Columns" are reachable here as
+    submenus for a user who hasn't found the column headers or the menu
+    bar -- "Columns" (#207) is this app's own stand-in for a real column-
+    header right-click (`column_menu_items`'s own doc on why there is no
+    direct one yet). "Show Hidden" mirrors the View menu's own toggle
+    (`checked` on `fm.show_hidden`). "Get Info" targets `folder` itself,
+    same as the menu bar's own Get Info with nothing selected."""
     items = [{"id": "new_folder", "label": _styled_text("New Folder")}]
     if fm._clipboard:
         items.append({"id": "paste", "label": _styled_text("Paste")})
     items += [
         {"id": "sort_by", "label": _styled_text("Sort By"), "submenu": sort_by_menu_items(fm)},
         {"id": "view", "label": _styled_text("View"), "submenu": view_menu_items(fm)},
+        {"id": "columns", "label": _styled_text("Columns"), "submenu": column_menu_items(fm)},
         {"id": "show_hidden", "label": _styled_text("Show Hidden"), "checked": fm.show_hidden},
         {"id": "get_info", "label": _styled_text("Get Info")},
     ]

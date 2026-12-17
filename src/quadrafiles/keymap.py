@@ -603,6 +603,30 @@ COMMANDS: tuple[Command, ...] = (
         ),
     ),
     Command(
+        # #207's own menu-driven reorder: Finder's real header drag has no
+        # stand-in on the pinned engine yet (`overlays.column_menu_items`'s
+        # own doc on `quadrauiJDonaghy/quadraui#3101`), so these two move
+        # whichever column `Model.sort_col` currently names one slot
+        # toward the start/end of the active tab's own column order
+        # (`FileManager._move_column`). One chord in every context, same
+        # as `fm:accel:show_hidden` above -- this app's own invented
+        # action, no OS convention to match.
+        "fm:accel:column_move_left",
+        "Move Column Left",
+        run=lambda fm: fm._move_column(-1),
+        enabled=lambda fm: fm._can_move_column(-1),
+        accelerators=(Accel("fm:accel:column_move_left", "ctrl+alt+Left", (MAC, WIN_LINUX, TUI)),),
+        tui=("ctrl+alt+Left",),
+    ),
+    Command(
+        "fm:accel:column_move_right",
+        "Move Column Right",
+        run=lambda fm: fm._move_column(1),
+        enabled=lambda fm: fm._can_move_column(1),
+        accelerators=(Accel("fm:accel:column_move_right", "ctrl+alt+Right", (MAC, WIN_LINUX, TUI)),),
+        tui=("ctrl+alt+Right",),
+    ),
+    Command(
         "fm:accel:menu",
         "Context Menu",
         run=lambda fm: fm._request_context_menu(fm._selection_candidates()),

@@ -298,7 +298,15 @@ from .favorites import (
     remove_favorite,
 )
 from .favorites import favorites_path as default_favorites_path
-from .settings import FolderView, Settings, load_settings, save_settings
+from .settings import (
+    COLUMN_IDS,
+    FolderView,
+    Settings,
+    load_settings,
+    resolved_column_order,
+    resolved_hidden_columns,
+    save_settings,
+)
 from .settings import settings_path as default_settings_path
 from .search import (
     SEARCH_FIELD_ACTION,
@@ -454,6 +462,8 @@ from .views.chrome import (
     MENU_HELP_ABOUT_ID,
     MENU_HELP_ID,
     MENU_HELP_SHORTCUTS_ID,
+    MENU_VIEW_COLUMN_MOVE_LEFT_ID,
+    MENU_VIEW_COLUMN_MOVE_RIGHT_ID,
     MENU_VIEW_COLUMNS_ID,
     MENU_VIEW_EXTENSIONS_ID,
     MENU_VIEW_GALLERY_ID,
@@ -462,6 +472,7 @@ from .views.chrome import (
     MENU_VIEW_ID,
     MENU_VIEW_LIST_ID,
     MENU_VIEW_PREVIEW_ID,
+    MENU_VIEW_SHOW_VIEW_OPTIONS_ID,
     MENU_VIEW_SIDEBAR_ID,
     MENU_WINDOW_ID,
     MENU_WINDOW_NEXT_TAB_ID,
@@ -2581,6 +2592,114 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         own `_display_name`) -- no reload needed, unlike `show_hidden`."""
         self.show_extensions = not self.show_extensions
 
+    def _resync_sort_col(self, folder: Node, col_id: str | None) -> None:
+        """Keeps `self.sort_col` pointing at the same column `col_id`
+        named right before a column-visibility toggle or reorder (#207,
+        `_toggle_column_visibility`/`_move_column`) changed what
+        `_resolved_column_ids` returns for `folder`. `sort_col` is a
+        *position*, not a column id (`Model.sort_col`'s own doc) -- hiding/
+        showing/moving a column ahead of it would otherwise leave the sort
+        arrow (and the next header click's own column) silently pointing
+        at whatever other column ends up at that same position instead.
+        Falls back to Name (position 0) when `col_id` is `None` (nothing
+        valid was sorted before) or just got hidden out of the list."""
+        column_ids = _resolved_column_ids(self, folder)
+        self.sort_col = column_ids.index(col_id) if col_id in column_ids else 0
+
+    def _toggle_column_visibility(self, col_id: str) -> None:
+        """The column-picker's own checkbox (#207, `overlays.
+        column_menu_items`'s `"column:<id>"` id, reached from both the
+        background context menu's "Columns" submenu and the View menu's
+        "Show View Options" one): flips `col_id` in/out of `Settings.
+        hidden_columns` -- global, not per-folder (`FolderView.
+        hidden_columns` stays `None`, "no override", for every folder --
+        same "otherwise globally" fallback the issue's own full scope
+        describes for a folder Finder doesn't remember a view for) --
+        and persists it right away, same `_mark_settings_dirty` debounce
+        every other #83 setting already uses. No reload needed (pure
+        rendering, same reason `_toggle_show_extensions` needs none) --
+        `views.details._resolved_columns_for` reads `self._settings` fresh
+        every frame. `col_id` is never `"name"` in practice (`overlays.
+        _COLUMN_TITLES` never lists it, #205's own "Name (fixed)" rule),
+        but a `KeyError`-free no-op either way: `Settings.hidden_columns`
+        is a plain `frozenset`, happy to hold an id nothing ever reads
+        back out through `_resolved_column_ids` (Name is always first,
+        unconditionally, regardless of what's in this set)."""
+        folder = self.cursor
+        sorted_col_id = self._active_sort_column_id()
+        hidden = set(self._settings.hidden_columns)
+        hidden.symmetric_difference_update({col_id})
+        self._settings.hidden_columns = frozenset(hidden)
+        self._mark_settings_dirty()
+        self._resync_sort_col(folder, sorted_col_id)
+
+    def _active_sort_column_id(self) -> str | None:
+        """The column id `self.sort_col` currently names in the active
+        tab's own resolved list, or `None` if it's out of range (a stale
+        value from before a reload shrank the list) -- the "what was
+        sorted before this changes the list" snapshot `_toggle_column_
+        visibility`/`_move_column` both take right before they do."""
+        column_ids = _resolved_column_ids(self, self.cursor)
+        return column_ids[self.sort_col] if 0 <= self.sort_col < len(column_ids) else None
+
+    def _can_move_column(self, delta: int) -> bool:
+        """Whether View > Show View Options > "Move Column Left"/"Right"
+        (#207, `delta=-1`/`1`) would actually move anything: the column
+        `self.sort_col` currently names has to be a real, reorderable
+        column (not Name or the search-only Where, neither of which is
+        ever in `settings.COLUMN_IDS`) with a same-direction visible
+        neighbor to swap with -- the same visible-neighbor lookup
+        `_move_column` itself does, just without committing it. Backs
+        both the View menu item's own `enabled=` and `fm:accel:
+        column_move_left`/`_right`'s own `Command.enabled`."""
+        folder = self.cursor
+        col_id = self._active_sort_column_id()
+        if col_id not in COLUMN_IDS:
+            return False
+        order = resolved_column_order(self._settings, str(folder.path))
+        hidden = resolved_hidden_columns(self._settings, str(folder.path))
+        visible_order = [c for c in order if c not in hidden]
+        if col_id not in visible_order:
+            return False
+        new_idx = visible_order.index(col_id) + delta
+        return 0 <= new_idx < len(visible_order)
+
+    def _move_column(self, delta: int) -> None:
+        """View > Show View Options > "Move Column Left"/"Right" (#207,
+        `delta=-1`/`1`): the menu-driven stand-in for a real header drag
+        (`overlays.column_menu_items`'s own doc on why there's no direct
+        one yet) -- swaps whichever column `self.sort_col` currently names
+        with its nearest *visible* neighbor in that direction, within the
+        active tab's own folder's resolved `column_order` (global, same
+        "no per-folder override" choice `_toggle_column_visibility`
+        makes). Swapping against the nearest visible neighbor, not merely
+        the adjacent slot in the full (hidden-included) order list, is
+        what makes a repeated Move Left/Right actually walk the column one
+        step at a time through whatever's currently on screen, even with a
+        hidden column sitting between them in the full list. A no-op
+        (`_can_move_column` is what the menu item's own `enabled=` checks
+        first) when `self.sort_col` doesn't currently name a real,
+        reorderable column, or that column has no neighbor to swap with in
+        this direction."""
+        folder = self.cursor
+        col_id = self._active_sort_column_id()
+        if col_id not in COLUMN_IDS:
+            return
+        order = list(resolved_column_order(self._settings, str(folder.path)))
+        hidden = resolved_hidden_columns(self._settings, str(folder.path))
+        visible_order = [c for c in order if c not in hidden]
+        if col_id not in visible_order:
+            return
+        new_idx = visible_order.index(col_id) + delta
+        if not (0 <= new_idx < len(visible_order)):
+            return
+        neighbor_id = visible_order[new_idx]
+        i, j = order.index(col_id), order.index(neighbor_id)
+        order[i], order[j] = order[j], order[i]
+        self._settings.column_order = tuple(order)
+        self._mark_settings_dirty()
+        self._resync_sort_col(folder, col_id)
+
     def _set_view_mode(self, mode: str) -> None:
         """View menu's "as Icons"/"as List"/"as Columns"/"as Gallery"
         items, and Cmd/Ctrl-1..4 (#49, #129): switch the *active tab's
@@ -2806,6 +2925,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
             self._toggle_show_extensions()
+        elif item_id.startswith("column:"):
+            # The View menu's own "Show View Options" submenu (#207,
+            # `chrome._menu_bar`'s own doc) -- the same checkbox
+            # `_on_menu_item` runs for the background context menu's
+            # identical "Columns" submenu.
+            self._toggle_column_visibility(item_id[len("column:") :])
+        elif item_id == MENU_VIEW_COLUMN_MOVE_LEFT_ID:
+            self._move_column(-1)
+        elif item_id == MENU_VIEW_COLUMN_MOVE_RIGHT_ID:
+            self._move_column(1)
         elif item_id.startswith("sort_by:"):
             # The View menu's own "Sort By" submenu (`chrome._menu_bar`'s
             # own doc) -- the same column-click resolution the background
@@ -4432,6 +4561,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._on_header_clicked(int(item_id[len("sort_by:") :]))
         elif item_id.startswith("view_as:"):
             self._set_view_mode(item_id[len("view_as:") :])
+        elif item_id.startswith("column:"):
+            # `overlays.background_context_menu_items`'s own "Columns"
+            # submenu (#207) -- the same checkbox the View menu's "Show
+            # View Options" submenu runs through `_on_menu_activated`.
+            self._toggle_column_visibility(item_id[len("column:") :])
         elif item_id == "show_hidden":
             self._toggle_show_hidden()
         elif item_id.startswith("goto_sibling:"):
