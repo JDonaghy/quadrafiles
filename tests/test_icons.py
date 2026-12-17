@@ -33,6 +33,25 @@ def _enable_nerd_fonts(fm: FileManager) -> None:
     fm._nerd_fonts_enabled = fm.app.qui.nerd_fonts_enabled()
 
 
+def test_details_row_shows_a_folder_icon_even_without_nerd_fonts(tmp_path):
+    """#181: the details grid's list view (`_list_leaf`'s own `TreeTable`)
+    used to bake its per-row marker into the Name cell's plain text, gated
+    on `nerd_fonts_enabled` -- off by default here, so a folder row painted
+    no icon at all, unlike the sidebar's own place rows (real `Icon`
+    fields, unconditional) or Finder itself. `_tree_icon` now gives every
+    row a real `Icon`, the same way, so `FOLDER_ICON`'s own ASCII
+    `fallback` ("/") shows up right alongside the chevron even with no
+    Nerd Font installed -- this is the regression screenshot in #181 was
+    filed against."""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "alpha").mkdir()
+    fm = FileManager(root, width=120, height=20)
+    fm.step(_key_event(ENTER_KEY))  # open the root tab
+
+    assert "▸ / alpha" in fm.app.screen()
+
+
 def test_sidebar_place_row_shows_its_codicon_once_nerd_fonts_are_on(tmp_path):
     root = tmp_path / "root"
     root.mkdir()

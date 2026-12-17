@@ -51,23 +51,28 @@ from . import chrome
 from .sidebar import FILE_ICON, FOLDER_ICON
 
 # `icon` is an `Icon`: a bundled-codicon glyph plus an ASCII `fallback` the
-# backend paints instead when nerd fonts are off. Raw PUA codepoints for the
-# details pane's per-file marker, straight from `quadraui::codicon_names::NAMES`
-# -- needed only because `DataTable`'s own `DataRow` has no `Icon`-bearing
-# field the way `Tree`/`Button`/toolbar rows do, so the marker has to be
-# baked into the row's plain cell text instead of going through
-# `Icon::resolve`.
-_CODICON_FOLDER_GLYPH = ""
-_CODICON_FILE_GLYPH = ""
-_CODICON_CODE_GLYPH = ""
-_CODICON_MEDIA_GLYPH = ""
-_CODICON_PDF_GLYPH = ""
-_CODICON_ZIP_GLYPH = ""
-_CODICON_JSON_GLYPH = ""
-_CODICON_MD_GLYPH = ""
+# backend paints instead when nerd fonts are off. Raw PUA codepoints for
+# `details_table`'s own flat-row marker, straight from
+# `quadraui::codicon_names::NAMES` (the codicon.css name in each comment is
+# that table's own key for the same codepoint) -- needed only there because
+# `DataTable`'s own `DataRow` has no `Icon`-bearing field the way
+# `Tree`/`Button`/toolbar rows (or `TreeTableControllerNode`, below) do, so
+# that one builder's marker has to be baked into the row's plain cell text
+# instead of going through `Icon::resolve`. `_list_leaf`'s own `TreeTable`
+# rows (`_tree_icon`) use a real `Icon` instead -- the same per-file-kind
+# classification (`_file_kind`), just keyed to a codicon *name* rather than
+# a raw glyph, resolved to the identical codepoint on the backend's own side.
+_CODICON_FOLDER_GLYPH = ""  # "folder"
+_CODICON_FILE_GLYPH = ""  # "file"
+_CODICON_CODE_GLYPH = ""  # "file-code"
+_CODICON_MEDIA_GLYPH = ""  # "file-media"
+_CODICON_PDF_GLYPH = ""  # "file-pdf"
+_CODICON_ZIP_GLYPH = ""  # "file-zip"
+_CODICON_JSON_GLYPH = ""  # "json"
+_CODICON_MD_GLYPH = ""  # "markdown"
 
 # Extensions `mimetypes` won't call source code but a file manager should:
-# `_codicon_glyph` matches these before falling back to the MIME rules.
+# `_file_kind` matches these before falling back to the MIME rules.
 _CODE_EXTS = {
     "asm", "bash", "c", "cc", "clj", "cpp", "cs", "css", "dart", "go",
     "h", "hh", "hpp", "hs", "html", "java", "js", "jsx", "kt", "lua",
@@ -77,33 +82,90 @@ _CODE_EXTS = {
 }
 
 
-def _codicon_glyph(node: Node) -> str:
-    """The Nerd Font marker glyph for one details-table row: `folder` for a
-    directory, else a type-specific file icon -- media for images/audio/
-    video, the dedicated PDF/JSON/Markdown glyphs, archives as a zip, and
-    source code (matched by extension, since `mimetypes` calls e.g. `.py`
-    just `text/x-python`) as a code file. Everything else stays the plain
-    `file` glyph rather than reaching for a wrong-ish fit."""
+def _file_kind(node: Node) -> str:
+    """One of `"folder"`/`"json"`/`"markdown"`/`"code"`/`"media"`/`"pdf"`/
+    `"zip"`/`"file"` for `node` -- `"folder"` for a directory, else a
+    type-specific file kind: media for images/audio/video, the dedicated
+    PDF/JSON/Markdown kinds, archives as a zip, and source code (matched by
+    extension, since `mimetypes` calls e.g. `.py` just `text/x-python`).
+    Everything else is the plain `"file"` kind rather than a wrong-ish fit.
+    The single per-row classification both `_codicon_glyph` (a baked PUA
+    marker, `details_table`'s own flat rows) and `_tree_icon` (a real
+    `Icon`, `_list_leaf`'s own `TreeTable` rows) key off, so the two never
+    drift apart on what counts as which kind."""
     if node.is_dir:
-        return _CODICON_FOLDER_GLYPH
+        return "folder"
     name = node.name.lower()
     ext = name.rpartition(".")[2] if "." in name else ""
     if ext == "json":
-        return _CODICON_JSON_GLYPH
+        return "json"
     if ext in ("md", "markdown"):
-        return _CODICON_MD_GLYPH
+        return "markdown"
     if ext in _CODE_EXTS:
-        return _CODICON_CODE_GLYPH
+        return "code"
     mime = mimetypes.guess_type(name)[0]
     if mime is None:
-        return _CODICON_FILE_GLYPH
+        return "file"
     if mime.startswith(("image/", "audio/", "video/")):
-        return _CODICON_MEDIA_GLYPH
+        return "media"
     if mime == "application/pdf":
-        return _CODICON_PDF_GLYPH
+        return "pdf"
     if "zip" in mime or "tar" in mime or mime == "application/x-7z-compressed":
-        return _CODICON_ZIP_GLYPH
-    return _CODICON_FILE_GLYPH
+        return "zip"
+    return "file"
+
+
+# `_file_kind` -> `details_table`'s own baked-PUA-glyph constant, above.
+_CODICON_GLYPH_BY_KIND: dict[str, str] = {
+    "folder": _CODICON_FOLDER_GLYPH,
+    "file": _CODICON_FILE_GLYPH,
+    "code": _CODICON_CODE_GLYPH,
+    "media": _CODICON_MEDIA_GLYPH,
+    "pdf": _CODICON_PDF_GLYPH,
+    "zip": _CODICON_ZIP_GLYPH,
+    "json": _CODICON_JSON_GLYPH,
+    "markdown": _CODICON_MD_GLYPH,
+}
+
+
+def _codicon_glyph(node: Node) -> str:
+    """The Nerd Font marker glyph for one `details_table` flat row --
+    `_file_kind`'s own classification, looked up in
+    `_CODICON_GLYPH_BY_KIND`."""
+    return _CODICON_GLYPH_BY_KIND[_file_kind(node)]
+
+
+# `_file_kind` -> `_list_leaf`'s own real `Icon`, one per kind -- the
+# `codicon` name is `quadraui::codicon_names::NAMES`' own name for the same
+# glyph `_CODICON_GLYPH_BY_KIND` bakes as raw PUA text, resolved by the
+# backend itself (`Icon::resolve`) rather than by this app. `fallback` stays
+# a blank space for every non-folder kind, same as `FILE_ICON`'s own: with
+# no Nerd Font there's nothing an ASCII marker would say that the row's own
+# Kind cell doesn't already say, so nothing paints there until there's an
+# actual glyph to show.
+_TREE_ICON_BY_KIND: dict[str, dict] = {
+    "folder": FOLDER_ICON,
+    "file": FILE_ICON,
+    "code": {"codicon": "file-code", "fallback": " ", "color": None},
+    "media": {"codicon": "file-media", "fallback": " ", "color": None},
+    "pdf": {"codicon": "file-pdf", "fallback": " ", "color": None},
+    "zip": {"codicon": "file-zip", "fallback": " ", "color": None},
+    "json": {"codicon": "json", "fallback": " ", "color": None},
+    "markdown": {"codicon": "markdown", "fallback": " ", "color": None},
+}
+
+
+def _tree_icon(node: Node) -> dict:
+    """The real `Icon` for one `_list_leaf` row's `TreeTableControllerNode.
+    icon` field -- `_file_kind`'s own classification, looked up in
+    `_TREE_ICON_BY_KIND`. Unlike `_codicon_glyph`'s own baked marker (gated
+    on `nerd_fonts_enabled`, since a `DataRow`'s plain cell text has no
+    fallback of its own to lean on), this is unconditional, the same way
+    `icon_grid_table`/`columns.py`'s own `icon` fields already are -- the
+    backend picks the codicon glyph or the ASCII `fallback` on its own,
+    per whether nerd fonts are on, exactly like it already does for a
+    sidebar place row."""
+    return _TREE_ICON_BY_KIND[_file_kind(node)]
 
 
 def _stem(name: str) -> str:
@@ -1383,7 +1445,6 @@ def _tree_row_cells(
     column_ids: Sequence[str],
     collisions: frozenset[str],
     show_extensions: bool,
-    nerd_fonts_enabled: bool,
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
     width_chars_by_id: dict[str, float],
@@ -1393,11 +1454,15 @@ def _tree_row_cells(
     """One `TreeTableControllerNode`'s own `cells`, in `column_ids`'s own
     order (Name first, then every currently-visible id, then Where last
     when `where_for` is given -- `_list_leaf`'s own doc) and with the same
-    Name-cell marker/tag-dot/extension-hiding treatment `details_table`'s
-    row loop gives a flat row for `node` -- `collisions` is always
-    computed against `node`'s own siblings (`_extension_collisions` of
-    whichever `children` list `node` came from), never the whole tree,
-    the same scope a flat table's single listing already gave it.
+    tag-dot/extension-hiding treatment `details_table`'s row loop gives a
+    flat row for `node` -- `collisions` is always computed against `node`'s
+    own siblings (`_extension_collisions` of whichever `children` list
+    `node` came from), never the whole tree, the same scope a flat table's
+    single listing already gave it. The per-file-kind marker itself is not
+    part of any cell here -- `_tree_table_node` paints it through the
+    node's own `icon` field (`_tree_icon`) instead, the real `Icon`
+    `TreeTableControllerNode` carries that a flat `DataRow`'s plain cell
+    text never could.
     `width_chars_by_id` (`_date_column_widths_by_id`) only narrows a
     date-valued column id (`_DATE_COLUMN_IDS`) that's actually present;
     every other id's own cell ignores it (`_column_cell_text`'s own doc).
@@ -1415,14 +1480,10 @@ def _tree_row_cells(
     way for a node a pending Cut is about to move out of here on the next
     Paste -- empty for a direct caller that never passes one."""
     display_name = _display_name(node, show_extensions=show_extensions, collisions=collisions)
-    if nerd_fonts_enabled:
-        name = f"{_codicon_glyph(node)} {display_name}"
-    else:
-        name = display_name
     fg = muted_fg if (node.hidden or node.path in cut_paths) else None
     dot = _tag_dot_span(tag_color_for(node)) if tag_color_for is not None else None
     name_spans = [dot] if dot is not None else []
-    name_spans.append({"text": name, "fg": fg, "bg": None})
+    name_spans.append({"text": display_name, "fg": fg, "bg": None})
 
     def _muted(text: str) -> dict:
         return {"spans": [{"text": text, "fg": fg, "bg": None}]}
@@ -1445,7 +1506,6 @@ def _tree_table_node(
     column_ids: Sequence[str],
     collisions: frozenset[str],
     show_extensions: bool,
-    nerd_fonts_enabled: bool,
     tag_color_for: Callable[[Node], str | None] | None,
     where_for: Callable[[Node], str] | None,
     width_chars_by_id: dict[str, float],
@@ -1464,6 +1524,12 @@ def _tree_table_node(
     `Node`, at any depth, not just among `folder`'s own direct children
     the way `FileManager._row_for_id` is still limited to (see that
     method's own doc).
+
+    `icon` is `_tree_icon`'s own real per-file-kind `Icon` -- folder vs.
+    media/PDF/JSON/code/... -- the same marker `_codicon_glyph` used to
+    bake into the Name cell's plain text, now carried on the node's own
+    `Icon`-bearing field instead, same as `Tree`/`Button`/toolbar rows and
+    `views/sidebar.py`'s own place rows already do.
 
     A directory is always a branch (`has_children`, #132's own lazy
     hint): with `node.children is None` (never loaded) it carries no
@@ -1485,12 +1551,12 @@ def _tree_table_node(
     by_id[node_id] = node
     payload: dict = {
         "id": node_id,
+        "icon": _tree_icon(node),
         "cells": _tree_row_cells(
             node,
             column_ids=column_ids,
             collisions=collisions,
             show_extensions=show_extensions,
-            nerd_fonts_enabled=nerd_fonts_enabled,
             tag_color_for=tag_color_for,
             where_for=where_for,
             width_chars_by_id=width_chars_by_id,
@@ -1510,7 +1576,6 @@ def _tree_table_node(
                     column_ids=column_ids,
                     collisions=child_collisions,
                     show_extensions=show_extensions,
-                    nerd_fonts_enabled=nerd_fonts_enabled,
                     tag_color_for=tag_color_for,
                     where_for=where_for,
                     width_chars_by_id=width_chars_by_id,
@@ -1693,7 +1758,6 @@ def _list_leaf(
                 column_ids=column_ids,
                 collisions=top_collisions,
                 show_extensions=fm.show_extensions,
-                nerd_fonts_enabled=fm._nerd_fonts_enabled,
                 tag_color_for=fm._tag_color_for,
                 where_for=where_for,
                 width_chars_by_id=width_chars_by_id,
