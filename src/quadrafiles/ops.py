@@ -881,28 +881,37 @@ class _OpsMixin:
         self.message = f"renamed to {revert_to}"
         return True
 
-    def _rename(self, node: Node | None, new_name: str) -> None:
+    def _rename(self, node: Node | None, new_name: str) -> bool:
         """Commit a pending rename: a real `Path.rename`, then update the
         model in place (name, path, and every loaded descendant's path) so
         the tree/details listing reflects it without a reload. A no-op
-        name, an invalid name, a name collision, or an OS failure reports a
-        message and leaves the node untouched."""
+        name (empty, unchanged, or no target) leaves the node untouched and
+        returns `True` -- there's nothing wrong with it, the rename box
+        should still close same as a real rename. An invalid name, a name
+        collision, or an OS failure instead returns `False` and sets
+        `edit_error` on top of the usual status-bar `message` --
+        `FileManager._commit_edit`'s own cue (`_goto_field_leaf`'s doc has
+        the matching "goto" case) to keep the rename box open with it
+        rather than close over a rename that didn't happen."""
         new_name = new_name.strip()
         if node is None or not new_name or new_name == node.name:
-            return
+            return True
         invalid = _invalid_rename_name(new_name)
         if invalid is not None:
             self.message = invalid
-            return
+            self.edit_error = invalid
+            return False
         old_name = node.name
         if not self._perform_rename(node, new_name):
-            return
+            self.edit_error = self.message
+            return False
         self._record_undo(
             "Rename",
             undo=lambda: self._undo_rename(node, expected_name=new_name, revert_to=old_name),
             redo=lambda: self._undo_rename(node, expected_name=old_name, revert_to=new_name, verb="Redo"),
         )
         self.message = f"renamed to {new_name}"
+        return True
 
     def _new_folder(self) -> None:
         """New Folder: create "untitled folder" (or the first numbered
