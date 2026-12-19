@@ -49,6 +49,13 @@ to), `New Tab` (Cmd/Ctrl-T, not `New`'s Cmd/Ctrl-N), or `Open` (this app's
 `Open` means) -- those stay per-OS `Literal` chords, matching the table the
 issue this module implements wrote out cell by cell.
 
+Seven of those eight migrated verbs (every one but `Close`, kept as its own
+hand-written "Close Tab" -- see `_label_for`'s own doc) get their
+`Command.label` from `_label_for`, which reads quadraui's own
+`describe_key_binding` (quadraui#3505) rather than a hand-written string,
+so a command's label can never drift from what the shipped `KeyBinding`
+variant is documented to mean.
+
 Commands whose feature has not landed in this app yet (multi-select/Mark,
 Select All, opening the menu bar itself rather than a row's context menu)
 are simply absent here, not wired to an inert chord -- see the issue's own
@@ -118,6 +125,17 @@ try:
 except ImportError:  # pragma: no cover - defensive, see `app.py`'s own doc
     _NATIVE_BACKEND = None
 
+try:
+    # quadraui#3505 (shipped `ba45d6d0`, first on PyPI as 0.21.0): the
+    # engine's own short English name for a universal `KeyBinding` --
+    # `describe_key_binding("Copy") == "Copy"`,
+    # `describe_key_binding("MoveToTrash") == "Move to Trash"`, `None` for
+    # a `Literal` chord. See `_label_for`'s own doc for why this module
+    # uses it.
+    from quadraui import describe_key_binding
+except ImportError:  # pragma: no cover - defensive, see `_NATIVE_BACKEND` above
+    describe_key_binding = None
+
 MAC = "mac"
 WIN_LINUX = "win_linux"
 TUI = "tui"
@@ -173,6 +191,24 @@ _UNIVERSAL_DISPLAY = {
 }
 
 _MOD_NAMES = {"cmd": "Cmd", "ctrl": "Ctrl", "shift": "Shift", "alt": "Alt"}
+
+
+def _label_for(universal_name: str) -> str:
+    """The `Command.label` for a command whose own accelerator chord *is*
+    one of `_UNIVERSAL`'s names and whose real-world label already matches
+    what that chord means (`Copy`, `Cut`, `Paste`, `Find`, `Undo`, `Redo`,
+    `Quit` below) -- sourced from quadraui's own `describe_key_binding`
+    (quadraui#3505) instead of a hand-written string, so the label can
+    never drift from what the shipped `KeyBinding` variant is documented
+    to mean. `Close` is deliberately not one of these: `fm:accel:close_tab`
+    means "Close Tab", not the bare "Close" `describe_key_binding` would
+    give back, so that command keeps its own hand-written label (see its
+    own doc for why the chord is still the bare universal `Close`). Falls
+    back to `universal_name` itself if an older build has no such function
+    (defensive, not expected against the pinned `pyproject.toml` version)."""
+    if describe_key_binding is None:
+        return universal_name
+    return describe_key_binding(universal_name) or universal_name
 
 
 def binding(chord: str) -> dict | str:
@@ -402,6 +438,9 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:close_tab",
+        # Not `_label_for("Close")`: this command means "Close Tab", not
+        # the bare "Close" `describe_key_binding` would give back for the
+        # universal chord below -- see `_label_for`'s own doc.
         "Close Tab",
         run=lambda fm: fm._close_tab(fm.active_tab),
         accelerators=(Accel("fm:accel:close_tab", "Close", (MAC, WIN_LINUX, TUI)),),
@@ -448,7 +487,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:search",
-        "Find",
+        _label_for("Find"),
         run=lambda fm: fm._start_search(),
         accelerators=(
             Accel("fm:accel:search", "ctrl+f", ()),  # kept registered; superseded by the universal Find below
@@ -476,7 +515,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:copy",
-        "Copy",
+        _label_for("Copy"),
         run=lambda fm: fm._copy_many(fm._selection_candidates()),
         enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(
@@ -493,7 +532,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:cut",
-        "Cut",
+        _label_for("Cut"),
         run=lambda fm: fm._cut_many(fm._selection_candidates()),
         enabled=lambda fm: bool(fm._selection_candidates()),
         accelerators=(
@@ -508,7 +547,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:paste",
-        "Paste",
+        _label_for("Paste"),
         run=lambda fm: fm._paste(),
         enabled=lambda fm: bool(fm._clipboard),
         accelerators=(
@@ -519,7 +558,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:undo",
-        "Undo",
+        _label_for("Undo"),
         run=lambda fm: fm._undo(),
         enabled=lambda fm: bool(fm.undo_stack),
         accelerators=(Accel("fm:accel:undo", "Undo", (MAC, WIN_LINUX, TUI)),),
@@ -527,7 +566,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:redo",
-        "Redo",
+        _label_for("Redo"),
         # Rename, new folder, duplicate, paste, and move to trash all push
         # an `UndoEntry`; `fm._redo()` pops the most recent one this (or the
         # toast's own Undo button) just undid and re-applies it.
@@ -635,7 +674,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "fm:accel:quit",
-        "Quit",
+        _label_for("Quit"),
         run=lambda fm: fm._request_quit(),
         accelerators=(Accel("fm:accel:quit", "Quit", (MAC, WIN_LINUX, TUI)),),
         tui=("Quit",),
