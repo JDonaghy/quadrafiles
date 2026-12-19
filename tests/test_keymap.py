@@ -8,6 +8,7 @@ Driven headlessly through `FileManager.step`/`fm.app.screen()`, same as the
 rest of this suite -- see `conftest.py`'s module doc."""
 
 import pytest
+import quadraui
 
 from quadrafiles import FileManager, keymap
 from quadrafiles.app import (
@@ -125,6 +126,34 @@ def test_next_prev_tab_have_a_chord_in_every_context():
     for command_id in ("fm:accel:next_tab", "fm:accel:prev_tab"):
         for ctx in (keymap.MAC, keymap.WIN_LINUX, keymap.TUI):
             assert keymap.key_equivalent(command_id, ctx) is not None
+
+
+@pytest.mark.parametrize(
+    ("command_id", "universal_name"),
+    [
+        ("fm:accel:copy", "Copy"),
+        ("fm:accel:cut", "Cut"),
+        ("fm:accel:paste", "Paste"),
+        ("fm:accel:search", "Find"),
+        ("fm:accel:undo", "Undo"),
+        ("fm:accel:redo", "Redo"),
+        ("fm:accel:quit", "Quit"),
+    ],
+)
+def test_migrated_verb_label_comes_from_describe_key_binding(command_id, universal_name):
+    """quadraui#3505's own `describe_key_binding` (0.21.0), not a
+    hand-written string, is what names every migrated verb's own label --
+    this would catch a hand-written label drifting from what the engine
+    itself says the universal `KeyBinding` means."""
+    assert keymap.BY_ID[command_id].label == quadraui.describe_key_binding(universal_name)
+
+
+def test_close_tab_keeps_its_own_label_not_the_bare_universal_verb():
+    """`fm:accel:close_tab`'s chord is the universal `Close`, but its own
+    label stays "Close Tab" -- `describe_key_binding("Close")` gives back
+    the bare verb "Close", not "Close Tab" (`_label_for`'s own doc)."""
+    assert keymap.BY_ID["fm:accel:close_tab"].label == "Close Tab"
+    assert quadraui.describe_key_binding("Close") != "Close Tab"
 
 
 def test_select_tab_registers_nine_alt_digit_accelerators():

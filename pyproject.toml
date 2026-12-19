@@ -12,15 +12,18 @@ license = { text = "MIT" }
 authors = [{ name = "John Donaghy" }]
 keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 
-# quadraui-py is on PyPI as `quadraui`; 0.20.0 picks up the 0.12 through 0.20
+# quadraui-py is on PyPI as `quadraui`; 0.21.0 picks up the 0.12 through 0.21
 # changes from quadraui's CHANGELOG, including TreeTable's selected_ids/
 # selection_mode/striped/items_window + SelectionSet/ContextMenuRequested/
 # ColumnResized app-layer bindings (quadraui#3291/#3295), the typed
 # `Table` node's own on_select/on_activate/on_sort/on_column_resized/
-# on_rows_requested/on_context_menu bindings (quadraui#3087), and the
+# on_rows_requested/on_context_menu bindings (quadraui#3087), the
 # draggable=/drop_target= kwargs + on_drag_started/on_dropped callbacks
 # (quadraui#3320/#3321/#3322/#3323) #53 needs the details grid is built
-# from (`views/details.py`'s `_details_table_node`).
+# from (`views/details.py`'s `_details_table_node`), and
+# `describe_key_binding()` (quadraui#3505, commit `ba45d6d0`) -- the short
+# English verb name for a universal `KeyBinding` name that `keymap._label_for`
+# now calls instead of hand-writing a migrated command's own label.
 # Prebuilt wheels:
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
@@ -32,7 +35,7 @@ keywords = ["quadraui", "tui", "gui", "file-manager", "cross-platform"]
 # `src/quadrafiles/icons.py`'s `hasattr` probe would find the method now
 # but get nothing usable back; #94 stays blocked on #3103, not on this pin.
 dependencies = [
-    "quadraui==0.20.0",
+    "quadraui==0.21.0",
 ]
 
 [project.optional-dependencies]
