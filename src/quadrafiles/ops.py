@@ -442,13 +442,37 @@ def _is_copy_drag(modifiers: dict) -> bool:
 
 def _drop_is_no_op(nodes: list[Node], target: Node) -> bool:
     """Whether dropping `nodes` onto `target` does nothing (#251's own
-    "Expected" list): `target` isn't a folder at all, or it's a folder
-    one of the dragged rows is already sitting in (including a folder
-    dropped onto itself) -- there is nothing a move or copy there would
-    change."""
+    "Expected" list): `target` isn't a folder at all, it's a folder one
+    of the dragged rows is already sitting in (including a folder
+    dropped onto itself), or `target` is inside one of the dragged
+    folders (dropped onto a descendant of itself, including one reached
+    through a different tab, grid or sidebar place than the one it was
+    dragged from). The last case matters even though it's a no-op by
+    the same "nothing would change" standard the others are: letting it
+    through would hand a destination inside the source to `copytree`/
+    `Path.rename`, which keeps recursing into the directory it just
+    created (`alpha` -> `alpha/deep/alpha` -> `alpha/deep/alpha/deep/
+    alpha` -> ...) instead of failing cleanly."""
     if not target.is_dir:
         return True
-    return any(n is target or n.parent is target for n in nodes)
+    return any(
+        n is target or n.parent is target or _is_ancestor(n, target) for n in nodes
+    )
+
+
+def _is_ancestor(ancestor: Node, node: Node) -> bool:
+    """Whether `ancestor` is `node` itself or one of its parents --
+    `_drop_is_no_op`'s own guard against dropping a dragged folder onto
+    one of its own descendants, walking `node.parent` up by identity
+    (not path string comparison, since a `Node`'s `.path` can be stale
+    mid-drag) until it either reaches `ancestor` or runs out of
+    parents."""
+    current: Node | None = node
+    while current is not None:
+        if current is ancestor:
+            return True
+        current = current.parent
+    return False
 
 
 def _node_for_dropped_path(path: Path) -> Node:

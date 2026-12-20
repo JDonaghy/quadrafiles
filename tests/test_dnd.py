@@ -181,6 +181,7 @@ def test_drop_onto_a_non_folder_row_is_a_no_op(sample_tree, h):
     ui = h(fm)
 
     _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("other.txt")[0])
+    settle_tasks(fm)
 
     assert (sample_tree / "readme.txt").exists()
     assert (sample_tree / "other.txt").exists()
@@ -192,5 +193,52 @@ def test_drop_onto_the_source_folder_itself_is_a_no_op(sidebar_fm, h):
     ui = h(fm)
 
     _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("Root")[0])
+    settle_tasks(fm)
 
     assert (root / "readme.txt").exists()
+
+
+# --- `_drop_is_no_op`/`_on_rows_dropped` direct coverage (#251) -------------
+#
+# The drag index resolution the tests above go through (`DragGestureWireEvent`'s
+# `indices`/`target_idx`) never resolves on the installed quadraui build
+# (quadraui#3583, the module doc above), so none of these code paths run at
+# all through the black-box `_drag` harness yet. Calling `_on_rows_dropped`
+# and `_drop_is_no_op` directly exercises the resolution logic itself ahead
+# of the upstream fix landing -- these do not need `_BLOCKED_ON_UPSTREAM`.
+
+
+def test_drop_is_no_op_refuses_a_folder_dropped_onto_its_own_descendant(sample_tree):
+    from quadrafiles.ops import _drop_is_no_op
+
+    fm = FileManager(sample_tree)
+    deep = sample_tree / "alpha" / "deep"
+    deep.mkdir()
+    alpha = fm._node_for(sample_tree / "alpha")
+    deep_node = fm._node_for(deep)
+
+    assert _drop_is_no_op([alpha], deep_node), "deep is inside alpha; this would feed copytree its own output"
+    assert _drop_is_no_op([alpha], alpha), "a folder dropped onto itself"
+
+
+def test_drag_folder_row_onto_its_own_descendant_tab_does_nothing(sample_tree):
+    """The exact shape of `test_drag_row_onto_another_tab_moves_it_into_
+    that_tabs_folder` above, but dragging `alpha` itself onto a tab open on
+    `alpha/deep` -- `_drop_move_or_copy` must never see this pair, or a
+    move/copy would hand `copytree`/`Path.rename` a destination inside its
+    own source. Calls `_on_rows_dropped` directly (`_rows_for_drag`'s own
+    `source_id`/`indices` resolution, exercised separately above) since
+    the drag-index resolution it would otherwise go through never resolves
+    on the installed quadraui build (quadraui#3583)."""
+    deep = sample_tree / "alpha" / "deep"
+    deep.mkdir()
+    fm = FileManager(sample_tree)
+    alpha = fm._node_for(sample_tree / "alpha")
+    deep_node = fm._node_for(deep)
+    fm._drag_rows = {"src": [alpha]}
+
+    fm._on_rows_dropped("src", [0], deep_node, NO_MODS)
+    settle_tasks(fm)
+
+    assert (sample_tree / "alpha").exists()
+    assert not (sample_tree / "alpha" / "deep" / "alpha").exists()
