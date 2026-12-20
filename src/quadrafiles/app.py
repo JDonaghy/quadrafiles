@@ -957,6 +957,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # session being there, not the TUI's own no-desktop one -- only
         # `cli.py`'s own `--tui` branch ever means that.
         self._gui_session: bool | None = None
+        # Set by `ops._open_in_editor`/`_open_in_terminal` instead of calling
+        # `self._refresh()` straight away: `run_in_terminal` is deferred (see
+        # `step`'s own doc), so the editor/subshell it hands off to hasn't
+        # actually run yet by the time the handler that queued it returns --
+        # only `step`'s own drain, right after `self.app.step()` comes back
+        # without raising, knows the real command is done and it's safe to
+        # reload the folder listing. Left `False` (never set at all) when
+        # `_run_in_terminal` never actually queued anything -- a message-only
+        # fallback has nothing to refresh after.
+        self._pending_terminal_refresh = False
         # Which half of `rename_target`'s own name a "rename" `edit_mode`
         # would commit onto: `None` for the whole name (F2, the Get Info
         # panel's own doc, every existing caller), "name" or "ext" when
@@ -4653,15 +4663,29 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `ops._run_in_terminal`'s own try/except around the *enqueue* call
         (which never fails). Caught here instead and turned into the same
         fallback message, rather than crashing the whole event pump over
-        one unsupported deferred action."""
+        one unsupported deferred action.
+
+        `_pending_terminal_refresh` is this same timing, the other
+        direction: `ops._open_in_editor`/`_open_in_terminal` set it instead
+        of calling `self._refresh()` straight from the handler, because the
+        editor/subshell `run_in_terminal` hands off to hasn't actually run
+        yet at that point -- only once this call to `self.app.step()` comes
+        back (the real command, and the drain that ran it, both already
+        done) is reloading the folder listing not stale. Cleared either way
+        -- on a real backend that can't suspend the terminal at all, nothing
+        ran, so there's nothing to refresh for either."""
         self.app.push_event(event)
         try:
             self.app.step()
         except QuadrauiError as exc:
+            self._pending_terminal_refresh = False
             if str(exc).startswith("run_in_terminal:"):
                 self.message = ops._NEEDS_TERMINAL_SUSPEND
                 return
             raise
+        if self._pending_terminal_refresh:
+            self._pending_terminal_refresh = False
+            self._refresh()
 
     # The mixin modules `FileManager` is built from, dependency-first (a
     # module must appear after everything it imports from, so its own
