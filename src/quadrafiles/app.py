@@ -237,10 +237,11 @@ from . import __version__
 # `favorites.py` (user-pinned sidebar places, #163), `tags.py` (macOS color
 # tags), `preview_content.py` (folder/archive/syntax-highlighted preview
 # content + the Kind/Size/Created/Modified metadata block, #84). `icons.py`
-# (real OS file icons/thumbnails, #94) is the one exception that does carry
-# a live `qui` handle (`_BackendIconService`) but still imports no
-# `quadraui` symbol of its own. None of those eight modules imports
-# `quadraui` directly; every name below is imported here purely so `from
+# (real OS file icons/thumbnails, #94) is the one exception that does
+# import `quadraui` symbols of its own (`icon_for_path`/
+# `thumbnail_for_path`/`QuadrauiError`, module-level calls, no live `qui`
+# handle needed). None of the other seven modules imports `quadraui`
+# directly; every name below is imported here purely so `from
 # quadrafiles.app import ...` and `enable_hot_reload`'s module-`__dict__`
 # snapshot keep working unchanged.
 from .fmt import (
@@ -1189,10 +1190,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # to obtain more than once.
         self.waker = self.app.qui.waker()
         # Real OS icons/thumbnails (#94): `icon_grid_table` reads this
-        # instead of calling `self.app.qui` directly, so a test can swap in
+        # instead of calling the backend directly, so a test can swap in
         # a stub `IconService` (`tests/test_os_icons.py`) without touching
         # `self.app` at all -- see `icons.py`'s own module doc.
-        self.icon_cache = IconCache(_BackendIconService(self.app.qui))
+        # `_BackendIconService` takes no `qui` handle: `icon_for_path`/
+        # `thumbnail_for_path` are module-level quadraui functions, not
+        # `QuiApp` methods.
+        self.icon_cache = IconCache(_BackendIconService())
         self._line_height = self.app.qui.line_height()
         self._chrome_line_height = self.app.qui.chrome_line_height()
         self._char_width = self.app.qui.char_width()
