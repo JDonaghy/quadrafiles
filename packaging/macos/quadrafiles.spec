@@ -50,7 +50,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="quadrafiles")
 app = BUNDLE(
     coll,
     name=f"{APP_NAME}.app",
-    icon=None,  # no .icns yet: the Dock shows the generic app icon
+    icon=os.path.join(SPECPATH, "AppIcon.icns"),
     bundle_identifier=BUNDLE_ID,
     version=VERSION,
     info_plist={

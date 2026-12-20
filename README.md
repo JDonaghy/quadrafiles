@@ -34,9 +34,12 @@ open "dist/Quadrafiles.app"          # opens on ~; or: open -a "dist/Quadrafiles
 
 The bundle has its own privacy grants, so the first look at Desktop/Documents/Downloads
 asks for permission. The build is ad-hoc signed and only runs on the Mac that built it.
-To run it on other Macs, set `CODESIGN_IDENTITY="Developer ID Application: …"` and
-notarize the `.dmg` (`xcrun notarytool submit … --wait`, then `xcrun stapler staple`).
-The quadraui wheel is arm64-only, so the app is too. It has no icon yet.
+To run it on other Macs, set `CODESIGN_IDENTITY="Developer ID Application: …"`; with
+`--dmg` and `APPLE_ID`/`APPLE_TEAM_ID`/`APPLE_APP_SPECIFIC_PASSWORD` also set, the
+script notarizes and staples the `.dmg` itself. The quadraui wheel is arm64-only, so
+the app is too. A tag push (`v*`) builds this the same way on `macos-latest` and
+attaches the `.dmg` to the GitHub release (`.github/workflows/release.yml`); see that
+file for the signing secrets it looks for.
 
 The virtualenv is not optional: `quadraui` is only ever installed into it (never
 into the system Python), so `pytest` must run with that env active —

@@ -9,8 +9,10 @@
 # Signing: unset CODESIGN_IDENTITY gives the ad-hoc signature PyInstaller
 # applies by default, which runs on this Mac but which Gatekeeper rejects on
 # any other. To distribute, set CODESIGN_IDENTITY="Developer ID Application:
-# ..." and then notarize the .dmg (`xcrun notarytool submit ... --wait`,
-# `xcrun stapler staple ...`).
+# ..."; with --dmg and APPLE_ID/APPLE_TEAM_ID/APPLE_APP_SPECIFIC_PASSWORD
+# also set, this script notarizes and staples the .dmg itself. `dist/
+# SIGNING.txt` records which of the two happened, for CI to read into the
+# release notes.
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -45,6 +47,14 @@ export QUADRAFILES_VERSION
 app="dist/Quadrafiles.app"
 echo "Built $app (version $QUADRAFILES_VERSION)" >&2
 
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+    signing="Developer ID"
+else
+    signing="ad-hoc"
+fi
+echo "$signing" >dist/SIGNING.txt
+echo "Signing: $signing" >&2
+
 if [ "${1:-}" = --dmg ]; then
     dmg="dist/Quadrafiles-$QUADRAFILES_VERSION.dmg"
     staging=build/dmg
@@ -54,4 +64,14 @@ if [ "${1:-}" = --dmg ]; then
     ln -s /Applications "$staging/Applications"
     hdiutil create -quiet -volname "Quadrafiles" -srcfolder "$staging" -ov -format UDZO "$dmg"
     echo "Built $dmg" >&2
+
+    if [ "$signing" = "Developer ID" ] && [ -n "${APPLE_ID:-}" ] \
+        && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+        echo "Notarizing $dmg..." >&2
+        xcrun notarytool submit "$dmg" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
+        xcrun stapler staple "$dmg"
+        echo "Notarized and stapled $dmg" >&2
+    fi
 fi

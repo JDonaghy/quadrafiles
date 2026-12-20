@@ -11,6 +11,16 @@ name: Release
 #   - a trusted publisher registered on test.pypi.org and pypi.org for
 #     project "quadrafiles", owner JDonaghy/quadrafiles, workflow
 #     "release.yml", matching each environment name above
+#
+# The same tag also builds `Quadrafiles.app`/`.dmg` on macos-latest
+# (`scripts/build-macos-app.sh`) and attaches the .dmg to a GitHub Release
+# for the tag. That build is ad-hoc signed unless these repo secrets are
+# set, in which case it's signed with a Developer ID cert and notarized:
+#   - MACOS_CERTIFICATE_P12 (base64 of a Developer ID Application .p12)
+#   - MACOS_CERTIFICATE_PASSWORD (the .p12's export password)
+#   - MACOS_SIGNING_IDENTITY (e.g. "Developer ID Application: Name (TEAMID)")
+#   - APPLE_ID, APPLE_TEAM_ID, APPLE_APP_SPECIFIC_PASSWORD (notarytool)
+# The release body says which signing mode produced the attached .dmg.
 
 on:
   push:
@@ -90,3 +100,69 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  build-macos-app:
+    name: Build macOS .app + .dmg
+    needs: build
+    runs-on: macos-latest
+    outputs:
+      signing: ${{ steps.build.outputs.signing }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install quadrafiles + PyInstaller
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -q --upgrade pip
+          .venv/bin/python -m pip install -q .
+          .venv/bin/python -m pip install -q 'pyinstaller>=6'
+      - name: Import Developer ID certificate
+        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=build.keychain
+          keychain_password=$(uuidgen)
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 900 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          security list-keychain -d user -s "$keychain" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+      - name: Build .app + .dmg
+        id: build
+        env:
+          PYTHON: .venv/bin/python
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          sh scripts/build-macos-app.sh --dmg
+          echo "signing=$(cat dist/SIGNING.txt)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/Quadrafiles-*.dmg
+
+  github-release:
+    name: Attach macOS build to the GitHub Release
+    needs: build-macos-app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Quadrafiles-*.dmg
+          body: |
+            macOS build: signed ${{ needs.build-macos-app.outputs.signing }}.
