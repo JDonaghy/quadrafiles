@@ -1,21 +1,50 @@
-"""#53 black-box tests: drag-and-drop's OS drop-in half -- a file dragged
-in from outside the window (`quadraui::UiEvent::FilesDropped`) copies into
-the current folder. Driven headlessly through `FileManager.step`, same as
-every other file-op test (`app.py`'s module doc).
+"""#53/#251 black-box tests: drag-and-drop's OS drop-in half (a file dragged
+in from outside the window, `quadraui::UiEvent::FilesDropped`, copies into
+the current folder) and its in-app half (a details-grid row, or the
+multi-selection, dragged onto a folder row, a sidebar place or a tab moves
+or copies it there -- the platform copy modifier instead of a move). Driven
+headlessly through `FileManager.step`/a `quadraui.testing.Harness`'s own
+raw `MouseDown`/`MouseMoved`/`MouseUp` dispatch, same as every other
+file-op test (`app.py`'s module doc).
 
-The rest of #53 (dragging a details-grid row onto another row's folder, a
-sidebar place, or across tabs) is not wired yet: the installed quadraui
-build's own testing harness can't resolve a role for a `draggable=`/
-`drop_target=`-carrying leaf (see `views/details.py`'s own comment at the
-`TreeTable` call this would extend), so landing it today would both ship
-untestable code and break every existing `Harness.find(role=...)` query
-against the grid. Filed upstream; left for a follow-up once that lands."""
+The in-app half's own four "it actually moves/copies" tests are `xfail`
+(`_BLOCKED_ON_UPSTREAM`): `views/details.py`'s `TreeTable` is wired with
+`draggable=True`/`drop_target="rows"`/`on_drop` exactly per this issue's
+own "Expected" list, but the installed quadraui build's own generic
+drag-gesture row resolution (`quadraui_binding_core::hit::widget_row_at`,
+called from both `DragStarted`'s own arm step and `DragOver`/`Dropped`'s
+own target step) has no branch for `quadraui::TreeTableModel` -- the
+widget type every `TreeTable()`/`"tree_table_controller"` node decodes
+into -- only for the unrelated, never-used-by-this-app low-level
+`quadraui::TreeTable` primitive, `quadraui::DataTable`, `ListView`,
+`TreeView` and `IconGrid`. A `MouseDown`/`MouseUp` on a real details-grid
+row therefore always resolves `DragStarted`'s `indices`/`Dropped`'s
+`target_idx` to empty/`None`, with no Python-layer workaround possible --
+this is resolved entirely inside `InteractionEngine::handle`, before any
+registered `on_drop` callback ever runs. Filed upstream; these tests stay
+`xfail(strict=True)` so bumping past the fix flips them to an unexpected
+pass that fails the suite, forcing someone to drop the mark rather than
+silently staying blind to the fix landing. The other two tests (an
+invalid drop target is a no-op) pass today regardless -- `_on_rows_dropped`
+bails out on the same empty/unresolved drag either way -- but are the same
+assertions a real fix must keep holding, so they are not marked."""
 
+import sys
 from pathlib import Path
 
-from conftest import settle_tasks
+import pytest
+from conftest import NO_MODS, settle_tasks
+from quadraui.testing import Harness
 
 from quadrafiles import FileManager
+
+_BLOCKED_ON_UPSTREAM = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "quadraui_binding_core::hit::widget_row_at has no TreeTableModel "
+        "branch, so a TreeTable row never resolves a drag index/target_idx"
+    ),
+)
 
 
 def _names(fm: FileManager) -> list[str]:
@@ -73,3 +102,95 @@ def test_files_dropped_with_a_vanished_path_is_a_no_op_not_an_error(sample_tree,
 
     assert "nothing to drop" in fm.message
     assert _names(fm) == sorted(c.name for c in (fm.root.children or []))
+
+
+# --- in-app row drag/drop (#251) ---------------------------------------------
+
+
+def _drag(ui: Harness, start: tuple[float, float], end: tuple[float, float], *, modifiers: dict = NO_MODS) -> None:
+    """A press-move-release at painted coordinates, same shape `Harness.
+    drag_at` sends, but with real modifiers (`drag_at` has no parameter for
+    them) -- the arming `MouseDown`'s own modifiers are what a
+    `DragGestureWireEvent::Dropped` freezes and reports back, which this
+    suite's own platform-copy-modifier test needs to set."""
+    ui.dispatch({"MouseDown": {"position": {"x": start[0], "y": start[1]}, "button": "Left", "modifiers": modifiers}})
+    ui.dispatch({"MouseMoved": {"position": {"x": end[0], "y": end[1]}, "buttons": {"left": True}}})
+    ui.dispatch({"MouseUp": {"position": {"x": end[0], "y": end[1]}, "button": "Left"}})
+
+
+@_BLOCKED_ON_UPSTREAM
+def test_drag_row_onto_folder_row_moves_it_in(sample_tree, h):
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("alpha")[0])
+    settle_tasks(fm)
+
+    assert not (sample_tree / "readme.txt").exists()
+    assert (sample_tree / "alpha" / "readme.txt").exists()
+
+
+@_BLOCKED_ON_UPSTREAM
+def test_drag_row_with_the_platform_copy_modifier_copies_instead_of_moving(sample_tree, h):
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    copy_modifiers = {**NO_MODS, "alt" if sys.platform == "darwin" else "ctrl": True}
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("alpha")[0], modifiers=copy_modifiers)
+    settle_tasks(fm)
+
+    assert (sample_tree / "readme.txt").exists(), "a copy drag leaves the source where it was"
+    assert (sample_tree / "alpha" / "readme.txt").exists()
+
+
+@_BLOCKED_ON_UPSTREAM
+def test_drag_row_onto_sidebar_place_moves_it_there(sidebar_fm, h):
+    fm = sidebar_fm
+    root = fm.cursor.path
+    ui = h(fm)
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("Alpha")[0])
+    settle_tasks(fm)
+
+    assert not (root / "readme.txt").exists()
+    assert (root / "alpha" / "readme.txt").exists()
+
+
+@_BLOCKED_ON_UPSTREAM
+def test_drag_row_onto_another_tab_moves_it_into_that_tabs_folder(sample_tree, h):
+    deep = sample_tree / "alpha" / "deep"
+    deep.mkdir()
+    fm = FileManager(sample_tree)
+    fm._new_tab(fm._node_for(deep))
+    fm.active_tab = 0
+    ui = h(fm)
+
+    # "deep" names a tab header the active tab's own grid never paints a
+    # row for (only "alpha"/"beta"/"readme.txt" are root-level rows) --
+    # unambiguous, unlike a tab opened on a root-level folder would be.
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("deep")[0])
+    settle_tasks(fm)
+
+    assert not (sample_tree / "readme.txt").exists()
+    assert (deep / "readme.txt").exists()
+
+
+def test_drop_onto_a_non_folder_row_is_a_no_op(sample_tree, h):
+    (sample_tree / "other.txt").write_text("other")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("other.txt")[0])
+
+    assert (sample_tree / "readme.txt").exists()
+    assert (sample_tree / "other.txt").exists()
+
+
+def test_drop_onto_the_source_folder_itself_is_a_no_op(sidebar_fm, h):
+    fm = sidebar_fm
+    root = fm.cursor.path
+    ui = h(fm)
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("Root")[0])
+
+    assert (root / "readme.txt").exists()

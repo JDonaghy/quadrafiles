@@ -431,6 +431,26 @@ def _invalid_paste_target_reason(parent: Node) -> str | None:
     return None
 
 
+def _is_copy_drag(modifiers: dict) -> bool:
+    """Whether an in-app row drag's own frozen `modifiers`
+    (`DragGestureWireEvent`'s `{"shift", "ctrl", "alt", "cmd"}` dict,
+    #251) means copy rather than move -- Option/Alt on macOS, Ctrl
+    everywhere else, the platform convention Finder/Explorer's own
+    drag-and-drop both follow."""
+    return bool(modifiers.get("alt" if sys.platform == "darwin" else "ctrl"))
+
+
+def _drop_is_no_op(nodes: list[Node], target: Node) -> bool:
+    """Whether dropping `nodes` onto `target` does nothing (#251's own
+    "Expected" list): `target` isn't a folder at all, or it's a folder
+    one of the dragged rows is already sitting in (including a folder
+    dropped onto itself) -- there is nothing a move or copy there would
+    change."""
+    if not target.is_dir:
+        return True
+    return any(n is target or n.parent is target for n in nodes)
+
+
 def _node_for_dropped_path(path: Path) -> Node:
     """A `Node` for a path from outside this app's own model -- an OS
     file drag dropped onto the window (`FileManager._on_files_dropped`,
@@ -1711,15 +1731,15 @@ class _OpsMixin:
         self._run_paste_batch(nodes, parent, run, _BatchPolicy())
 
     def _drop_move_or_copy(self, nodes: list[Node], target: Node, *, copy: bool) -> None:
-        """Drag-and-drop's own move/copy (#53): the same on-disk batch
-        `_paste` runs for Copy/Cut-then-Paste (`_run_paste_batch`), just
-        against an explicit `target` instead of `self.cursor` -- a drop
-        can land on any folder, not only the one currently open. `copy=
-        True` keeps the source where it is instead of moving it, the same
-        distinction a Paste makes off `self.model.clipboard_cut`. Used
-        today by `_on_files_dropped` (an OS drop always targets `self.
-        cursor`); a details-grid row's own `draggable=`/`drop_target=`
-        wiring is not landed yet -- see that method's own doc."""
+        """Drag-and-drop's own move/copy (#53/#251): the same on-disk
+        batch `_paste` runs for Copy/Cut-then-Paste (`_run_paste_batch`),
+        just against an explicit `target` instead of `self.cursor` -- a
+        drop can land on any folder, not only the one currently open.
+        `copy=True` keeps the source where it is instead of moving it,
+        the same distinction a Paste makes off `self.model.clipboard_
+        cut`. Used by `_on_files_dropped` (an OS drop always targets
+        `self.cursor`) and `_on_rows_dropped` (an in-app row drag onto a
+        folder row, sidebar place or tab, #251)."""
         reason = _invalid_paste_target_reason(target)
         if reason is not None:
             self.message = reason
@@ -1745,6 +1765,42 @@ class _OpsMixin:
             self.message = "nothing to drop"
             return
         self._drop_move_or_copy(nodes, self.cursor, copy=True)
+
+    def _rows_for_drag(self, source_id: str, indices: list[int]) -> list[Node]:
+        """The real `Node`s a `DragGestureWireEvent::Dropped`'s own
+        `(source_id, indices)` names (#251): `indices` is a bare row
+        ordinal within whichever leaf `source_id` names, resolved against
+        `self._drag_rows` -- the flat visible-row order
+        `views.details._list_leaf` caches there for its own `TreeTable`
+        every render (`_flatten_tree_rows`'s own doc). Empty for a
+        `source_id` this build never cached a row order for (a drag that
+        somehow started on a leaf this app doesn't wire as a drag source)
+        or a now-out-of-range index -- the grid reflowed between the drag
+        starting and ending, the same "stale drag" tolerance `_on_column_
+        resized`'s own doc describes for a divider drag."""
+        rows = getattr(self, "_drag_rows", {}).get(source_id)
+        if not rows:
+            return []
+        return [rows[i] for i in indices if 0 <= i < len(rows)]
+
+    def _on_rows_dropped(
+        self, source_id: str, indices: list[int], target: Node | None, modifiers: dict
+    ) -> None:
+        """The one handler every #251 drop target (another grid row, a
+        sidebar place, a tab) calls into once it has resolved its own
+        `target_idx` to a real folder `Node` (or `None`): `_rows_for_drag`
+        recovers the dragged `Node`s from the drag's own `(source_id,
+        indices)`, `_is_copy_drag` reads the platform's own copy-modifier
+        convention off the drag's frozen `modifiers`, and `_drop_move_or_
+        copy` runs the same on-disk batch `_on_files_dropped` does. A
+        no-op target (`_drop_is_no_op`: not a folder, or the folder the
+        dragged rows are already sitting in) is silently ignored, same as
+        an unresolved target or an empty/stale selection -- this issue's
+        own "Expected" list for an invalid drop."""
+        nodes = self._rows_for_drag(source_id, indices)
+        if not nodes or target is None or _drop_is_no_op(nodes, target):
+            return
+        self._drop_move_or_copy(nodes, target, copy=_is_copy_drag(modifiers))
 
     def _run_paste_batch(self, nodes: list[Node], parent: Node, run: _PasteRun, policy: _BatchPolicy) -> None:
         """Starts one `self._task_engine` job over `nodes` -- `_paste`'s
