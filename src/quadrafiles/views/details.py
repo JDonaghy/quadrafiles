@@ -1829,6 +1829,16 @@ def _list_leaf(
     # `on_drop` closure's own call site, since a drop's `source_id` can
     # name a *different* grid (another tab) than the one whose closure is
     # actually handling it.
+    #
+    # Built from `windowed_children` -- the virtualized slice this leaf
+    # also hands back as `items_window={"start": window_start, ...}` --
+    # on the assumption that a resolved `indices`/`target_idx` is itself
+    # slice-relative (row 0 is whatever `windowed_children[0]` is, not
+    # `ordered_children[0]`). Unverified against a real engine resolution
+    # (quadraui#3583 blocks every row from resolving at all today); if it
+    # turns out to report absolute ordinals instead, this needs `+
+    # window_start` before indexing `rows` below, and a windowed-grid
+    # test added here once the upstream fix lands.
     flat_rows = (
         _flatten_tree_rows(windowed_children, fm.sort_col, fm.sort_reverse, column_ids) if windowed_children else []
     )
