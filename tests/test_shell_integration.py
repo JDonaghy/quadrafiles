@@ -234,6 +234,25 @@ def test_no_gui_session_open_on_a_text_file_uses_the_editor(sample_tree, h, monk
     assert fm.actions.opened == [], "a no-GUI session must not hand a text file to open_path"
 
 
+def test_no_gui_session_open_on_a_text_file_via_row_activation_uses_the_editor(sample_tree, monkeypatch):
+    # The default details-table view (`_list_leaf`'s own `on_activate`,
+    # the row-activation path Enter/double-click take through
+    # `TreeTableController/RowActivated`) must route through `_open_
+    # selected_file` the same way the context menu's "Open" item does
+    # above, not straight to `_open_with_os`.
+    monkeypatch.setenv("EDITOR", "myeditor")
+    calls = []
+    fm = FileManager(sample_tree)
+    fm.actions.run_in_terminal = calls.append
+    fm._gui_session = False  # cli.py's own --tui branch sets this
+    _open_root_tab(fm)
+
+    _activate_child(fm, "readme.txt")
+
+    assert calls == [["myeditor", str(sample_tree / "readme.txt")]]
+    assert fm.actions.opened == [], "a no-GUI session must not hand a text file to open_path"
+
+
 def test_no_gui_session_open_on_a_binary_file_still_uses_open_path(sample_tree, h):
     (sample_tree / "data.bin").write_bytes(b"\x00\x01binary\xff")
     fm = FileManager(sample_tree)

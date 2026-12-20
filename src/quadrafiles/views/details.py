@@ -1839,7 +1839,7 @@ def _list_leaf(
             else:
                 fm._set_selected_file(node)
                 fm.message = f"opening {node.name} ({human_size(node.size_bytes)})"
-                fm._open_with_os(node)
+                fm._open_selected_file(node)
         fm._after_event()
 
     def on_header_click(col: int) -> None:
