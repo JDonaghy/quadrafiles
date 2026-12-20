@@ -56,13 +56,19 @@ from .fmt import human_size
 from .fs import (
     Node,
     _copy_entry_to,
+    _entry_is_dir,
     _invalid_rename_name,
     _is_hidden,
+    _list_templates,
     _nautilus_hidden_names,
     _reparent_paths,
+    _safe_ctime,
     _safe_mtime,
+    _safe_permissions,
+    _safe_size,
     _sort_key,
     _unique_sibling_name,
+    _zip_entries,
 )
 from .places import Place
 from .search import _search_of, _virtual_of
@@ -520,6 +526,26 @@ class _OpsMixin:
             return
         self.actions.reveal_in_file_manager(str(node.path))
 
+    def _show_package_contents(self, node: Node) -> None:
+        """Show Package Contents (#100): navigates *into* `node`'s own
+        folder on disk despite it acting like a plain file everywhere
+        else (`fs._entry_is_dir`'s own "no package extensions" rule, the
+        reason `node.is_dir` already reads `False` for it). A fresh
+        directory-flavored `Node` for the same path, parented the same
+        place `node` already is -- never mutates `node` itself, so every
+        other view of it (the details row, a second right-click) keeps
+        treating it as a file -- handed to `self._navigate` (`app.py`'s
+        own method; every `_OpsMixin` method runs with a live
+        `FileManager` `self`, see the module doc) exactly the way a real
+        folder's own Enter/double-click would be. Up from there lands
+        back on `node.parent`, the real folder the package sits in, same
+        as leaving any other folder would."""
+        if not node.path.is_dir():
+            self.message = f"{node.name} is no longer there"
+            return
+        folder = Node(name=node.name, path=node.path, is_dir=True, parent=node.parent)
+        self._navigate(folder)
+
     def _open_in_editor(self, node: Node | None) -> None:
         """TUI stand-in for `_open_with_os`'s GUI default-app Open (#92):
         suspends the terminal, runs `$EDITOR` (falling back to `$PAGER`)
@@ -948,6 +974,121 @@ class _OpsMixin:
             redo=lambda: self._redo_create_many([new_node], "New Folder"),
         )
 
+    def _new_document(self, template_name: str | None) -> None:
+        """New Document (#100): GNOME Files/Nautilus's own "New Document"
+        submenu (`views.overlays.new_document_menu_items`, `fs._list_
+        templates`'s own `~/Templates` scan), plus Explorer's "New >
+        Text Document". `template_name=None` is the Windows-style empty
+        "New Text Document.txt"; otherwise a real copy of whichever
+        `~/Templates` entry is still named `template_name` -- re-resolved
+        here, not carried from whenever the menu was built, the same
+        "re-validate at the point it's actually applied" rule `_rename`/
+        `_plan_paste_one` already follow for a name that might have
+        changed on disk since. Always lands in `self.cursor`, same
+        "always the folder currently browsed" rule `_new_folder` already
+        follows, and opens an inline rename immediately, same as a new
+        folder does."""
+        parent = self.cursor
+        if _search_of(parent) is not None:
+            self.message = "can't create a document in search results"
+            return
+        if _virtual_of(parent) is not None:
+            self.message = "can't create a document in a virtual listing"
+            return
+        if parent.load_error:
+            self.message = f"can't create a document here: {parent.load_error_reason or 'unreadable'}"
+            return
+        if template_name is None:
+            stem, suffix, source = "New Text Document", ".txt", None
+        else:
+            source = next((t for t in _list_templates() if t.name == template_name), None)
+            if source is None:
+                self.message = f"{template_name} is no longer in ~/Templates"
+                return
+            stem, suffix = source.stem, source.suffix
+        name = _unique_sibling_name(parent, stem, suffix)
+        new_path = parent.path / name
+        try:
+            if source is None:
+                new_path.touch(exist_ok=False)
+            else:
+                shutil.copy2(source, new_path)
+        except OSError as exc:
+            self.message = f"couldn't create document: {exc}"
+            return
+        new_node = Node(
+            name=name,
+            path=new_path,
+            is_dir=False,
+            size_bytes=_safe_size(new_path),
+            mtime=_safe_mtime(new_path),
+            ctime=_safe_ctime(new_path),
+            permissions=_safe_permissions(new_path),
+            parent=parent,
+        )
+        self._add_child(parent, new_node)
+        self._set_selected_file(new_node)
+        self._start_rename(new_node)
+        self._record_undo(
+            "New Document",
+            undo=lambda: self._undo_create_many([new_node], "New Document"),
+            redo=lambda: self._redo_create_many([new_node], "New Document"),
+        )
+
+    def _make_alias(self, node: Node | None) -> None:
+        """Make Alias (#100): a symlink named "`name` alias" beside `node`
+        (Finder's own "Make Alias"/Nautilus's own "Make Link", POSIX's
+        `os.symlink` -- a real Windows shortcut (`.lnk`) needs a COM call
+        this app has no story for yet, so this reports "not supported"
+        there instead of silently doing nothing or writing a plain
+        symlink Explorer itself wouldn't recognize as a shortcut). Named
+        the numbered-collision way every other create-action here
+        already is (`_unique_sibling_name`), over the alias's own full
+        original name (extension included) -- "Report.pdf" gets "Report.
+        pdf alias", not a name split on its own extension, since an
+        alias is never itself "a Report with a different extension" the
+        way a Duplicate's own copy is. `is_dir` reads the *target's* own
+        kind (`Path.is_dir()` follows a symlink), so a folder alias is
+        still navigable, same as Finder's own."""
+        if node is None:
+            self.message = "select something to alias"
+            return
+        if not node.path.exists():
+            self.message = f"{node.name} is no longer there"
+            return
+        parent = node.parent
+        if parent is None:
+            self.message = f"can't make an alias of {node.name or node.path}"
+            return
+        if sys.platform == "win32":
+            self.message = "Make Alias isn't supported on Windows yet"
+            return
+        name = _unique_sibling_name(parent, f"{node.name} alias")
+        link_path = parent.path / name
+        try:
+            os.symlink(node.path, link_path, target_is_directory=node.path.is_dir())
+        except OSError as exc:
+            self.message = f"couldn't make alias: {exc}"
+            return
+        new_node = Node(
+            name=name,
+            path=link_path,
+            is_dir=_entry_is_dir(link_path),
+            size_bytes=_safe_size(link_path),
+            mtime=_safe_mtime(link_path),
+            ctime=_safe_ctime(link_path),
+            permissions=_safe_permissions(link_path),
+            parent=parent,
+        )
+        self._add_child(parent, new_node)
+        self._set_selected_file(new_node)
+        self.message = f"made alias {new_node.name}"
+        self._record_undo(
+            "Make Alias",
+            undo=lambda: self._undo_create_many([new_node], "Make Alias"),
+            redo=lambda: self._redo_create_many([new_node], "Make Alias"),
+        )
+
     def _duplicate_one(self, node: Node) -> Node | None:
         """The on-disk copy `_duplicate`/`_duplicate_many` (#48) both build
         on: `node`'s own Finder-style "name copy"/"name copy 2"/... sibling,
@@ -1111,6 +1252,95 @@ class _OpsMixin:
             "Duplicate",
             undo=lambda: self._undo_create_many(new_nodes, "Duplicate"),
             redo=lambda: self._redo_create_many(new_nodes, "Duplicate"),
+        )
+
+    def _compress(self, node: Node | None) -> None:
+        """Compress "name" (#100, Finder/Explorer's own zip-it-up context
+        menu item): a zip of `node`'s own name/whole tree at "name.zip"
+        beside it (Finder's own exact naming -- numbered on a real
+        collision via `_unique_sibling_name`, same as every other
+        create-action here). Delegates the real work to `_run_compress_
+        batch`, same single-vs-multi split `_compress_many` resolves for
+        a context menu's own target."""
+        if node is None:
+            self.message = "select something to compress"
+            return
+        if not node.path.exists():
+            self.message = f"{node.name} is no longer there"
+            return
+        parent = node.parent
+        if parent is None:
+            self.message = f"can't compress {node.name or node.path}"
+            return
+        stem = node.name if node.is_dir else node.path.stem
+        name = _unique_sibling_name(parent, stem, ".zip")
+        self._run_compress_batch([node.path], parent, name)
+
+    def _compress_many(self, nodes: list[Node]) -> None:
+        """Compress (#100) for a context menu's own single- or multi-row
+        target: delegates to `_compress` for zero or one node, naming the
+        new archive after that one item; for more than one, every
+        selected item lands side by side in one shared "Archive.zip"
+        (Finder's own wording for a multi-row Compress) instead of one
+        archive per row."""
+        if len(nodes) <= 1:
+            self._compress(nodes[0] if nodes else None)
+            return
+        existing = [node for node in nodes if node.path.exists()]
+        if not existing:
+            self.message = "those items are no longer there"
+            return
+        parent = existing[0].parent
+        if parent is None:
+            self.message = "can't compress those items"
+            return
+        name = _unique_sibling_name(parent, "Archive", ".zip")
+        self._run_compress_batch([node.path for node in existing], parent, name)
+
+    def _run_compress_batch(self, paths: list[Path], parent: Node, name: str) -> None:
+        """Starts one `self._task_engine` job building `name`'s own zip
+        archive at `parent.path / name` (#80, #100), off the dispatch
+        thread -- `fs._zip_entries` never touches `self.actions`/the
+        model, only `_finish_compress` does, once the job comes back
+        done. A genuine failure (a vanished source mid-job, a full disk)
+        lands on `task.error` -- the engine's own catch-all, same as
+        every other job here -- rather than anything here needing its
+        own `try`/`except`."""
+        dest_path = parent.path / name
+
+        def work(task: Task, report: Callable[[int, int], None]) -> None:
+            _zip_entries(paths, dest_path)
+
+        task = self._task_engine.run(self.waker, "Compress", work)
+        task.on_done = lambda task: self._finish_compress(task, parent, name, dest_path)
+
+    def _finish_compress(self, task: Task, parent: Node, name: str, dest_path: Path) -> None:
+        """`_run_compress_batch`'s own tail, on the dispatch thread once
+        its `Task` is done: adds the finished archive to the model and
+        selects it (#80's own "select what the action just created"
+        rule `_finish_duplicate_run`/`_new_folder` already follow), or
+        reports `task.error` if the job never finished the archive at
+        all."""
+        if task.error:
+            self.message = f"compress failed: {task.error}"
+            return
+        new_node = Node(
+            name=name,
+            path=dest_path,
+            is_dir=False,
+            size_bytes=_safe_size(dest_path),
+            mtime=_safe_mtime(dest_path),
+            ctime=_safe_ctime(dest_path),
+            permissions=_safe_permissions(dest_path),
+            parent=parent,
+        )
+        self._add_child(parent, new_node)
+        self._set_selected_file(new_node)
+        self.message = f"compressed as {new_node.name}"
+        self._record_undo(
+            "Compress",
+            undo=lambda: self._undo_create_many([new_node], "Compress"),
+            redo=lambda: self._redo_create_many([new_node], "Compress"),
         )
 
     def _copy(self, node: Node | None) -> None:
