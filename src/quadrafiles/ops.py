@@ -1337,16 +1337,20 @@ class _OpsMixin:
         )
 
     def _copy(self, node: Node | None) -> None:
-        """Copy: remembers `node` in the in-app clipboard (see `__init__`'s
-        own doc on why this isn't the real OS clipboard yet). Doesn't clear
-        on a subsequent Paste, so one Copy can seed several folders. Always
-        clears a pending Cut: the clipboard holds one or the other, never
-        both, same as a real OS clipboard's own copy/cut distinction."""
+        """Copy: remembers `node` in the in-app clipboard (`model.py`'s own
+        doc on that field), and mirrors it to the real OS clipboard as a
+        file list (`_write_os_clipboard_file_list`'s own doc on why that
+        mirror is best-effort) so a native Finder/Explorer window can paste
+        it back in too. Doesn't clear on a subsequent Paste, so one Copy
+        can seed several folders. Always clears a pending Cut: the
+        clipboard holds one or the other, never both, same as a real OS
+        clipboard's own copy/cut distinction."""
         if node is None:
             self.message = "select something to copy"
             return
         self._clipboard = [node]
         self.model.clipboard_cut = False
+        self._write_os_clipboard_file_list([node])
         self.message = f"copied {node.name}"
 
     def _copy_many(self, nodes: list[Node]) -> None:
@@ -1354,12 +1358,14 @@ class _OpsMixin:
         `_copy` for zero or one node, so a plain click's one-row selection
         reads exactly as it did before #48. For more than one, the whole
         set goes into the clipboard together -- `_paste` drops every one of
-        them back in on the next Paste."""
+        them back in on the next Paste -- and the same OS-clipboard mirror
+        `_copy` writes for a single node."""
         if len(nodes) <= 1:
             self._copy(nodes[0] if nodes else None)
             return
         self._clipboard = list(nodes)
         self.model.clipboard_cut = False
+        self._write_os_clipboard_file_list(nodes)
         self.message = f"copied {len(nodes)} items"
 
     def _cut(self, node: Node | None) -> None:
@@ -1395,6 +1401,86 @@ class _OpsMixin:
         self._clipboard = []
         self.model.clipboard_cut = False
         self.message = ""
+
+    def _write_os_clipboard_file_list(self, nodes: list[Node]) -> None:
+        """Best-effort mirror of a Copy onto the real OS clipboard (#191):
+        `QuiAppActions.clipboard_write_file_list` applies immediately
+        rather than through `flush_deferred_actions` (its own doc), so --
+        unlike `open_path`/`move_to_trash` -- a failure here is safe to
+        catch right where it happens instead of reaching the event pump
+        uncaught. Every backend's own implementation of it still raises
+        `Unsupported` today (no native TUI/GTK/macOS/Win clipboard channel
+        for a *file list* exists yet, only for plain text) -- swallowed
+        quietly, exactly like `_run_in_terminal`'s own probe, since the
+        in-app clipboard (`self._clipboard`) already has everything a
+        same-session Paste needs; this call only ever adds a *second*,
+        OS-visible copy for some other app to paste. Never called for a
+        Cut: this build's `clipboard_write_file_list` takes no "effect"
+        argument to mark the clipboard as a pending move the way Finder's
+        own Cmd-X does, so writing through for Cut would leave the OS
+        clipboard claiming a Copy it isn't."""
+        try:
+            self.actions.clipboard_write_file_list([str(n.path) for n in nodes])
+        except QuadrauiError:
+            pass
+
+    def _os_clipboard_nodes(self) -> list[Node] | None:
+        """The real OS clipboard's own file list (#191), resolved to live
+        `Node`s for `_paste` to use instead of `self._clipboard` -- `None`
+        on an unsupported backend/empty clipboard (`QuiAppActions.
+        clipboard_read_file_list` collapses both into a plain `None`
+        return, per its own doc, rather than raising) or once every path
+        it named has vanished since (`_open_with_os`/`_reveal_in_os`'s own
+        "no longer there" guard). Still wrapped in `try`/`except` for the
+        same defensive reason `_run_in_terminal` probes rather than trusts
+        a docstring: a future backend could raise instead of returning
+        `None`."""
+        try:
+            paths = self.actions.clipboard_read_file_list()
+        except QuadrauiError:
+            return None
+        if not paths:
+            return None
+        nodes = [self._node_for(Path(p)) for p in paths if Path(p).exists()]
+        return nodes or None
+
+    def _copy_as_pathname(self, node: Node | None) -> None:
+        """Copy as Pathname (#191): Finder's own Option-Cmd-C -- writes
+        `node`'s absolute path as plain text to the real OS clipboard
+        (`QuiAppActions.clipboard_write_text`), for pasting the path
+        string itself into a shell, a chat window, anywhere that wants the
+        location rather than the file. Never touches `self._clipboard`:
+        unlike Copy/Cut, there is nothing for an in-app Paste to do with a
+        bare path string, so this command has no in-app half at all."""
+        if node is None:
+            self.message = "select something to copy"
+            return
+        self._write_pathnames_to_os_clipboard([node])
+
+    def _copy_as_pathname_many(self, nodes: list[Node]) -> None:
+        """Copy as Pathname for a multi-row selection: one path per line,
+        same "delegate to the single-node version for 0/1" shape `_copy_
+        many`/`_cut_many` already use."""
+        if len(nodes) <= 1:
+            self._copy_as_pathname(nodes[0] if nodes else None)
+            return
+        self._write_pathnames_to_os_clipboard(nodes)
+
+    def _write_pathnames_to_os_clipboard(self, nodes: list[Node]) -> None:
+        """`_copy_as_pathname`/`_copy_as_pathname_many`'s shared tail:
+        unlike `_write_os_clipboard_file_list`, a failure here is the
+        *whole* action, not a best-effort extra on top of an in-app
+        clipboard -- so it's reported with `self.message`, not swallowed."""
+        text = "\n".join(str(n.path) for n in nodes)
+        try:
+            self.actions.clipboard_write_text(text)
+        except QuadrauiError:
+            self.message = "this session's quadraui backend can't reach the OS clipboard"
+            return
+        if len(nodes) == 1:
+            self.message = f"copied path to {nodes[0].name}"
+        else:
+            self.message = f"copied {len(nodes)} paths"
 
     def _apply_batch_item(self, item: _BatchItem) -> Node | None:
         """Finishes one `_BatchItem` a paste/duplicate/move batch's worker
@@ -1460,20 +1546,38 @@ class _OpsMixin:
         """Paste: either a real on-disk copy of everything Copy last
         captured (#48: one node, or a whole multi-row selection), or -- a
         pending Cut (`self.model.clipboard_cut`) -- a real on-disk move of
-        the same set. Both run through `self._task_engine` (#196) rather
-        than on this dispatch thread, so this call itself only ever
-        validates the target and starts the job; `_run_paste_batch`/
-        `_finish_paste_run` are what actually select the result and record
-        the Undo, once the batch (and #198's own conflict/error dialogs,
-        if it hits any) is truly done. A Cut's clipboard still empties only
-        then -- there is nothing left to paste a second time until the
-        move actually lands, unlike a Copy's own clipboard, which a
-        repeated Paste reuses on purpose."""
+        the same set. A pending Cut always wins: it is a purely in-app
+        state with its own dimmed rendering (`_cut`'s own doc), and this
+        build's OS clipboard has no way to carry that "it's a move, not a
+        copy" marker (`_write_os_clipboard_file_list`'s own doc), so there
+        is nothing on the OS clipboard that could ever outrank it. With no
+        pending Cut, `_os_clipboard_nodes` -- the real OS clipboard's own
+        file list -- takes priority over `self._clipboard`: this is what
+        lets a Copy made in a native Finder/Explorer window (never typed
+        into this app at all) paste in here, and keeps the two clipboards
+        reading as one for a Copy this app itself made, since `_copy`/
+        `_copy_many` already mirror onto the OS clipboard too. Falls back
+        to the in-app buffer once that OS read comes back empty (an
+        unsupported backend, or truly nothing copied anywhere).
+
+        Both run through `self._task_engine` (#196) rather than on this
+        dispatch thread, so this call itself only ever validates the
+        target and starts the job; `_run_paste_batch`/`_finish_paste_run`
+        are what actually select the result and record the Undo, once the
+        batch (and #198's own conflict/error dialogs, if it hits any) is
+        truly done. A Cut's clipboard still empties only then -- there is
+        nothing left to paste a second time until the move actually
+        lands, unlike a Copy's own clipboard, which a repeated Paste
+        reuses on purpose."""
+        cut = self.model.clipboard_cut
         nodes = self._clipboard
+        if not cut:
+            os_nodes = self._os_clipboard_nodes()
+            if os_nodes:
+                nodes = os_nodes
         if not nodes:
             self.message = "nothing to paste"
             return
-        cut = self.model.clipboard_cut
         parent = self.cursor
         if _search_of(parent) is not None:
             self.message = "can't paste into search results"

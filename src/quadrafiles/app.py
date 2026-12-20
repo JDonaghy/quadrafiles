@@ -435,6 +435,7 @@ from .views import chrome, columns, details, gallery, info, overlays, preview, s
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
+    MENU_EDIT_COPY_AS_PATHNAME_ID,
     MENU_EDIT_COPY_ID,
     MENU_EDIT_ID,
     MENU_EDIT_PASTE_ID,
@@ -2890,7 +2891,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_selection_candidates()` (the full selection, #48), same as the
         context menu's own Copy; Edit > Paste can't fire at all while
         `chrome._menu_bar` left it disabled (an empty clipboard), so this
-        never has to re-check that itself."""
+        never has to re-check that itself. Edit > Copy as Pathname (#191)
+        is the same `_selection_candidates()` shape as Copy, just handed
+        to `_copy_as_pathname_many` instead."""
         if item_id == MENU_FILE_NEW_FOLDER_ID:
             self._new_folder()
         elif item_id == MENU_FILE_NEW_TAB_ID:
@@ -2917,6 +2920,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._copy_many(self._selection_candidates())
         elif item_id == MENU_EDIT_PASTE_ID:
             self._paste()
+        elif item_id == MENU_EDIT_COPY_AS_PATHNAME_ID:
+            self._copy_as_pathname_many(self._selection_candidates())
         elif item_id == MENU_VIEW_SIDEBAR_ID:
             self._toggle_sidebar()
         elif item_id == MENU_VIEW_PREVIEW_ID:
@@ -4579,6 +4584,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._show_package_contents(node)
         elif item_id == "copy":
             self._copy_many(nodes)
+        elif item_id == "copy_as_pathname":
+            self._copy_as_pathname_many(nodes)
         elif item_id == "new_folder":
             self._new_folder()
         elif item_id == "new_document:text":

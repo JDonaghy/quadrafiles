@@ -15,6 +15,7 @@ from conftest import settle_tasks
 from quadrafiles import FileManager, keymap
 from quadrafiles.app import (
     ENTER_KEY,
+    MENU_EDIT_COPY_AS_PATHNAME_ID,
     MENU_EDIT_COPY_ID,
     MENU_EDIT_PASTE_ID,
     MENU_FILE_CLOSE_TAB_ID,
@@ -261,17 +262,34 @@ def test_edit_paste_pastes_the_copied_file_into_the_browsed_folder(sample_tree):
     assert (sample_tree / "alpha" / "readme.txt").exists()
 
 
-def test_edit_menu_has_no_cut_select_all_or_copy_as_pathname(sample_tree):
-    """None of the three has landed as a real feature in this app yet
-    (`views/chrome.py`'s own doc) -- the issue's own "items for unlanded
-    features are absent" rule, not a made-up chord."""
+def test_edit_menu_has_no_cut_or_select_all_row(sample_tree):
+    """Neither has an Edit-menu row of its own yet (`views/chrome.py`'s own
+    doc) -- the issue's own "items for unlanded features are absent" rule,
+    not a made-up chord. Cut itself already works (keyboard chord, dimmed
+    rendering, `tests/test_clipboard.py`); it just has no menu row."""
     fm = FileManager(sample_tree)
     _focus_menu_bar(fm)
     fm.step(_alt("e"))
     screen = fm.app.screen()
     assert "Cut" not in screen
     assert "Select All" not in screen
-    assert "Copy as Pathname" not in screen
+
+
+def test_edit_copy_as_pathname_writes_the_path_to_the_os_clipboard(sample_tree):
+    (sample_tree / "readme.txt").write_text("hi")
+    fm = FileManager(sample_tree)
+    _open_root_tab(fm)
+    x, y = _find_row(fm, "readme.txt")
+    _click(fm, x, y)
+
+    _focus_menu_bar(fm)
+    fm.step(_alt("e"))
+    screen = fm.app.screen()
+    assert "Copy as Pathname" in screen
+
+    fm.step({"MenuActivated": MENU_EDIT_COPY_AS_PATHNAME_ID})
+
+    assert "readme.txt" in fm.message
 
 
 def test_alt_v_opens_the_view_menu_with_both_items(sample_tree):
