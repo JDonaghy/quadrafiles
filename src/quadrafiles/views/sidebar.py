@@ -204,6 +204,22 @@ def sidebar_leaf(
     def on_context_menu(path: list[int], _position: dict) -> None:
         fm._on_sidebar_context_menu(path)
 
+    def on_drop(source_id: str, indices: list[int], target_idx: int | None, modifiers: dict) -> None:
+        # #251: a details-grid row (or the multi-selection) dropped onto
+        # a place row -- `target_idx` is the tree's own flat visible-row
+        # ordinal (`Tree`'s own doc), the same order `sidebar_rows` builds
+        # `entries` in, so it indexes straight into that list with no
+        # `path` translation needed. Only a real `Place` (a folder) is a
+        # valid target -- a section header or a `VirtualPlace` (Recents,
+        # a tag) has no folder of its own to drop onto.
+        _rows, entries = fm._sidebar()
+        target = None
+        if target_idx is not None and 0 <= target_idx < len(entries):
+            entry = entries[target_idx]
+            if isinstance(entry, Place):
+                target = fm._node_for(entry.path)
+        fm._on_rows_dropped(source_id, indices, target, modifiers)
+
     node = Tree(
         rows,
         id=SIDEBAR_TREE_ID,
@@ -211,11 +227,13 @@ def sidebar_leaf(
         selected_path=selected_path,
         has_focus=has_focus,
         style=TREE_STYLE,
+        drop_target="rows",
         on_click=on_click,
         on_toggle_expand=on_toggle_expand,
         on_select=on_select,
         on_activate=on_activate,
         on_context_menu=on_context_menu,
+        on_drop=on_drop,
     )
     build_without_scroll = node.build
 

@@ -541,6 +541,18 @@ def tab_bar(fm) -> Node:
                 ],
                 "show_tab_close": closable,
             },
+            # #251: a details-grid row (or the multi-selection) dropped
+            # onto a tab moves/copies it into that tab's own folder --
+            # `"rows"` (rather than the bare legacy `True`/`"widget"`) is
+            # what gives `on_drop` a real `target_idx` (the tab index
+            # under the pointer) instead of always `None`
+            # (`DragGestureWireEvent`'s own doc). A sibling of `"id"`/
+            # `"tab_bar"` here, not nested inside it -- `LeafCommon`'s own
+            # shape every `_drag_role_wire` caller (`quadraui.app.nodes`)
+            # merges onto, which this hand-built leaf mirrors by hand.
+            # Never a drag source of its own: only `on_reorder`'s existing
+            # press-drag-release moves a tab, not this generic gesture.
+            "drop_target": "rows",
         }
 
     def on_activate(index: int) -> None:
@@ -557,10 +569,22 @@ def tab_bar(fm) -> Node:
         fm._reorder_tabs(from_index, to_index)
         fm._after_event()
 
+    def on_drop(source_id: str, indices: list[int], target_idx: int | None, modifiers: dict) -> None:
+        target = None
+        if target_idx is not None and 0 <= target_idx < len(fm.open):
+            target = fm.open[target_idx]
+        fm._on_rows_dropped(source_id, indices, target, modifiers)
+        fm._after_event()
+
     return Node(
         "tab_bar",
         TAB_BAR_ID,
-        {"on_activate": on_activate, "on_close": on_close, "on_reorder": on_reorder},
+        {
+            "on_activate": on_activate,
+            "on_close": on_close,
+            "on_reorder": on_reorder,
+            "on_drop": on_drop,
+        },
         {},
         build,
     )

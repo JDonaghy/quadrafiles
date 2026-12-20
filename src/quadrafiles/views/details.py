@@ -1609,6 +1609,36 @@ def _tree_table_node(
     return payload
 
 
+def _flatten_tree_rows(
+    children: list[Node], sort_col: int, sort_reverse: bool, column_ids: Sequence[str]
+) -> list[Node]:
+    """The exact flat row order `_list_leaf`'s own `TreeTable` paints for
+    `children` (#251) -- every row in order, recursing into an expanded
+    directory's own loaded children right after it, same as `_tree_table_
+    node`'s own recursion, but only *entering* a directory whose `node.
+    expanded` is set rather than always describing it: a collapsed
+    directory's children are loaded (and in `by_id`) but never actually
+    painted as rows, so they must not count toward a row's own on-screen
+    index either. This is what lets a `TreeTable` drag/drop callback's
+    `indices`/`target_idx` (bare row ordinals, `crate::wire::HitDetail::
+    Row`'s own address scheme -- `DragGestureWireEvent`'s own doc) resolve
+    back to a real `Node` at all: `FileManager._rows_for_drag` indexes
+    into the list this builds, cached per grid id onto `fm._drag_rows`."""
+    rows: list[Node] = []
+    for child in children:
+        rows.append(child)
+        if child.is_dir and child.expanded and child.children is not None:
+            rows.extend(
+                _flatten_tree_rows(
+                    _tree_sort_children(child.children, sort_col, sort_reverse, column_ids),
+                    sort_col,
+                    sort_reverse,
+                    column_ids,
+                )
+            )
+    return rows
+
+
 def _tree_empty_node(index: int, note: str, column_count: int) -> dict:
     """The lone placeholder `TreeTableControllerNode` `_list_leaf` paints
     in place of `folder`'s own (possibly filtered-to-nothing) children --
@@ -1791,6 +1821,20 @@ def _list_leaf(
     else:
         note = "(no matches)" if folder.children else (empty_note or "(empty folder)")
         nodes = [_tree_empty_node(index, note, len(column_ids))]
+    # #251: this grid's own flat row order, for `FileManager._rows_for_
+    # drag` to resolve a `Dropped`/`DragOver` wire event's bare `indices`/
+    # `target_idx` back to real `Node`s -- see `_flatten_tree_rows`'s own
+    # doc. Cached onto `fm` itself (lazily; `FileManager.__init__` never
+    # has to know this feature exists) rather than threaded through every
+    # `on_drop` closure's own call site, since a drop's `source_id` can
+    # name a *different* grid (another tab) than the one whose closure is
+    # actually handling it.
+    flat_rows = (
+        _flatten_tree_rows(windowed_children, fm.sort_col, fm.sort_reverse, column_ids) if windowed_children else []
+    )
+    if not hasattr(fm, "_drag_rows"):
+        fm._drag_rows = {}
+    fm._drag_rows[f"fm:grid:{index}"] = flat_rows
     # `fm.selected_file` only paints as selected here when it sits
     # somewhere under `folder` -- any depth, not just a direct child, the
     # same "is this row even painted by this table" guard
@@ -1840,6 +1884,21 @@ def _list_leaf(
                 fm._set_selected_file(node)
                 fm.message = f"opening {node.name} ({human_size(node.size_bytes)})"
                 fm._open_selected_file(node)
+        fm._after_event()
+
+    def on_drop(source_id: str, indices: list[int], target_idx: int | None, modifiers: dict) -> None:
+        # #251: a row (or the multi-selection) dropped onto a folder row
+        # of *this* grid -- `target_idx` is this table's own flat
+        # `flat_rows` ordinal (`DragGestureWireEvent::Dropped`'s own
+        # doc); `source_id` names whichever grid the drag actually
+        # started on, which `FileManager._rows_for_drag` resolves
+        # against `fm._drag_rows` -- almost always this same grid (there
+        # is only ever one details grid painted at a time), but handled
+        # generically rather than assuming that.
+        target = None
+        if target_idx is not None and 0 <= target_idx < len(flat_rows):
+            target = flat_rows[target_idx]
+        fm._on_rows_dropped(source_id, indices, target, modifiers)
         fm._after_event()
 
     def on_header_click(col: int) -> None:
@@ -1912,20 +1971,19 @@ def _list_leaf(
         # the width math a second gutter to reserve.
         show_scrollbar=False,
         window=window,
-        # #53 (drag/drop move-or-copy onto another row's folder) is not
-        # wired here yet: the installed quadraui build's own testing
-        # harness (`quadraui.testing._META_KEYS`/`_role_of`) can't resolve
-        # a role for any leaf that carries `draggable=`/`drop_target=` --
-        # the extra wire keys they add make every such `TreeTable` (and
-        # its *entire* row subtree) silently vanish from
-        # `Harness.find(role=...)`, which this suite's own `h`/`ui`
-        # fixtures use throughout (`tests/conftest.py`'s `_select`, among
-        # others). Filed upstream rather than worked around here -- see
-        # the PR this landed in for the tracking issue.
+        # #251: a row (or the current multi-selection) is both a drag
+        # source and a drop target here -- dragging one file onto a
+        # sibling folder in the very same grid is the common case.
+        # `drop_target="rows"` (rather than the bare legacy `True`/
+        # `"widget"`) is what gives `on_drop` a real `target_idx` instead
+        # of always `None` (`DragGestureWireEvent`'s own doc).
+        draggable=True,
+        drop_target="rows",
         on_toggle_expand=on_toggle_expand,
         on_children_requested=on_children_requested,
         on_select=on_select,
         on_activate=on_activate,
+        on_drop=on_drop,
         on_header_click=on_header_click,
         on_selection=on_selection,
         on_context_menu=on_context_menu,
