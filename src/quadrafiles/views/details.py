@@ -1824,11 +1824,10 @@ def _list_leaf(
     # #251: this grid's own flat row order, for `FileManager._rows_for_
     # drag` to resolve a `Dropped`/`DragOver` wire event's bare `indices`/
     # `target_idx` back to real `Node`s -- see `_flatten_tree_rows`'s own
-    # doc. Cached onto `fm` itself (lazily; `FileManager.__init__` never
-    # has to know this feature exists) rather than threaded through every
-    # `on_drop` closure's own call site, since a drop's `source_id` can
-    # name a *different* grid (another tab) than the one whose closure is
-    # actually handling it.
+    # doc. Cached onto `fm._drag_rows` (set up in `FileManager.__init__`)
+    # rather than threaded through every `on_drop` closure's own call
+    # site, since a drop's `source_id` can name a *different* grid
+    # (another tab) than the one whose closure is actually handling it.
     #
     # Built from `windowed_children` -- the virtualized slice this leaf
     # also hands back as `items_window={"start": window_start, ...}` --
@@ -1842,8 +1841,6 @@ def _list_leaf(
     flat_rows = (
         _flatten_tree_rows(windowed_children, fm.sort_col, fm.sort_reverse, column_ids) if windowed_children else []
     )
-    if not hasattr(fm, "_drag_rows"):
-        fm._drag_rows = {}
     fm._drag_rows[f"fm:grid:{index}"] = flat_rows
     # `fm.selected_file` only paints as selected here when it sits
     # somewhere under `folder` -- any depth, not just a direct child, the

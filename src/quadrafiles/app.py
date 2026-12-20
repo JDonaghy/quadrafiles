@@ -1074,6 +1074,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `SplitDividerDragged` that sets the resize pointer cursor and
         # whatever event ends the drag -- see `_dispatch`'s own doc.
         self._dragging = False
+        # #251: each details grid's own flat visible-row order, keyed by
+        # grid id (`"fm:grid:{index}"`) -- `views.details._list_leaf`
+        # overwrites its own entry every render (`_flatten_tree_rows`'s own
+        # doc), `ops._OpsMixin._rows_for_drag` reads it back to resolve a
+        # `DragGestureWireEvent::Dropped`'s bare `indices` to real `Node`s.
+        self._drag_rows: dict[str, list[Node]] = {}
         # The `sidebar_visible` property's own override, once the user has
         # actually toggled it (View menu / the accelerator): `None` means
         # "no override yet, go by viewport width alone" -- see that

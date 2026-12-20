@@ -198,6 +198,59 @@ def test_drop_onto_the_source_folder_itself_is_a_no_op(sidebar_fm, h):
     assert (root / "readme.txt").exists()
 
 
+def _after_event_calls(fm: FileManager, action) -> int:
+    """How many times `action` (some real-UI dispatch) makes `fm` run
+    `_after_event` -- its own tail-call count, not anything it does once
+    run, since the drag-index resolution gap this module's own doc
+    describes means a real drop's visible side effects (the file actually
+    moving) are unavailable to assert on here. Shadows the bound method
+    with a counting wrapper on the instance, restored after."""
+    calls = 0
+    real = fm._after_event
+
+    def counting() -> None:
+        nonlocal calls
+        calls += 1
+        real()
+
+    fm._after_event = counting
+    try:
+        action()
+    finally:
+        del fm._after_event
+    return calls
+
+
+def test_sidebar_drop_calls_after_event_same_as_a_grid_row_drop(sample_tree, sidebar_fm, h):
+    """(#259) `views/sidebar.py`'s own `on_drop` must tail-call `fm.
+    _after_event()` itself, same as `views/details.py`'s grid-row `on_drop`
+    and `views/chrome.py`'s tab `on_drop` already do -- a typed node's own
+    callback (this module's doc above, `_after_event`'s own doc) is never
+    routed through `_handle`'s fallback dispatch, so a drop target that
+    skips the call misses the native-chrome prime, the window-title
+    resync and the quit check every other dispatch path gets. Compares
+    `_after_event`'s own call count across a details-grid-row drop and a
+    sidebar-place drop of the same shape (same drag, same unresolved-
+    index gap, two fresh `FileManager`s over the same `sample_tree`)
+    rather than asserting a fixed number, so this stays correct however
+    many `_after_event` calls a single drag's raw `MouseDown`/
+    `MouseMoved`/`MouseUp` sequence happens to produce on this engine
+    build."""
+    grid_fm = FileManager(sample_tree)
+    grid_ui = h(grid_fm)
+    grid_calls = _after_event_calls(
+        grid_fm, lambda: _drag(grid_ui, grid_ui.locate_all("readme.txt")[0], grid_ui.locate_all("alpha")[0])
+    )
+
+    fm = sidebar_fm
+    ui = h(fm)
+    sidebar_calls = _after_event_calls(
+        fm, lambda: _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("Alpha")[0])
+    )
+
+    assert sidebar_calls == grid_calls
+
+
 # --- `_drop_is_no_op`/`_on_rows_dropped` direct coverage (#251) -------------
 #
 # The drag index resolution the tests above go through (`DragGestureWireEvent`'s
