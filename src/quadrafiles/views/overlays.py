@@ -179,7 +179,10 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     this module's single-target actions (Open/Reveal/Rename/Duplicate/
     Copy/Tags) apply. Item order keeps "Open" first and "Reveal" right
     after it (or after "Open in New Tab", which only a folder gets), with
-    the newer items after them and `ops.DELETE_VERB` still last. "Tags" (#54) is a
+    the newer items after them and `ops.DELETE_VERB` still last. "Open in
+    Editor" sits right after "Open" too, file rows only --
+    `ops._OpsMixin._open_in_editor`'s own "files only" rule, since a
+    folder has nothing for `$EDITOR`/`$PAGER` to open. "Tags" (#54) is a
     submenu right after "Get Info", same adjacency real Finder's own
     context menu has, and only appears at all while `fm._tags_supported`
     -- hidden on Windows/Linux, same "no equivalent metadata" story
@@ -195,8 +198,10 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     items = [{"id": "open", "label": _styled_text("Open")}]
     if node.is_dir:
         items.append({"id": "open_in_new_tab", "label": _styled_text("Open in New Tab")})
-    elif _is_package_path(node.path) and node.path.is_dir():
-        items.append({"id": "show_package_contents", "label": _styled_text("Show Package Contents")})
+    else:
+        items.append({"id": "open_in_editor", "label": _styled_text("Open in Editor")})
+        if _is_package_path(node.path) and node.path.is_dir():
+            items.append({"id": "show_package_contents", "label": _styled_text("Show Package Contents")})
     items += [
         {"id": "reveal", "label": _styled_text("Reveal")},
         {"id": "get_info", "label": _styled_text("Get Info")},

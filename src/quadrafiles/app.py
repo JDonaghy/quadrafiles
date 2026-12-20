@@ -947,6 +947,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # needs.
         self._delete_target: Node | list[Node] | None = None
         self._menu_target: Node | list[Node] | Path | None = None
+        # Which kind of session this is, for `ops._OpsMixin._open_selected_
+        # file`'s no-GUI-session Open default and `_open_in_terminal`'s own
+        # native-vs-subshell branch: `None` (not yet decided) until `cli.
+        # main` sets it explicitly once it knows which `run_*()` it's about
+        # to call -- `False` for `--tui`, `True` for `--native`. A direct
+        # `FileManager()` construction (every test, `--dump`) leaves this
+        # `None`, which both those call sites treat the same as a GUI
+        # session being there, not the TUI's own no-desktop one -- only
+        # `cli.py`'s own `--tui` branch ever means that.
+        self._gui_session: bool | None = None
         # Which half of `rename_target`'s own name a "rename" `edit_mode`
         # would commit onto: `None` for the whole name (F2, the Get Info
         # panel's own doc, every existing caller), "name" or "ext" when
@@ -2813,7 +2823,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self.table_focus = True
             self._set_selected_file(node)
             self.message = f"opening {node.name} ({human_size(node.size_bytes)})"
-            self._open_with_os(node)
+            self._open_selected_file(node)
 
     def _move_column_focus(self, delta: int) -> None:
         """Left (`delta=-1`)/Right (`delta=1`) while a Miller column holds
@@ -3348,7 +3358,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         else:
             self._set_selected_file(child)
             self.message = f"opening {child.name} ({human_size(child.size_bytes)})"
-            self._open_with_os(child)
+            self._open_selected_file(child)
 
     def _on_row_context_menu_requested(self, row_id: str | None, position: dict) -> None:
         """The list view's own `TreeTableController`'s `ContextMenuRequested`
@@ -4551,7 +4561,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         elif item_id == "remove_from_sidebar":
             self._remove_favorite(node if isinstance(node, Path) else node.path)
         elif item_id == "open":
-            self._open_with_os(node)
+            self._open_selected_file(node)
+        elif item_id == "open_in_editor":
+            self._open_in_editor(node)
         elif item_id == "open_in_new_tab":
             resolved = self._resolve_result(node)
             if resolved is not None:
