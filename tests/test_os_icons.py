@@ -13,12 +13,12 @@ methods at all.
 
 `icon_grid_table` never calls `IconCache.icon_for`/`thumbnail_for`'s own
 service during the render pass that builds a tile's `image` field -- a
-miss there is queued and only answered by a second render, after
-`IconCache.resolve_pending` drains it (same two-pass shape
-`FileManager._after_event` drives in the real app). `_icons_grid_items`
-below does both passes by default, so most tests here read like the
-single-pass helper always has; `resolve=False` opts a test out, to assert
-on the render-only pass directly.
+miss there is queued and only answered once something calls
+`IconCache.resolve_pending` directly, there being no safe call site for
+that inside this app's own dispatch yet (`icons.py`'s own module doc).
+`_icons_grid_items` below calls it itself, between two render passes, by
+default -- `resolve=False` opts a test out, to assert on the render-only
+pass directly.
 
 The list view's own Name cell has no field to carry either call's result
 at all (`icons.py`'s own module doc) -- every test here is about the icon
@@ -37,10 +37,11 @@ def _icons_grid_items(fm: FileManager, *, resolve: bool = True) -> list[dict]:
     `icon` field is a real one"), made directly so a test can inspect the
     built dict's `image` field, which carries no text `screen()` could
     ever show. With `resolve` (the default), a cache miss the first pass
-    queues is drained and the tiles rebuilt, the same "render, then
-    `_after_event` resolves, then the next render sees it" cycle a real
-    session runs -- `resolve=False` stops after the first pass, to assert
-    on the render-only state directly."""
+    queues is drained (by calling `resolve_pending` directly -- there is
+    no safe call site for that inside `FileManager`'s own dispatch yet,
+    `icons.py`'s own module doc) and the tiles rebuilt -- `resolve=False`
+    stops after the first pass, to assert on the render-only state
+    directly."""
     fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
     folder = fm.cursor
     children = fm._visible_children(folder)
@@ -106,9 +107,9 @@ def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
     """The render-only pass (`resolve=False`) never touches `IconService`
     at all, even with a real icon available and `native_icons` on: a cache
     miss is queued, answered with the codicon-only fallback, and left for
-    `resolve_pending` -- called from `FileManager._after_event`, never
-    from inside a render -- to actually fetch. This is the reentrant-borrow
-    hazard a synchronous call from here would hit once a backend actually
+    an explicit `resolve_pending` call -- never one made from inside a
+    render -- to actually fetch. This is the reentrant-borrow hazard a
+    synchronous call from here would hit once a backend actually
     implements `icon_for_path`/`thumbnail_for_path`."""
     fm = FileManager(sample_tree, width=120, height=30)
     stub = _StubIconService()
@@ -126,13 +127,14 @@ def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
     assert fm.icon_cache.resolve_pending() is False  # nothing left queued
 
 
-def test_after_event_resolves_a_queued_icon_without_a_direct_resolve_pending_call(sample_tree):
-    """The real dispatch path (`FileManager._after_event`, not a test
-    calling `resolve_pending` itself) is what drains a queued miss -- any
-    event reaching `fm.step` runs it, the same `_handle` -> `_dispatch` ->
-    `_after_event` cycle `run_tui()`/`run_native()` drive: a hook that only
-    a headless `step()`-driven test reaches, never a real session's own
-    dispatch, would not be a fix at all."""
+def test_after_event_never_resolves_a_queued_icon(sample_tree):
+    """`FileManager._after_event` runs after every dispatched event, but
+    deliberately never calls `icon_cache.resolve_pending` itself: that
+    would be a call into `qui` from handler context, the reentrant-borrow
+    hazard `app.py`'s own module doc forbids (`icons.py`'s own module doc
+    has the full story -- there is no safe call site for it yet). A queued
+    miss stays queued until something outside this app's own dispatch
+    (today, only a test) calls `resolve_pending` directly."""
     fm = FileManager(sample_tree, width=120, height=30)
     stub = _StubIconService()
     fm.icon_cache = IconCache(stub)
@@ -142,7 +144,9 @@ def test_after_event_resolves_a_queued_icon_without_a_direct_resolve_pending_cal
 
     fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})  # any dispatched event runs `_after_event`; idempotent, already "as Icons"
 
-    assert stub.icon_calls  # resolved by `_after_event`, not by this test
+    assert stub.icon_calls == []  # still queued: _after_event never drains it
+    assert fm.icon_cache.resolve_pending() is True  # only an explicit call does
+    assert stub.icon_calls
 
 
 def test_icon_grid_tile_stays_codicon_only_on_the_tui_caps_profile(sample_tree):

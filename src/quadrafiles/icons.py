@@ -44,16 +44,32 @@ on it.
 themselves -- they are read from `views/details.py`'s `icon_grid_table`
 *inside* `render()`, and `app.py`'s own module doc forbids any call back
 into `QuiApp` from there (the reentrant-borrow panic). A cache miss is
-queued instead and answered with `None` (today's codicon-only fallback);
-`IconCache.resolve_pending` -- called from `FileManager._after_event`,
-never from render -- is what actually calls the service and fills the
-cache, so the *next* render (the one `_after_event`'s caller always
-triggers) is what shows a freshly resolved image. This still runs on the
-one thread `self.app.qui` may ever be touched from, not a separate worker:
-`QuiApp`/`QuiAppActions` are `#[unsendable]`, the same wall `ops.py`'s own
-module doc already describes for `self.actions` -- there is no actual
-per-path I/O to hand to a thread pool, since the lookup itself is the call
-into `qui`.
+queued instead and answered with `None` (today's codicon-only fallback).
+
+`IconCache.resolve_pending` is what actually calls the service and fills
+the cache -- but nothing in this running app calls it. `_BackendIconService`
+reaches `qui` directly (`self._qui.icon_for_path(...)`), and *every*
+reachable point in this app's own dispatch (`_handle`, `_dispatch`,
+`_after_event`, and the engine callbacks that call `_after_event` straight
+from `_menu_bar_activate`/`_on_status_segment_click`) runs while `QuiApp`
+holds its one mutable borrow for the dispatch -- the same reentrant-borrow
+hazard the module doc already forbids for a call made from render. The one
+escape hatch this app has for that borrow, the deferred `self.actions`
+handle (`QuiAppActions`, queued and drained outside the borrow -- see
+`app.py`'s own module doc), has no `icon_for_path`/`thumbnail_for_path` of
+its own to queue onto; the pinned quadraui release exposes neither name
+anywhere reachable from Python except the forbidden direct `qui` call. So
+there is no call site in this app, today, where resolving a queued miss is
+actually safe -- blocked on quadraui#3568 exposing a deferred form.
+`resolve_pending` stays as the seam `tests/test_os_icons.py` calls
+directly (simulating whatever safe call site a future `self.actions`
+addition would give this app) and as what a real wiring lands on once
+that exists; this still runs on the one thread `self.app.qui` may ever be
+touched from, not a separate worker, even once wired: `QuiApp`/
+`QuiAppActions` are `#[unsendable]`, the same wall `ops.py`'s own module
+doc already describes for `self.actions` -- there is no actual per-path
+I/O to hand to a thread pool, since the lookup itself is the call into
+`qui`.
 
 Even once a backend actually implements `icon_for_path`/`thumbnail_for_path`,
 the list view's own Name cell (`views/details.py`'s `TreeTable` row) cannot
@@ -147,12 +163,18 @@ class IconService(Protocol):
 
 class _BackendIconService:
     """Probes `qui` for `icon_for_path`/`thumbnail_for_path` -- see the
-    module doc. Both names exist on every backend's `qui`, but every
-    in-tree backend still raises `QuadrauiError` when called (the actual
-    GTK/macOS/Windows wiring is separate, still-open follow-on work), so a
-    plain `getattr` probe alone cannot tell apart "not callable" from
-    "callable but still unsupported here" -- returns `None` for both
-    either way."""
+    module doc. Neither name is on the pinned quadraui's Python `qui`
+    object at all today (`tests/test_os_icons.py`'s own
+    "against_the_real_installed_quadraui" test confirms this), so the
+    `getattr` probe returns `None` for both right now; once a backend
+    exposes them, every in-tree backend is still expected to raise
+    `QuadrauiError` until its own GTK/macOS/Windows icon-theme wiring
+    lands (separate, still-open follow-on work), which a plain `getattr`
+    probe alone cannot tell apart from "not callable at all" -- returns
+    `None` for both either way. This class is never called from this
+    app's own dispatch (see the module doc on why there is no safe call
+    site for that yet); it is only reached directly by
+    `tests/test_os_icons.py`."""
 
     def __init__(self, qui: Any) -> None:
         self._qui = qui
@@ -210,10 +232,12 @@ class IconCache:
     (`views/details.py::icon_grid_table`) and must never call `self.
     _service` themselves -- see the module doc's reentrant-borrow note. A
     cache miss is recorded in `_pending_icons`/`_pending_thumbs` instead
-    and answered with `None`; `resolve_pending` -- called from
-    `FileManager._after_event`, after every event this app dispatches, so
-    never from inside render -- is what actually calls `_service` and
-    fills the cache for the next render to read."""
+    and answered with `None`; `resolve_pending` is what actually calls
+    `_service` and fills the cache for a later render to read -- but
+    nothing in `FileManager`'s own dispatch calls it today, since no
+    point in that dispatch is safe to call `_service` from either (see
+    the module doc). It is exercised directly by `tests/test_os_icons.py`
+    and is where a real wiring lands once a safe call site exists."""
 
     def __init__(self, service: IconService) -> None:
         self._service = service
@@ -230,6 +254,14 @@ class IconCache:
         return None
 
     def thumbnail_for(self, node: Node) -> Optional[ImageSourceSpec]:
+        # A cached `None` (no OS-generated thumbnail for this exact
+        # `(path, mtime)`) is treated the same as a real result and never
+        # re-fetched -- fine for `icon_for` (a whole file kind really has
+        # no icon, or it does), but every non-raster file goes through
+        # here whenever `native_icons` is set, so each one burns one
+        # `_MAX_CACHED_THUMBS` slot on a `None` that a backend which
+        # starts supporting `thumbnail_for_path` mid-session would never
+        # get a chance to replace until the file's own `mtime` changes.
         if node.is_dir:
             return None
         key = (str(node.path), node.mtime)
@@ -241,11 +273,12 @@ class IconCache:
 
     def resolve_pending(self) -> bool:
         """Fetch every cache miss `icon_for`/`thumbnail_for` queued since
-        the last call, through the real `IconService` -- the only place
-        that call is safe to make (see the module/class doc). Returns
-        whether anything was actually queued, so a caller can tell a fetch
-        just landed without re-reading the cache itself; nothing here
-        reacts to that on its own, since the next render already reads
+        the last call, through the real `IconService`. Nothing in this
+        app's own dispatch calls this today -- see the module/class doc
+        on why there is no safe call site for it yet. Returns whether
+        anything was actually queued, so a caller can tell a fetch just
+        landed without re-reading the cache itself; nothing here reacts
+        to that on its own, since a later render already reads
         `_icons`/`_thumbs` directly."""
         if not self._pending_icons and not self._pending_thumbs:
             return False

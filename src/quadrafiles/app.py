@@ -5324,18 +5324,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `App._dispatch` ran instead, before `_handle` was ever called --
         see the module doc's note on replacing `_dispatch`'s string-
         `action_id` branches with on-node callbacks. Both paths need the
-        same four things done afterward: `_prime_native_chrome` (C13) on
+        same three things done afterward: `_prime_native_chrome` (C13) on
         the very first dispatch of a run that opted into it, a window-title
         resync against wherever the cursor landed (so a breadcrumb click or
         a preview-header close reaches `live_title` the same frame a
-        `_dispatch` navigation would have), draining whatever icon/thumbnail
-        cache miss the last render queued (`icon_cache.resolve_pending` --
-        the only place that call into `qui` is safe to make, see
-        `icons.py`'s own module doc), and the quit check `_wrap_quit` needs
-        since a terminal has no window-manager close event."""
+        `_dispatch` navigation would have), and the quit check `_wrap_quit`
+        needs since a terminal has no window-manager close event.
+
+        `icon_cache.resolve_pending` is deliberately *not* called from
+        here, even though this method runs on every event: this is still
+        handler context (`QuiApp` holds its dispatch borrow the whole way
+        through, the module doc's reentrancy note above), and
+        `resolve_pending` calls into `qui` (through the installed
+        `IconService`). The deferred-action handle this method's other two
+        calls use to stay safe (`_prime_native_chrome` queues through
+        `self.actions`) has no `icon_for_path`/`thumbnail_for_path` of its
+        own to queue onto -- see `icons.py`'s own module doc. Until
+        upstream exposes one, there is no call site anywhere in this app
+        where resolving a queued icon/thumbnail miss is actually safe."""
         self._prime_native_chrome()
         self._sync_window_title()
-        self.icon_cache.resolve_pending()
         if self._real_run and self._quit_requested:
             raise _Quit
 

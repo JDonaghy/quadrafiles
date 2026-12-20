@@ -2085,8 +2085,10 @@ def icon_grid_table(
     `fm.icon_cache.icon_for` (the real per-platform folder/file icon) --
     see `icons.py`'s own module doc for why both need that flag and why
     neither ever calls into `fm.app.qui` from in here: a cache miss comes
-    back `None` this frame (the existing codicon stays), resolved for the
-    next one by `FileManager._after_event`."""
+    back `None` this frame (the existing codicon stays), queued for
+    whatever later calls `fm.icon_cache.resolve_pending` -- nothing in
+    `FileManager`'s own dispatch does that yet, see `icons.py`'s own
+    module doc on why."""
     items = []
     collisions = _extension_collisions(folder.children or [])
     cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
