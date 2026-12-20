@@ -8,6 +8,7 @@ coverage here -- it landed as a *blocking* `QuiApp`-only call with no
 `QuiAppActions` deferred counterpart, so this app's own handler can't
 reach it yet (`overlays.open_with_menu_items`'s own doc)."""
 
+import quadraui
 from conftest import pointer
 
 from quadrafiles import FileManager
@@ -85,15 +86,21 @@ def test_no_handlers_available_omits_the_submenu_entirely(sample_tree, h):
     assert "Open With" not in fm.app.screen()
 
 
-def test_unsupported_backend_falls_back_to_no_os_handlers(sample_tree, h, monkeypatch):
-    # The real backend most tests run against actually raises here (no
-    # `xdg-mime`/`gio` tooling for `quadraui`'s own headless `TuiBackend`
-    # to shell out to) -- `_list_open_with_handlers` must swallow that the
-    # same way `ops._run_in_terminal`'s own `QuadrauiError` catches do,
-    # not let it crash the context-menu build.
+def test_unsupported_backend_falls_back_to_no_os_handlers(sample_tree, h):
+    # `list_handlers` raises `QuadrauiError` on a build/host with no
+    # `xdg-mime`/`gio` tooling to shell out to -- `_list_open_with_handlers`
+    # must swallow that the same way `ops._run_in_terminal`'s own
+    # `QuadrauiError` catches do, not let it crash the context-menu build.
+    # Forced deterministically (rather than relying on a host that happens
+    # to lack the tooling -- see `test_icons.py`'s own
+    # `_backend_icon_service_falls_back...` for the same pattern).
+    def _raise(path: str) -> list[dict]:
+        raise quadraui.QuadrauiError("no xdg-mime/gio on this build")
+
     (sample_tree / "readme.txt").write_text("hello")
     fm = FileManager(sample_tree)
     ui = h(fm)
+    fm.actions.list_handlers = _raise
     _open_root_tab(fm)
 
     pointer(ui, "readme.txt", button="Right")
