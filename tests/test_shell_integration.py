@@ -42,6 +42,24 @@ def _accel(accel_id: str) -> dict:
     return {"Accelerator": [accel_id, {"shift": False, "ctrl": False, "alt": False, "cmd": False}]}
 
 
+def _key_press(key: dict, *, ctrl: bool = False, alt: bool = False, shift: bool = False, cmd: bool = False) -> dict:
+    """A real `KeyPressed` event with modifiers -- same shape `test_keys_
+    after_click.py`'s own `_press` helper builds. Unlike `_accel` above,
+    this goes through quadraui's own chord parser (the engine resolves it
+    into the matching `Accelerator`, same as a real keyboard press would),
+    so it is the one way this suite can actually catch a chord that
+    registers but never fires against a real key -- `ctrl+alt+grave` used
+    to register fine and still never matched a real backtick press, a gap
+    `_accel`'s faked event can't see."""
+    return {
+        "KeyPressed": {
+            "key": key,
+            "modifiers": {"shift": shift, "ctrl": ctrl, "alt": alt, "cmd": cmd},
+            "repeat": False,
+        }
+    }
+
+
 def _open_root_tab(fm: FileManager) -> None:
     fm.step(_key_event(ENTER_KEY))
 
@@ -94,13 +112,17 @@ def test_open_in_editor_disabled_with_nothing_selected(sample_tree):
 
 
 def test_open_in_terminal_runs_a_subshell_through_run_in_terminal(sample_tree, monkeypatch):
+    """Presses the real `ctrl+alt+s` chord, not a faked `Accelerator`
+    event -- `_key_press`'s own doc on why that's the one way this test
+    can catch a registered chord that a real key press never actually
+    matches."""
     monkeypatch.setenv("SHELL", "/bin/zsh")
     calls = []
     fm = FileManager(sample_tree)
     fm.actions.run_in_terminal = calls.append
     _open_root_tab(fm)
 
-    fm.step(_accel("fm:accel:open_in_terminal_tui"))
+    fm.step(_key_press({"Char": "s"}, ctrl=True, alt=True))
 
     assert calls == [["/bin/zsh"]]
 

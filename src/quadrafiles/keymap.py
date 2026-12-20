@@ -315,23 +315,30 @@ COMMANDS: tuple[Command, ...] = (
         # A subshell in the active tab's own folder on a TUI session (once
         # quadraui can suspend one for it), or the desktop's own terminal
         # app -- a separate OS window -- on native. The TUI chord is
-        # `ctrl+alt+grave`, not `ctrl+alt+t`: a terminal session is already
+        # `ctrl+alt+s`, not `ctrl+alt+t`: a terminal session is already
         # running inside a real terminal emulator, and `ctrl+alt+t` is the
         # "open a new terminal window" global shortcut on GNOME and
         # several other Linux desktops, so it is commonly swallowed by the
         # window manager/terminal emulator before this app's own raw-mode
         # input ever sees it. `run_native`'s own window never has that
         # problem (it isn't itself a terminal), so WIN_LINUX/MAC keep the
-        # more discoverable `ctrl+alt+t`/`cmd+alt+t`.
+        # more discoverable `ctrl+alt+t`/`cmd+alt+t`. `ctrl+alt+grave`
+        # (backtick) was tried first and reverted: quadraui's plus-style
+        # chord parser (`accelerator.rs`) has no alias for `grave` and keeps
+        # it as the literal key name `"grave"`, but a real backtick press
+        # arrives as `Key::Char('`')`, so the two can never compare equal --
+        # the chord was permanently dead. `ctrl+alt+s` is a plain letter
+        # chord no mainstream desktop reserves, and a letter key is never
+        # ambiguous the way `grave`'s multi-character name is.
         "fm:accel:open_in_terminal",
         "Open in Terminal",
         run=lambda fm: fm._open_in_terminal(),
         accelerators=(
             Accel("fm:accel:open_in_terminal_mac", "cmd+alt+t", (MAC,)),
             Accel("fm:accel:open_in_terminal_win_linux", "ctrl+alt+t", (WIN_LINUX,)),
-            Accel("fm:accel:open_in_terminal_tui", "ctrl+alt+grave", (TUI,)),
+            Accel("fm:accel:open_in_terminal_tui", "ctrl+alt+s", (TUI,)),
         ),
-        tui=("ctrl+alt+grave",),
+        tui=("ctrl+alt+s",),
     ),
     Command(
         "fm:accel:enclosing_folder",
