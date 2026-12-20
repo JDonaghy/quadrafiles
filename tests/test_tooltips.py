@@ -280,7 +280,7 @@ def test_cli_native_branch_leaves_tooltips_enabled_though_a_hover_shows_nothing(
     monkeypatch.setattr(_app_module, "_TOOLTIP_AUTO_DISMISS_MS", dismiss_ms)
     captured: dict = {}
 
-    def _fake_run_native(self, title=None):
+    def _fake_run_native(self, title=None, **_kwargs):
         fm = captured["fm"]
         # No real window exists: this stub steps the headless backend, which
         # can't take the native-only chrome calls `cli.main` opted into on a
