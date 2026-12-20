@@ -10,9 +10,9 @@
 # applies by default, which runs on this Mac but which Gatekeeper rejects on
 # any other. To distribute, set CODESIGN_IDENTITY="Developer ID Application:
 # ..."; with --dmg and APPLE_ID/APPLE_TEAM_ID/APPLE_APP_SPECIFIC_PASSWORD
-# also set, this script notarizes and staples the .dmg itself. `dist/
-# SIGNING.txt` records which of the two happened, for CI to read into the
-# release notes.
+# also set, this script notarizes and staples the .dmg itself. `build/
+# SIGNING.txt` records which of the three happened (ad-hoc, Developer ID, or
+# Developer ID + notarized), for CI to read into the release notes.
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -52,7 +52,8 @@ if [ -n "${CODESIGN_IDENTITY:-}" ]; then
 else
     signing="ad-hoc"
 fi
-echo "$signing" >dist/SIGNING.txt
+mkdir -p build
+echo "$signing" >build/SIGNING.txt
 echo "Signing: $signing" >&2
 
 if [ "${1:-}" = --dmg ]; then
@@ -73,5 +74,7 @@ if [ "${1:-}" = --dmg ]; then
             --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
         xcrun stapler staple "$dmg"
         echo "Notarized and stapled $dmg" >&2
+        signing="Developer ID + notarized"
+        echo "$signing" >build/SIGNING.txt
     fi
 fi
