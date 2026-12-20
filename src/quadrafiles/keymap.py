@@ -557,6 +557,21 @@ COMMANDS: tuple[Command, ...] = (
         tui=("Paste",),
     ),
     Command(
+        "fm:accel:copy_as_pathname",
+        "Copy as Pathname",
+        # #191: writes the path string itself, not the file, to the real
+        # OS clipboard -- `ops._OpsMixin._copy_as_pathname_many`'s own doc.
+        run=lambda fm: fm._copy_as_pathname_many(fm._selection_candidates()),
+        enabled=lambda fm: bool(fm._selection_candidates()),
+        accelerators=(
+            # Finder's own Option-Cmd-C, mac-native only: Explorer's own
+            # "Copy as path" (Shift-right-click) has no accelerator of its
+            # own either, and no real terminal keyboard sends an Option/
+            # Alt-Cmd chord for a `TUI` row to degrade to.
+            Accel("fm:accel:copy_as_pathname_mac", "cmd+alt+c", (MAC,)),
+        ),
+    ),
+    Command(
         "fm:accel:undo",
         _label_for("Undo"),
         run=lambda fm: fm._undo(),

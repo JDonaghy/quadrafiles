@@ -190,7 +190,8 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     two are mutually exclusive, since `node.is_dir` already reads
     `False` for one (`fs._entry_is_dir`'s own carve-out); "Make Alias"/
     "Compress" (#100) sit right after Duplicate, Finder's own adjacency
-    for both."""
+    for both. "Copy as Pathname" (#191) sits right after "Copy", same
+    adjacency Finder's own context menu gives the two."""
     items = [{"id": "open", "label": _styled_text("Open")}]
     if node.is_dir:
         items.append({"id": "open_in_new_tab", "label": _styled_text("Open in New Tab")})
@@ -208,6 +209,7 @@ def context_menu_items(fm, node: Node) -> list[dict]:
         {"id": "make_alias", "label": _styled_text("Make Alias")},
         {"id": "compress", "label": _styled_text(f'Compress "{node.name}"')},
         {"id": "copy", "label": _styled_text("Copy")},
+        {"id": "copy_as_pathname", "label": _styled_text("Copy as Pathname")},
         {"id": "new_folder", "label": _styled_text("New Folder")},
     ]
     if fm._clipboard:
@@ -224,14 +226,17 @@ def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
     Paste (those always act on `fm.cursor`, never on a selection, same as
     the single-row menu already keeps them off `fm._menu_target`).
     "Compress" (#100) bundles every selected row into one shared archive
-    (`ops._OpsMixin._compress_many`'s own doc). `ops.DELETE_VERB` stays
-    last, same position `context_menu_items` keeps it in."""
+    (`ops._OpsMixin._compress_many`'s own doc). "Copy as Pathname" (#191)
+    keeps the same adjacency right after "Copy" `context_menu_items`
+    gives the two. `ops.DELETE_VERB` stays last, same position
+    `context_menu_items` keeps it in."""
     trash_label = f"Delete {len(nodes)} Items" if ops.DELETE_VERB == "Delete" else f"Move {len(nodes)} Items to Trash"
     return [
         {"id": "get_info", "label": _styled_text(f"Get Info ({len(nodes)} items)")},
         {"id": "duplicate", "label": _styled_text(f"Duplicate {len(nodes)} Items")},
         {"id": "compress", "label": _styled_text(f"Compress {len(nodes)} Items")},
         {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items")},
+        {"id": "copy_as_pathname", "label": _styled_text(f"Copy {len(nodes)} Items as Pathnames")},
         {"id": "trash", "label": _styled_text(trash_label)},
     ]
 

@@ -55,9 +55,9 @@ from .overlays import _COLUMN_TITLES, _hidden_columns_for, _sort_by_entries
 # engine's own interaction layer; this app only ever sees `MenuActivated`).
 # Window is macOS-only (`keymap.context() == keymap.MAC`); the other five
 # show in every context. A command whose own feature hasn't landed in this
-# app yet (Cut, Select All, Copy as Pathname, a Status Bar visibility
-# toggle) has no row here at all, same "absent, not a made-up chord" rule
-# `keymap.py`'s own module doc already gives for the command table itself.
+# app yet (Cut, Select All, a Status Bar visibility toggle) has no row here
+# at all, same "absent, not a made-up chord" rule `keymap.py`'s own module
+# doc already gives for the command table itself.
 
 MENU_BAR_ID = "fm:menubar"
 MENU_FILE_ID = "menu:file"
@@ -75,6 +75,7 @@ MENU_EDIT_UNDO_ID = "edit:undo"
 MENU_EDIT_REDO_ID = "edit:redo"
 MENU_EDIT_COPY_ID = "edit:copy"
 MENU_EDIT_PASTE_ID = "edit:paste"
+MENU_EDIT_COPY_AS_PATHNAME_ID = "edit:copy_as_pathname"
 MENU_VIEW_ID = "menu:view"
 MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
@@ -259,9 +260,9 @@ def _menu_bar(
                 key_equivalent=keymap.key_equivalent("fm:accel:redo"),
             ),
             MenuSeparator(),
-            # No "Cut" row: this app has no cut-then-move action yet
-            # (`keymap.py`'s own "Commands whose feature has not landed"
-            # doc) -- only Copy/Paste.
+            # No "Cut" row of its own yet: Cut has a real keyboard chord
+            # and dimmed-render state (`ops._OpsMixin._cut`), just no Edit-
+            # menu entry -- only Copy/Paste/Copy as Pathname get one here.
             MenuItem(
                 _styled_text("Copy"),
                 id=MENU_EDIT_COPY_ID,
@@ -273,7 +274,14 @@ def _menu_bar(
                 enabled=has_clipboard,
                 key_equivalent=keymap.key_equivalent("fm:accel:paste"),
             ),
-            # No "Select All"/"Copy as Pathname" rows either -- same reason.
+            MenuItem(
+                _styled_text("Copy as Pathname"),
+                id=MENU_EDIT_COPY_AS_PATHNAME_ID,
+                enabled=_command_enabled(fm, "fm:accel:copy_as_pathname"),
+                key_equivalent=keymap.key_equivalent("fm:accel:copy_as_pathname"),
+            ),
+            # No "Select All" row either -- same "absent, not a made-up
+            # chord" reason `keymap.py`'s own module doc gives.
         ],
         id=MENU_EDIT_ID,
     )
