@@ -178,9 +178,15 @@ def main(argv: list[str] | None = None) -> int:
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
         fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
+        fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
         fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
         try:
-            fm.app.run_native(title=fm.window_title)
+            # `client_side_titlebar` only means anything on `macos` (ignored
+            # elsewhere, `run_native`'s own doc) -- passing it unconditionally
+            # keeps this one call in sync with `native_titlebar_search` above
+            # rather than duplicating the same `_NATIVE_BACKEND == "macos"`
+            # check a second time.
+            fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)
         except _Quit:
             pass
         except UnsupportedError as exc:
