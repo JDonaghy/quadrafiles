@@ -54,6 +54,12 @@ classifiers = [
 # `getattr` probe finds the method but gets nothing usable back. A bump
 # alone cannot close that gap; it needs a release with real backend
 # implementations behind the seam.
+# This pin also already carries `QuiApp.backend_caps()`'s `kitty_graphics`
+# key, forceable via the `QUADRAUI_TUI_GRAPHICS` environment variable read at
+# `QuiApp` construction time (quadraui#3339, shipped in 0.18.0) --
+# `tests/test_preview_thumbnail_tui.py` uses it to black-box the TUI image
+# preview's real-pixel path headlessly, no real Kitty/Ghostty terminal
+# needed.
 dependencies = [
     "quadraui==0.21.0",
 ]
