@@ -106,6 +106,44 @@ def test_repeating_one_letter_cycles_through_its_matches(tmp_path, h):
     assert fm.selected_file.name == "bravo"
 
 
+def test_repeating_one_letter_cycles_through_its_matches_in_a_small_folder(tmp_path, h):
+    """The same cycling as the virtualized case above, in a folder that
+    never virtualizes -- `_type_select` runs identically either way."""
+    fm = FileManager(_make_small_tree(tmp_path), width=120, height=30)
+    ui = h(fm)
+
+    ui.press("b")
+    assert fm.selected_file.name == "beta"
+
+    ui.press("b")
+    assert fm.selected_file.name == "big data"
+
+    ui.press("b")
+    assert fm.selected_file.name == "bravo"
+
+
+def test_a_fresh_buffer_after_the_timeout_starts_at_the_top_not_the_current_row(tmp_path, h):
+    """A stale buffer must search from row 0, not from wherever the
+    selection already sits -- landing back on the current row (or
+    skipping rows before it) would make `b` look like a no-op instead of
+    starting a brand new search. Cycle onto "big data" first so the
+    current row is past "beta" in display order, then let the buffer go
+    stale and press `b` again: it must land on "beta", the first match,
+    not stay on "big data" (which also starts with "b") or jump past it
+    to "bravo"."""
+    fm = FileManager(_make_virtualized_tree(tmp_path), width=120, height=30)
+    ui = h(fm)
+
+    ui.press("b")
+    ui.press("b")
+    assert fm.selected_file.name == "big data"
+
+    time.sleep(1.1)
+    ui.press("b")
+
+    assert fm.selected_file.name == "beta"
+
+
 def test_space_continues_the_in_progress_type_select_buffer(tmp_path, h):
     """Finder/Explorer convention, `FileManager._type_select`'s own
     intended behaviour: a Space continues an in-progress type-ahead
@@ -139,11 +177,20 @@ def test_a_lone_space_with_no_buffer_is_a_no_op(tmp_path, h):
 
 
 def test_preview_follows_a_type_selected_row(tmp_path, h):
-    fm = FileManager(_make_virtualized_tree(tmp_path), width=140, height=30)
+    """`ui.contains("bravo")` alone would pass off the details list's own
+    "bravo" row regardless of whether the side preview ever updated --
+    give the file content a marker the list never shows, so the
+    assertion only passes once the preview pane (`_refresh_preview`) has
+    actually repainted for the typed-to row."""
+    tree = _make_virtualized_tree(tmp_path)
+    (tree / "bravo").write_text("bravo-preview-marker-9f3c\n")
+    fm = FileManager(tree, width=140, height=30)
     ui = h(fm)
     fm._toggle_preview()
 
     ui.type("br")
 
     assert fm.selected_file.name == "bravo"
-    assert ui.contains("bravo"), f"preview never followed the typed selection:\n{ui.screen()}"
+    assert ui.contains("bravo-preview-marker-9f3c"), (
+        f"preview never followed the typed selection:\n{ui.screen()}"
+    )

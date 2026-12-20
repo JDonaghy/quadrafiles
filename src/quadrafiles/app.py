@@ -3244,33 +3244,30 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self.model.tab_column_overrides[index][col_id] = width
 
     def _type_select(self, char: str) -> None:
-        """Finder/Explorer type-ahead (#73): a plain printable character
-        reached `_on_key` with the details table focused -- jump the
-        selection to the first row (in the active tab's own current
-        display order, `_visible_children`) whose name starts with
-        whatever's been typed in roughly the last second, same ~1s
-        "still typing the same word" window Finder/Explorer use.
+        """Finder/Explorer type-ahead: a plain printable character reached
+        `_on_key` with the details table focused -- jump the selection to
+        the first row (in the active tab's own current display order,
+        `_visible_children`) whose name starts with whatever's been typed
+        in roughly the last second, same ~1s "still typing the same word"
+        window Finder/Explorer use. Runs identically for every folder
+        size: the list view's own `TreeTableController` has no native
+        typeahead of its own, so every unmodified printable key reaches
+        this method's own buffer rather than some of them being claimed
+        by the engine first.
 
-        Only ever actually reached once the active folder is big enough
-        that `views.details.grid_leaf` virtualizes it (#74, `items_window`
-        set): for an ordinary folder that still fits in one window,
-        `DataTable`'s own engine-side typeahead claims every unmodified
-        printable key before `_handle` ever sees a plain `KeyPressed` for
-        one (`tests/test_detail_click.py`'s own module doc), the same way
-        it already claimed a bare `o` before #70 removed that as a
-        command. That engine-side buffer already gives ordinary (non-
-        repeating) runs the same prefix jump this method does -- the gap
-        it leaves, and the one this app has no lever to close without
-        breaking Shift/Ctrl-click multi-selection (`tests/
-        test_multi_select.py`; forcing `items_window` on for every folder
-        to disable it regresses that suite), is Explorer's own repeat-one-
-        letter-to-cycle behaviour and this ~1s window instead of the
-        engine's fixed ~500ms -- see `typeahead_match`'s own doc and this
-        issue's `BLOCKED_ON_UPSTREAM` note.
+        A fresh buffer -- the very first keystroke of a run, whether
+        because nothing had been typed yet or because the window above
+        had already elapsed -- always searches from row 0, so it lands on
+        the first match in display order regardless of where the
+        selection already sits. A buffer that's still live keeps
+        searching from the current row only while it's being *extended*
+        with a different character (e.g. the space in "big data"); see
+        the repeat-cycle case below for why that's not true of a repeated
+        character.
 
-        A bare space is the one character that does *not* always extend the
-        buffer: Finder/Explorer's own Space is Quick Look (#81,
-        `_toggle_quick_look`), so a space reaching here with nothing
+        A bare space is the one character that does *not* always extend
+        the buffer: Finder/Explorer's own Space is Quick Look
+        (`_toggle_quick_look`), so a space reaching here with nothing
         buffered toggles that instead of starting a buffer of `" "` that
         could never usefully match a name -- `_typeahead_buffer`
         continuing a word already in progress ("big data") is the only
@@ -3296,12 +3293,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         children = self._visible_children(self.open[self.active_tab])
         current = children.index(self.selected_file) if self.selected_file in children else 0
-        cycling = buffer != "" and all(c == lower for c in buffer)
+        fresh = buffer == ""
+        cycling = not fresh and all(c == lower for c in buffer)
         if cycling:
             start = current + 1
         else:
+            start = 0 if fresh else current
             buffer += lower
-            start = current
         self._typeahead_buffer = buffer
         self._typeahead_time = now
         idx = typeahead_match(children, buffer, start)
@@ -5754,13 +5752,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # Every other single-character key this table cares about
             # (`[`/`]`/`/`) already matched one of the `elif`s above; a
             # letter, digit, symbol or space reaching this far is type-to-
-            # select (#73) -- see `_type_select`'s own doc, including why
-            # this branch only actually runs once the active folder is big
-            # enough to virtualize (#74) -- for an ordinary small folder
-            # the engine's own `DataTable` typeahead already claimed the
-            # key before `_handle` was ever called. Gated on `table_focus`
-            # the way Finder/Explorer's own type-ahead only jumps the list
-            # that has keyboard focus, not the sidebar.
+            # select -- see `_type_select`'s own doc. Runs the same way for
+            # every folder size: the list view's own `TreeTableController`
+            # has no native typeahead of its own, so a plain `KeyPressed`
+            # always reaches here. Gated on `table_focus` the way Finder/
+            # Explorer's own type-ahead only jumps the list that has
+            # keyboard focus, not the sidebar.
             self._type_select(name)
 
     def _on_accelerator(self, accel_id: str) -> None:
