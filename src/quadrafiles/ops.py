@@ -56,16 +56,13 @@ from .fmt import human_size
 from .fs import (
     Node,
     _copy_entry_to,
-    _entry_is_dir,
     _invalid_rename_name,
     _is_hidden,
     _list_templates,
     _nautilus_hidden_names,
+    _node_for_new_path,
     _reparent_paths,
-    _safe_ctime,
     _safe_mtime,
-    _safe_permissions,
-    _safe_size,
     _sort_key,
     _unique_sibling_name,
     _zip_entries,
@@ -987,7 +984,12 @@ class _OpsMixin:
         changed on disk since. Always lands in `self.cursor`, same
         "always the folder currently browsed" rule `_new_folder` already
         follows, and opens an inline rename immediately, same as a new
-        folder does."""
+        folder does. Claims the new name exclusively (`O_CREAT|O_EXCL`,
+        same as `_copy_entry_to`/Compress's own `fs._claim_unique_
+        sibling_path`) rather than trusting `_unique_sibling_name` alone
+        -- that only sees `parent.children`, not a same-named file
+        already on disk but not yet in the model, which `shutil.copy2`
+        alone would otherwise silently overwrite."""
         parent = self.cursor
         if _search_of(parent) is not None:
             self.message = "can't create a document in search results"
@@ -1012,20 +1014,13 @@ class _OpsMixin:
             if source is None:
                 new_path.touch(exist_ok=False)
             else:
+                fd = os.open(new_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
                 shutil.copy2(source, new_path)
         except OSError as exc:
             self.message = f"couldn't create document: {exc}"
             return
-        new_node = Node(
-            name=name,
-            path=new_path,
-            is_dir=False,
-            size_bytes=_safe_size(new_path),
-            mtime=_safe_mtime(new_path),
-            ctime=_safe_ctime(new_path),
-            permissions=_safe_permissions(new_path),
-            parent=parent,
-        )
+        new_node = _node_for_new_path(new_path, parent, is_dir=False)
         self._add_child(parent, new_node)
         self._set_selected_file(new_node)
         self._start_rename(new_node)
@@ -1070,16 +1065,7 @@ class _OpsMixin:
         except OSError as exc:
             self.message = f"couldn't make alias: {exc}"
             return
-        new_node = Node(
-            name=name,
-            path=link_path,
-            is_dir=_entry_is_dir(link_path),
-            size_bytes=_safe_size(link_path),
-            mtime=_safe_mtime(link_path),
-            ctime=_safe_ctime(link_path),
-            permissions=_safe_permissions(link_path),
-            parent=parent,
-        )
+        new_node = _node_for_new_path(link_path, parent)
         self._add_child(parent, new_node)
         self._set_selected_file(new_node)
         self.message = f"made alias {new_node.name}"
@@ -1257,11 +1243,11 @@ class _OpsMixin:
     def _compress(self, node: Node | None) -> None:
         """Compress "name" (#100, Finder/Explorer's own zip-it-up context
         menu item): a zip of `node`'s own name/whole tree at "name.zip"
-        beside it (Finder's own exact naming -- numbered on a real
-        collision via `_unique_sibling_name`, same as every other
-        create-action here). Delegates the real work to `_run_compress_
-        batch`, same single-vs-multi split `_compress_many` resolves for
-        a context menu's own target."""
+        beside it (Finder's own exact naming). `base` is only a starting
+        guess here; `_run_compress_batch`/`fs._zip_entries` claims the
+        real, numbered-on-collision name atomically on disk (`fs.
+        _claim_unique_sibling_path`), not via `_unique_sibling_name`
+        alone -- see that function's own doc for why."""
         if node is None:
             self.message = "select something to compress"
             return
@@ -1272,9 +1258,8 @@ class _OpsMixin:
         if parent is None:
             self.message = f"can't compress {node.name or node.path}"
             return
-        stem = node.name if node.is_dir else node.path.stem
-        name = _unique_sibling_name(parent, stem, ".zip")
-        self._run_compress_batch([node.path], parent, name)
+        base = node.name if node.is_dir else node.path.stem
+        self._run_compress_batch([node.path], parent, base)
 
     def _compress_many(self, nodes: list[Node]) -> None:
         """Compress (#100) for a context menu's own single- or multi-row
@@ -1294,46 +1279,54 @@ class _OpsMixin:
         if parent is None:
             self.message = "can't compress those items"
             return
-        name = _unique_sibling_name(parent, "Archive", ".zip")
-        self._run_compress_batch([node.path for node in existing], parent, name)
+        self._run_compress_batch([node.path for node in existing], parent, "Archive")
 
-    def _run_compress_batch(self, paths: list[Path], parent: Node, name: str) -> None:
-        """Starts one `self._task_engine` job building `name`'s own zip
-        archive at `parent.path / name` (#80, #100), off the dispatch
-        thread -- `fs._zip_entries` never touches `self.actions`/the
-        model, only `_finish_compress` does, once the job comes back
-        done. A genuine failure (a vanished source mid-job, a full disk)
-        lands on `task.error` -- the engine's own catch-all, same as
-        every other job here -- rather than anything here needing its
-        own `try`/`except`."""
-        dest_path = parent.path / name
+    def _run_compress_batch(self, paths: list[Path], parent: Node, base: str, suffix: str = ".zip") -> None:
+        """Starts one `self._task_engine` job building a zip archive named
+        after `base` (#80, #100), off the dispatch thread -- `fs.
+        _zip_entries` never touches `self.actions`/the model, only
+        `_finish_compress` does, once the job comes back done. The actual
+        destination is claimed atomically inside `work`, on the worker
+        thread, not computed here: two overlapping Compress jobs (or one
+        racing a stale/hidden-from-the-model file already on disk) must
+        not both land on the same path, the exact #100 race `fs.
+        _claim_unique_sibling_path`'s own doc covers. The claimed path
+        (or `None`, on a cancel before any entry was written) comes back
+        as `task.result`; a genuine failure (a vanished source mid-job, a
+        full disk) lands on `task.error` instead, the engine's own
+        catch-all, same as every other job here."""
 
-        def work(task: Task, report: Callable[[int, int], None]) -> None:
-            _zip_entries(paths, dest_path)
+        def work(task: Task, report: Callable[[int, int], None]) -> Path | None:
+            return _zip_entries(
+                paths,
+                parent.path,
+                base,
+                suffix,
+                should_cancel=task.cancel.is_set,
+                report=report,
+            )
 
-        task = self._task_engine.run(self.waker, "Compress", work)
-        task.on_done = lambda task: self._finish_compress(task, parent, name, dest_path)
+        task = self._task_engine.run(self.waker, "Compress", work, items_total=len(paths))
+        task.on_done = lambda task: self._finish_compress(task, parent)
 
-    def _finish_compress(self, task: Task, parent: Node, name: str, dest_path: Path) -> None:
+    def _finish_compress(self, task: Task, parent: Node) -> None:
         """`_run_compress_batch`'s own tail, on the dispatch thread once
-        its `Task` is done: adds the finished archive to the model and
-        selects it (#80's own "select what the action just created"
-        rule `_finish_duplicate_run`/`_new_folder` already follow), or
-        reports `task.error` if the job never finished the archive at
-        all."""
+        its `Task` is done: adds the finished archive (at the path `work`
+        actually claimed, `task.result`) to the model and selects it
+        (#80's own "select what the action just created" rule `_finish_
+        duplicate_run`/`_new_folder` already follow). Reports `task.error`
+        if the job never finished the archive at all; a cancelled job
+        (`task.result is None`, `fs._zip_entries`'s own "nothing to add"
+        signal -- it already deleted the partly-written zip itself)
+        reports that instead, with nothing left here to clean up."""
         if task.error:
             self.message = f"compress failed: {task.error}"
             return
-        new_node = Node(
-            name=name,
-            path=dest_path,
-            is_dir=False,
-            size_bytes=_safe_size(dest_path),
-            mtime=_safe_mtime(dest_path),
-            ctime=_safe_ctime(dest_path),
-            permissions=_safe_permissions(dest_path),
-            parent=parent,
-        )
+        dest_path: Path | None = task.result
+        if dest_path is None:
+            self.message = "compress cancelled"
+            return
+        new_node = _node_for_new_path(dest_path, parent, is_dir=False)
         self._add_child(parent, new_node)
         self._set_selected_file(new_node)
         self.message = f"compressed as {new_node.name}"

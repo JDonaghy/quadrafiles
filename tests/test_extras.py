@@ -74,6 +74,66 @@ def test_compress_a_file_numbers_on_a_name_collision(sample_tree, h):
         assert "readme.txt" in zf.namelist()
 
 
+def test_compress_does_not_clobber_a_stale_file_not_in_the_model(sample_tree, h):
+    """A file that lands on disk *after* the model was last loaded (a
+    stale listing the watcher hasn't picked up yet, or an entry hidden by
+    `.hidden`/dotfile rules) is invisible to `_unique_sibling_name`'s own
+    in-memory check. Compress must still not clobber it -- it has to claim
+    the name on the real filesystem (`fs._claim_unique_sibling_path`), not
+    just the model."""
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+    # Written after the model's own listing was already loaded above --
+    # `parent.children` has no idea this exists.
+    stale = sample_tree / "alpha.zip"
+    stale.write_bytes(b"not a zip, just here first")
+    _select(ui, "alpha")
+
+    fm.step(_key_event(MENU_KEY))
+    fm.step({"ContextMenuItemActivated": "compress"})
+    settle_tasks(fm)
+
+    assert stale.read_bytes() == b"not a zip, just here first"
+    numbered = sample_tree / "alpha 2.zip"
+    assert numbered.exists()
+    with zipfile.ZipFile(numbered) as zf:
+        assert "alpha/notes.txt" in zf.namelist()
+    assert "alpha 2.zip" in _names(fm)
+    assert fm.selected_file is not None and fm.selected_file.name == "alpha 2.zip"
+
+
+def test_compress_twice_before_settling_claims_distinct_archives(sample_tree, h):
+    """Running Compress twice on the same folder before the first job
+    finishes (two overlapping `_run_compress_batch` jobs, both starting
+    from the same "alpha.zip" guess) must not have both jobs pick the
+    same name -- that would mean two `ZipFile` writers truncating and
+    writing the same path at once. Each job claims its own name
+    atomically on disk instead."""
+    fm = FileManager(sample_tree)
+    h(fm)
+    _open_root_tab(fm)
+    alpha = next(c for c in fm.open[fm.active_tab].children if c.name == "alpha")
+
+    # Two in-flight jobs, neither one's archive is in the model yet.
+    fm._compress(alpha)
+    fm._compress(alpha)
+    settle_tasks(fm)
+    settle_tasks(fm)
+
+    first = sample_tree / "alpha.zip"
+    second = sample_tree / "alpha 2.zip"
+    assert first.exists()
+    assert second.exists()
+    with zipfile.ZipFile(first) as zf:
+        assert "alpha/notes.txt" in zf.namelist()
+    with zipfile.ZipFile(second) as zf:
+        assert "alpha/notes.txt" in zf.namelist()
+    names = _names(fm)
+    assert "alpha.zip" in names
+    assert "alpha 2.zip" in names
+
+
 # --- Make Alias ---------------------------------------------------------
 
 
