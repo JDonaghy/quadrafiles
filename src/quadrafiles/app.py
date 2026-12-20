@@ -5593,6 +5593,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # this method is ever called -- see the module doc's note on
         # replacing `_dispatch`'s string-`action_id` branches with a
         # callback built right where the segments are.
+        elif "FilesDropped" in event:
+            # #53's own OS drop-in half: an external drag (Finder,
+            # Explorer, a file-picker outside the window) released over
+            # this window -- `_on_files_dropped`'s own doc on why it
+            # always lands in the current folder rather than whatever
+            # row the drop happened to land on.
+            self._on_files_dropped(event["FilesDropped"]["paths"])
         elif "SplitDividerDragged" in event:
             drag = event["SplitDividerDragged"]
             # Only the two body splits are user-resizable; the menu bar and
