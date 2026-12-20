@@ -511,7 +511,13 @@ _TEXT_SNIFF_BYTES = 8192
 def _looks_like_text_file(path: Path) -> bool:
     """Best-effort: `False` (not text, so `_open_selected_file` falls back
     to `_open_with_os`) on any read error too -- a vanished/unreadable
-    path is `_open_with_os`'s own problem to report, not this sniff's."""
+    path is `_open_with_os`'s own problem to report, not this sniff's.
+    Requires a regular file first: opening a FIFO for read blocks until
+    something opens the other end for write, and a character device can
+    block or misbehave the same way, so either would hang this method's
+    caller (the Enter/double-click handler, on the UI thread) forever."""
+    if not path.is_file():
+        return False
     try:
         with path.open("rb") as f:
             sample = f.read(_TEXT_SNIFF_BYTES)
@@ -592,11 +598,16 @@ class _OpsMixin:
         session to hand `open_path` to (over SSH, headless Linux). Files
         only: `$PAGER`'s own default (`less`, `more`) just prints "Is a
         directory" and exits the moment `run_in_terminal` hands it one, so
-        a folder gets a message instead of a flash of that error."""
+        a folder gets a message instead of a flash of that error. Checks
+        `node.path.is_dir()`, not `node.is_dir` -- a macOS package bundle
+        reads `node.is_dir` as `False` (`fs._entry_is_dir`'s own "no
+        package extensions" carve-out) but is still a real directory on
+        disk, and handing one to `$EDITOR`/`$PAGER` has the same "Is a
+        directory" problem a plain folder does."""
         if node is None:
             self.message = "select something to open"
             return
-        if node.is_dir:
+        if node.path.is_dir():
             self.message = f"{node.name} is a folder -- Open in Editor only opens files"
             return
         if not node.path.exists():

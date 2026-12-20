@@ -29,6 +29,8 @@ session that never set `_gui_session` to `False` at all (every other test
 in this suite, `--dump`, `--native`) -- keeps going through `_open_with_os`,
 unchanged."""
 
+import os
+
 from conftest import activate_child as _activate_child
 from conftest import pointer
 
@@ -109,6 +111,26 @@ def test_open_in_editor_disabled_with_nothing_selected(sample_tree):
     fm.step(_accel("fm:accel:open_in_editor"))
 
     assert "select something" in fm.message
+
+
+def test_open_in_editor_on_a_package_bundle_declines_instead_of_opening_the_folder(sample_tree, monkeypatch):
+    """A macOS-style package (`MyApp.app`) reads `node.is_dir` as `False`
+    (`fs._entry_is_dir`'s own carve-out) but `node.path.is_dir()` is still
+    `True` -- `_open_in_editor` must check the latter, or it hands
+    `$EDITOR`/`$PAGER` a directory the same way a plain folder would."""
+    monkeypatch.setenv("EDITOR", "myeditor")
+    bundle = sample_tree / "MyApp.app"
+    (bundle / "Contents").mkdir(parents=True)
+    calls = []
+    fm = FileManager(sample_tree)
+    fm.actions.run_in_terminal = calls.append
+    _open_root_tab(fm)
+    _activate_child(fm, "MyApp.app")
+
+    fm.step(_accel("fm:accel:open_in_editor"))
+
+    assert calls == []
+    assert "folder" in fm.message
 
 
 def test_open_in_terminal_runs_a_subshell_through_run_in_terminal(sample_tree, monkeypatch):
@@ -223,6 +245,23 @@ def test_no_gui_session_open_on_a_binary_file_still_uses_open_path(sample_tree, 
     fm.step({"ContextMenuItemActivated": "open"})
 
     assert fm.actions.opened == [str(sample_tree / "data.bin")]
+
+
+def test_no_gui_session_open_on_a_fifo_still_uses_open_path(sample_tree, h):
+    """`_looks_like_text_file` must rule out a non-regular-file node (a
+    named pipe here) before ever trying to read it -- opening a FIFO for
+    read with no writer on the other end blocks forever, which would hang
+    this UI-thread method rather than falling back to `_open_with_os`."""
+    os.mkfifo(sample_tree / "a-pipe")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._gui_session = False  # cli.py's own --tui branch sets this
+    _open_root_tab(fm)
+
+    pointer(ui, "a-pipe", button="Right")
+    fm.step({"ContextMenuItemActivated": "open"})
+
+    assert fm.actions.opened == [str(sample_tree / "a-pipe")]
 
 
 def test_gui_session_unset_open_on_a_text_file_still_uses_open_path(sample_tree, h):
