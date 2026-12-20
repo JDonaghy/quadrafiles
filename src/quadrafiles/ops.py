@@ -417,6 +417,32 @@ def _plan_duplicate_one(node: Node, protected: bool) -> _BatchItem:
     return _BatchItem(node, new_node=new_node)
 
 
+def _invalid_paste_target_reason(parent: Node) -> str | None:
+    """Why `parent` can't be a Paste/Move/drop (#53) destination, or
+    `None` when it's fine -- `_paste`'s own three checks, pulled out so
+    `_OpsMixin._drop_move_or_copy` (an arbitrary painted folder row, not
+    just `self.cursor`) can run the exact same guard."""
+    if _search_of(parent) is not None:
+        return "can't paste into search results"
+    if _virtual_of(parent) is not None:
+        return "can't paste into a virtual listing"
+    if parent.load_error:
+        return f"can't paste here: {parent.load_error_reason or 'unreadable'}"
+    return None
+
+
+def _node_for_dropped_path(path: Path) -> Node:
+    """A `Node` for a path from outside this app's own model -- an OS
+    file drag dropped onto the window (`FileManager._on_files_dropped`,
+    #53's own OS drop-in half). `_node_for_new_path`'s own stat-based
+    construction, just with no `parent` of its own: the dropped file
+    isn't a child of anything this app has ever scanned, so `_plan_paste_
+    one`'s `same_folder = parent is node.parent` check (comparing against
+    the real destination `Node`) naturally never takes its "already
+    here" branch for one of these."""
+    return _node_for_new_path(path, None)
+
+
 def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem:
     """The on-disk move half of a Cut-then-Paste for one clipboard entry,
     run off the dispatch thread: a same-device move is a real `Path.
@@ -1638,17 +1664,48 @@ class _OpsMixin:
             self.message = "nothing to paste"
             return
         parent = self.cursor
-        if _search_of(parent) is not None:
-            self.message = "can't paste into search results"
-            return
-        if _virtual_of(parent) is not None:
-            self.message = "can't paste into a virtual listing"
-            return
-        if parent.load_error:
-            self.message = f"can't paste here: {parent.load_error_reason or 'unreadable'}"
+        reason = _invalid_paste_target_reason(parent)
+        if reason is not None:
+            self.message = reason
             return
         run = _PasteRun(cut=cut, total=len(nodes))
         self._run_paste_batch(nodes, parent, run, _BatchPolicy())
+
+    def _drop_move_or_copy(self, nodes: list[Node], target: Node, *, copy: bool) -> None:
+        """Drag-and-drop's own move/copy (#53): the same on-disk batch
+        `_paste` runs for Copy/Cut-then-Paste (`_run_paste_batch`), just
+        against an explicit `target` instead of `self.cursor` -- a drop
+        can land on any folder, not only the one currently open. `copy=
+        True` keeps the source where it is instead of moving it, the same
+        distinction a Paste makes off `self.model.clipboard_cut`. Used
+        today by `_on_files_dropped` (an OS drop always targets `self.
+        cursor`); a details-grid row's own `draggable=`/`drop_target=`
+        wiring is not landed yet -- see that method's own doc."""
+        reason = _invalid_paste_target_reason(target)
+        if reason is not None:
+            self.message = reason
+            return
+        run = _PasteRun(cut=not copy, total=len(nodes))
+        self._run_paste_batch(nodes, target, run, _BatchPolicy())
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        """An OS-level file drop anywhere on the window (`quadraui::
+        UiEvent::FilesDropped`, #53's own OS drop-in half): copies every
+        dropped path into the current folder (`self.cursor`), the same
+        on-disk batch a Paste runs. The engine's own per-leaf routing
+        (`FilesDroppedTargetWireEvent`'s `target_id`/`target_idx`) has no
+        Python-layer dispatch yet, so a drop anywhere in the window lands
+        in whichever folder is already open rather than whatever row it
+        happened to land on. A path already gone by the time this runs
+        (dragged from a volume that was unmounted mid-drag, say) is
+        silently skipped, not an error -- the same "no error, just don't
+        copy it" this issue's own "Expected" list asks for an invalid
+        drop target."""
+        nodes = [_node_for_dropped_path(path) for p in paths if (path := Path(p)).exists()]
+        if not nodes:
+            self.message = "nothing to drop"
+            return
+        self._drop_move_or_copy(nodes, self.cursor, copy=True)
 
     def _run_paste_batch(self, nodes: list[Node], parent: Node, run: _PasteRun, policy: _BatchPolicy) -> None:
         """Starts one `self._task_engine` job over `nodes` -- `_paste`'s

@@ -1912,6 +1912,16 @@ def _list_leaf(
         # the width math a second gutter to reserve.
         show_scrollbar=False,
         window=window,
+        # #53 (drag/drop move-or-copy onto another row's folder) is not
+        # wired here yet: the installed quadraui build's own testing
+        # harness (`quadraui.testing._META_KEYS`/`_role_of`) can't resolve
+        # a role for any leaf that carries `draggable=`/`drop_target=` --
+        # the extra wire keys they add make every such `TreeTable` (and
+        # its *entire* row subtree) silently vanish from
+        # `Harness.find(role=...)`, which this suite's own `h`/`ui`
+        # fixtures use throughout (`tests/conftest.py`'s `_select`, among
+        # others). Filed upstream rather than worked around here -- see
+        # the PR this landed in for the tracking issue.
         on_toggle_expand=on_toggle_expand,
         on_children_requested=on_children_requested,
         on_select=on_select,

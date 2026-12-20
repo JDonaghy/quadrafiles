@@ -484,7 +484,7 @@ def _claim_unique_sibling_path(parent_path: Path, base: str, suffix: str = "") -
         return candidate
 
 
-def _node_for_new_path(path: Path, parent: Node, *, is_dir: bool | None = None) -> Node:
+def _node_for_new_path(path: Path, parent: Node | None, *, is_dir: bool | None = None) -> Node:
     """Builds the `Node` for something just created on disk at `path`,
     parented under `parent` -- the `size_bytes`/`mtime`/`ctime`/
     `permissions` construction `_new_document`, `_make_alias`, and
@@ -495,7 +495,12 @@ def _node_for_new_path(path: Path, parent: Node, *, is_dir: bool | None = None) 
     "the new archive is always a file") can pass it explicitly instead of
     paying for another `stat` call. A directory's own `size_bytes` is
     always `None`, same as every other create-action's own Node -- recursive
-    sizing is Get Info's own job (#210), not computed inline here."""
+    sizing is Get Info's own job (#210), not computed inline here. `parent`
+    is `None` for a path with no app-model parent of its own -- an OS
+    file drop (`ops._node_for_dropped_path`, #53): the real destination
+    `Node` `_plan_paste_one`/`_plan_move_one` build is always the batch's
+    own `parent` argument, never this field, so leaving it unset there
+    costs nothing."""
     if is_dir is None:
         is_dir = _entry_is_dir(path)
     return Node(
