@@ -4545,10 +4545,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._start_rename(node)
         elif item_id == "duplicate":
             self._duplicate_many(nodes)
+        elif item_id == "make_alias":
+            self._make_alias(node)
+        elif item_id == "compress":
+            self._compress_many(nodes)
+        elif item_id == "show_package_contents":
+            self._show_package_contents(node)
         elif item_id == "copy":
             self._copy_many(nodes)
         elif item_id == "new_folder":
             self._new_folder()
+        elif item_id == "new_document:text":
+            # `overlays.new_document_menu_items`'s own Explorer-style entry
+            # (#100) -- the Windows-style empty "New Text Document.txt".
+            self._new_document(None)
+        elif item_id.startswith("new_document:template:"):
+            # `overlays.new_document_menu_items`'s own per-`~/Templates`-
+            # entry id (#100); `_new_document` re-resolves the name against
+            # a fresh scan rather than trusting this one carries a still-
+            # valid `Path`.
+            self._new_document(item_id[len("new_document:template:") :])
         elif item_id == "paste":
             self._paste()
         elif item_id == "trash":

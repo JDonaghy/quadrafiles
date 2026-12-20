@@ -16,6 +16,7 @@ import shutil
 import stat as stat_module
 import subprocess
 import sys
+import zipfile
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -180,6 +181,59 @@ def _safe_permissions(path: Path) -> str | None:
         return stat_module.filemode(path.stat().st_mode)
     except OSError:
         return None
+
+
+# Extensions macOS treats as an opaque package/bundle (#100) -- a real
+# directory on disk, but something Finder *activates* as a single object
+# (its own default app, via `open_path`) rather than ever navigating into
+# by default; "Show Package Contents" (`ops._OpsMixin._show_package_
+# contents`) is the one deliberate way back in. Suffix-only, same rule
+# Finder itself uses -- nothing here actually inspects `Info.plist`/the
+# bundle's own structure. ".app" is the common case the issue names; the
+# rest are Apple's own other first-class bundle kinds that get exactly the
+# same treatment system-wide.
+_PACKAGE_SUFFIXES = frozenset(
+    {
+        ".app",
+        ".bundle",
+        ".framework",
+        ".plugin",
+        ".kext",
+        ".prefpane",
+        ".qlgenerator",
+        ".saver",
+        ".wdgt",
+        ".xpc",
+        ".component",
+        ".docset",
+    }
+)
+
+
+def _is_package_path(path: Path) -> bool:
+    """Whether `path`'s own name ends in one of `_PACKAGE_SUFFIXES` --
+    `_entry_is_dir`'s own carve-out, and the same check `views.overlays.
+    context_menu_items`/`ops._OpsMixin._show_package_contents` use to
+    decide whether "Show Package Contents" applies. Never checks `path.
+    is_dir()` itself -- a caller that also needs to rule out a plain file
+    coincidentally named e.g. "notes.app" makes that check of its own
+    alongside this one (`_entry_is_dir` does exactly that)."""
+    return path.suffix.lower() in _PACKAGE_SUFFIXES
+
+
+def _entry_is_dir(path: Path) -> bool:
+    """Whether a filesystem entry at `path` should be modeled as a
+    navigable directory (#100): `Path.is_dir()`, with one carve-out -- a
+    macOS-style package (`_is_package_path`) is a real directory on disk
+    but acts like a single file everywhere in this app (Enter/double-
+    click hands it to the OS's own default app, same as any other file,
+    rather than navigating in). Used everywhere a `Node.is_dir` is first
+    derived from a real filesystem entry (`load_children`, `_copy_entry_
+    to`, `build_root`) -- never by code that needs the entry's *real*
+    on-disk kind regardless of how the model displays it (`_copy_entry_
+    to`'s own `shutil.copytree`-vs-`shutil.copy2` choice, which still
+    has to walk a package's own directory tree to copy it)."""
+    return path.is_dir() and not _is_package_path(path)
 
 
 # Absolute, so a `mdls` shadowed earlier on `$PATH` (a Homebrew/pip
@@ -418,17 +472,22 @@ def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
     (#196) -- the race two overlapping Duplicate/Paste batches used to hit.
     Any other `OSError` is a real failure, same as before; the caller
     reports it as a message, same as `_rename`'s own disk-op failures."""
-    if source.is_dir:
+    # The real on-disk kind, not `source.is_dir` -- a package (#100) keeps
+    # `Node.is_dir=False` (`_entry_is_dir`) but is still a real directory
+    # `copy2` can't copy; this still has to walk it like any other folder.
+    source_is_real_dir = source.path.is_dir()
+    if source_is_real_dir:
         shutil.copytree(source.path, new_path)
     else:
         fd = os.open(new_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.close(fd)
         shutil.copy2(source.path, new_path)
+    is_dir = _entry_is_dir(new_path)
     return Node(
         name=new_path.name,
         path=new_path,
-        is_dir=source.is_dir,
-        size_bytes=None if source.is_dir else _safe_size(new_path),
+        is_dir=is_dir,
+        size_bytes=None if source_is_real_dir else _safe_size(new_path),
         mtime=_safe_mtime(new_path),
         ctime=_safe_ctime(new_path),
         permissions=_safe_permissions(new_path),
@@ -462,12 +521,13 @@ def load_children(node: Node, *, show_hidden: bool = False) -> None:
         hidden = _is_hidden(child.name, child, nautilus_hidden)
         if hidden and not show_hidden:
             continue
+        is_real_dir = child.is_dir()
         kids.append(
             Node(
                 name=child.name,
                 path=child,
-                is_dir=child.is_dir(),
-                size_bytes=None if child.is_dir() else _safe_size(child),
+                is_dir=_entry_is_dir(child),
+                size_bytes=None if is_real_dir else _safe_size(child),
                 mtime=_safe_mtime(child),
                 ctime=_safe_ctime(child),
                 permissions=_safe_permissions(child),
@@ -703,10 +763,63 @@ def _reparent_paths(node: Node) -> None:
         _reparent_paths(child)
 
 
+def _list_templates() -> list[Path]:
+    """Every plain, non-hidden file directly in `~/Templates` (#100) --
+    GNOME Files/Nautilus's own "New Document" convention: whatever a user
+    drops there becomes one more entry in that submenu
+    (`views.overlays.new_document_menu_items`), copied verbatim by `ops.
+    _OpsMixin._new_document`. Sorted the same natural, case-insensitive
+    order `_sort_key` uses for a real folder listing. Empty -- not an
+    error -- when the folder doesn't exist, isn't readable, or holds
+    nothing but subfolders/dotfiles, same "nothing extra to offer" story
+    `_nautilus_hidden_names` already tells for its own missing file; this
+    is a Linux/GNOME-only convention, so an empty list is also exactly
+    what every other platform's `$HOME` gives here, with no platform
+    branch needed to get that."""
+    try:
+        entries = list((Path.home() / "Templates").iterdir())
+    except OSError:
+        return []
+    return sorted(
+        (p for p in entries if p.is_file() and not p.name.startswith(".")),
+        key=lambda p: _natural_key(p.name),
+    )
+
+
+def _zip_write_entry(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
+    """Writes `path` (a file, or a whole directory tree) into `zf` under
+    `arcname` -- `_zip_entries`'s own per-item body, one call per
+    top-level thing Compress (#100) was asked to archive. A directory's
+    own entry is written too (an empty folder is represented in the
+    archive, not silently dropped), ahead of walking its contents."""
+    if path.is_dir():
+        zf.write(path, arcname)
+        for child in sorted(path.rglob("*")):
+            rel = child.relative_to(path).as_posix()
+            zf.write(child, f"{arcname}/{rel}")
+    else:
+        zf.write(path, arcname)
+
+
+def _zip_entries(paths: list[Path], dest: Path) -> None:
+    """Builds `dest`, a zip archive holding every one of `paths` under its
+    own top-level name -- Compress (#100): one selected folder's whole
+    tree, or (a multi-row Compress) each selected item side by side, the
+    same way Finder's own "Archive.zip" bundles a multi-row selection.
+    Runs entirely off the dispatch thread, on `ops._OpsMixin._task_
+    engine`'s own worker thread (`ops._OpsMixin._run_compress_batch`) --
+    no `self.actions`/model touch happens here at all; `ops._OpsMixin.
+    _finish_compress` is what adds the finished archive to the model,
+    once this function (and the `Task` wrapping it) returns."""
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in paths:
+            _zip_write_entry(zf, path, path.name)
+
+
 def build_root(root_path: Path, *, show_hidden: bool = False) -> Node:
     """A filesystem root (`/`, `C:\\`), loaded one level deep. Every other
     node hangs off one of these -- see `FileManager._node_for`."""
-    root = Node(name=root_path.name or str(root_path), path=root_path, is_dir=root_path.is_dir())
+    root = Node(name=root_path.name or str(root_path), path=root_path, is_dir=_entry_is_dir(root_path))
     ensure_loaded(root, show_hidden=show_hidden)
     root.expanded = True
     return root

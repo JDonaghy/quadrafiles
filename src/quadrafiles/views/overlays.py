@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from .. import ops
 from ..fmt import human_mtime, human_size
-from ..fs import Node
+from ..fs import Node, _is_package_path, _list_templates
 from ..settings import DEFAULT_HIDDEN_COLUMNS, resolved_hidden_columns
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
 from ..tasks import progress_summary
@@ -185,10 +185,17 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     -- hidden on Windows/Linux, same "no equivalent metadata" story
     `_NullTagReader` is for. "Paste" only appears once a copy has
     actually put something in `fm._clipboard`, same as Finder graying it
-    out (here: leaving it off) otherwise."""
+    out (here: leaving it off) otherwise. "Show Package Contents" (#100)
+    takes "Open in New Tab"'s own slot for a macOS-style package -- the
+    two are mutually exclusive, since `node.is_dir` already reads
+    `False` for one (`fs._entry_is_dir`'s own carve-out); "Make Alias"/
+    "Compress" (#100) sit right after Duplicate, Finder's own adjacency
+    for both."""
     items = [{"id": "open", "label": _styled_text("Open")}]
     if node.is_dir:
         items.append({"id": "open_in_new_tab", "label": _styled_text("Open in New Tab")})
+    elif _is_package_path(node.path) and node.path.is_dir():
+        items.append({"id": "show_package_contents", "label": _styled_text("Show Package Contents")})
     items += [
         {"id": "reveal", "label": _styled_text("Reveal")},
         {"id": "get_info", "label": _styled_text("Get Info")},
@@ -198,6 +205,8 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     items += [
         {"id": "rename", "label": _styled_text("Rename")},
         {"id": "duplicate", "label": _styled_text("Duplicate")},
+        {"id": "make_alias", "label": _styled_text("Make Alias")},
+        {"id": "compress", "label": _styled_text(f'Compress "{node.name}"')},
         {"id": "copy", "label": _styled_text("Copy")},
         {"id": "new_folder", "label": _styled_text("New Folder")},
     ]
@@ -211,14 +220,17 @@ def context_menu_items_many(fm, nodes: list[Node]) -> list[dict]:
     """A context menu's items for a multi-row selection (#48): the narrower
     set of `context_menu_items`'s own actions that still make sense once
     there's more than one row to act on at once -- no Open/Reveal/Rename/
-    Tags (each needs exactly one target) and no New Folder/Paste (those
-    always act on `fm.cursor`, never on a selection, same as the single-row
-    menu already keeps them off `fm._menu_target`). `ops.DELETE_VERB` stays
+    Tags/Make Alias (each needs exactly one target) and no New Folder/
+    Paste (those always act on `fm.cursor`, never on a selection, same as
+    the single-row menu already keeps them off `fm._menu_target`).
+    "Compress" (#100) bundles every selected row into one shared archive
+    (`ops._OpsMixin._compress_many`'s own doc). `ops.DELETE_VERB` stays
     last, same position `context_menu_items` keeps it in."""
     trash_label = f"Delete {len(nodes)} Items" if ops.DELETE_VERB == "Delete" else f"Move {len(nodes)} Items to Trash"
     return [
         {"id": "get_info", "label": _styled_text(f"Get Info ({len(nodes)} items)")},
         {"id": "duplicate", "label": _styled_text(f"Duplicate {len(nodes)} Items")},
+        {"id": "compress", "label": _styled_text(f"Compress {len(nodes)} Items")},
         {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items")},
         {"id": "trash", "label": _styled_text(trash_label)},
     ]
@@ -346,21 +358,46 @@ def column_menu_items(fm) -> list[dict]:
     ]
 
 
+def new_document_menu_items() -> list[dict]:
+    """New Document's own submenu (#100): "Text Document" (Explorer's own
+    New > Text Document, an empty "New Text Document.txt" --
+    `ops._OpsMixin._new_document(None)`), then one entry per `fs._list_
+    templates`' own `~/Templates` scan (GNOME Files/Nautilus's own "New
+    Document" convention) -- empty on every platform without that
+    convention (or an empty `~/Templates`), leaving just the one
+    Explorer-style entry. Each template's own id carries its current
+    filename, not a position -- `FileManager._on_menu_item` re-resolves
+    it against a fresh scan at click time (`ops._OpsMixin._new_document`'s
+    own doc), the same "don't trust a stale index" rule `goto_sibling:
+    <index>` doesn't have to worry about (that list never changes
+    between the menu opening and a click landing)."""
+    items = [{"id": "new_document:text", "label": _styled_text("Text Document")}]
+    for template in _list_templates():
+        items.append(
+            {"id": f"new_document:template:{template.name}", "label": _styled_text(template.stem or template.name)}
+        )
+    return items
+
+
 def background_context_menu_items(fm, folder: Node) -> list[dict]:
     """A right-click that lands on a listing's own empty space with
     nothing selected -- Finder's background menu, not `context_menu_items`'s
     single-row actions: no Open/Reveal/Rename/Duplicate/Copy/Tags, since
-    none of those have a one-file target here. "New Folder"/"Paste" always
-    land in `folder` (`FileManager._request_context_menu`'s own doc on why
-    those two never pass through `fm._menu_target` even on the single-row
-    menu either). "Sort By"/"View"/"Columns" are reachable here as
-    submenus for a user who hasn't found the column headers or the menu
-    bar -- "Columns" (#207) is this app's own stand-in for a real column-
-    header right-click (`column_menu_items`'s own doc on why there is no
-    direct one yet). "Show Hidden" mirrors the View menu's own toggle
-    (`checked` on `fm.show_hidden`). "Get Info" targets `folder` itself,
-    same as the menu bar's own Get Info with nothing selected."""
-    items = [{"id": "new_folder", "label": _styled_text("New Folder")}]
+    none of those have a one-file target here. "New Folder"/"New Document"/
+    "Paste" always land in `folder` (`FileManager._request_context_menu`'s
+    own doc on why those never pass through `fm._menu_target` even on the
+    single-row menu either) -- "New Document" (#100) is `new_document_
+    menu_items`'s own submenu. "Sort By"/"View"/"Columns" are reachable
+    here as submenus for a user who hasn't found the column headers or the
+    menu bar -- "Columns" (#207) is this app's own stand-in for a real
+    column-header right-click (`column_menu_items`'s own doc on why there
+    is no direct one yet). "Show Hidden" mirrors the View menu's own
+    toggle (`checked` on `fm.show_hidden`). "Get Info" targets `folder`
+    itself, same as the menu bar's own Get Info with nothing selected."""
+    items = [
+        {"id": "new_folder", "label": _styled_text("New Folder")},
+        {"id": "new_document", "label": _styled_text("New Document"), "submenu": new_document_menu_items()},
+    ]
     if fm._clipboard:
         items.append({"id": "paste", "label": _styled_text("Paste")})
     items += [
