@@ -17,7 +17,12 @@ same way. `address_bar` is a `Breadcrumbs` beside a single-segment
 alone (scope toggle included) for a search tab, or -- while #76's "Go to
 Folder" is open for the active tab -- `_goto_field_leaf`'s own one-row
 `TextField` instead of either; `address_bar`'s own doc has the full
-split. `edit_leaf` is a `TextField`, `has_focus=True` a paint hint
+split. Either shape drops the search field entirely once `fm.
+native_titlebar_search` is set (#219) -- `title_bar_search_leaf` builds
+that one field as its own window-wide leaf instead, wrapped in the
+sibling `"title_bar": true` key the generic App engine reads
+(quadraui#3353/#3374), placed beside the menu bar by `app.py`'s own
+`_render`. `edit_leaf` is a `TextField`, `has_focus=True` a paint hint
 only (its own doc). `tab_bar` stays a hand-built `quadraui.app.Node`
 rather than the off-the-shelf `quadraui.app.Tabs` constructor -- see its
 own doc for why: `Tabs` is a different widget, one that owns and renders
@@ -32,6 +37,7 @@ registry instead of `FileManager._dispatch`'s own `"TabBar"` branch."""
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 
 from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, MenuSeparator, Node, Row, StatusBar, TextField
@@ -663,6 +669,66 @@ def _segment(
     return segment
 
 
+def _as_title_bar_content(node: Node) -> Node:
+    """Wraps `node`'s own built wire dict in the sibling `"title_bar":
+    true` key (#219) -- the generic App engine's own marker
+    (quadraui#3353/#3374) for a leaf that is title-bar content rather
+    than an ordinary in-window one: it carves `Backend::
+    titlebar_control_inset` out of that leaf's own leading edge before
+    resolving/painting it, so nothing it paints lands under
+    backend-drawn window controls (AppKit's traffic lights, say). A
+    plain wire-dict sibling key, not a different node kind, so this
+    only ever needs to patch `node`'s own `build` closure -- every other
+    field (`id`, `callbacks`, `children`, `layout`) carries over
+    unchanged via `dataclasses.replace`, exactly the way `node` itself
+    would resolve with no wrapping at all. A no-op in effect on every
+    backend whose own `titlebar_control_inset` is the empty rect (every
+    backend but a `client_side_titlebar` macOS window, see
+    `FileManager.native_titlebar_search`'s own doc) -- this only ever
+    gets called once that flag is already on, so the engine-level no-op
+    is academic here, not load-bearing."""
+    inner_build = node.build
+
+    def build(node_id: str, children: dict) -> dict:
+        wire = inner_build(node_id, children)
+        wire["title_bar"] = True
+        return wire
+
+    return dataclasses.replace(node, build=build)
+
+
+def title_bar_search_leaf(fm) -> Node:
+    """The search field alone (#219), carved out of the active tab's own
+    `address_bar` (that function's own doc, and `address_bar_segments`'
+    -- both drop it from their usual place whenever `fm.
+    native_titlebar_search` is set) and placed in the real title-bar
+    band via `_as_title_bar_content` instead. One leaf for the whole
+    window, not one per tab: there is only one real title bar, so
+    switching tabs changes which folder's query this shows the same way
+    switching tabs already changes which folder's breadcrumbs/grid show,
+    with no separate per-tab state of its own to carry. Reuses
+    `_search_field_segment`'s own live-query/placeholder/edit-caret
+    rendering and `SEARCH_FIELD_ACTION`'s own click-to-start-search
+    behavior -- the search tab's scope toggle (This Mac | folder) stays
+    in the row below regardless, since only the field itself is
+    Finder's own title-bar content, not the scope picker beside it."""
+    folder = fm.cursor
+
+    def on_segment_click(clicked_id: str) -> None:
+        if clicked_id == SEARCH_FIELD_ACTION and fm.edit_mode is None:
+            fm._start_search()
+        fm._after_event()
+
+    leaf = StatusBar(
+        [],
+        [_search_field_segment(fm, folder)],
+        id="fm:titlebar:search",
+        on_segment_click=on_segment_click,
+        size="content",
+    )
+    return _as_title_bar_content(leaf)
+
+
 def _search_field_segment(fm, folder) -> dict:
     """Finder's always-visible toolbar search field, at the right end of
     every tab's address bar (#56). A clickable status-bar segment rather
@@ -696,10 +762,17 @@ def address_bar_segments(fm, folder, index: int | None = None) -> dict:
     directly to check the breadcrumb chain without going through a live
     render; `_breadcrumb_crumbs` is what the real `Breadcrumbs` render
     path uses. Only the active tab's crumbs are live; the others aren't
-    on screen."""
+    on screen.
+
+    `right_segments` omits the search field entirely once `fm.
+    native_titlebar_search` is set (#219) -- `chrome.
+    title_bar_search_leaf` paints it in the real title-bar band instead,
+    and showing it in both places at once would be the one thing this
+    bar and the title bar genuinely duplicate."""
     if index is None:
         index = fm.active_tab
     nav = _nav_segments(fm, index)
+    right_segments = [] if fm.native_titlebar_search else [_search_field_segment(fm, folder)]
     search = _search_of(folder)
     if search is not None:
         scopes = [(SEARCH_SCOPE_FOLDER, f'"{fm._folder_label(search.root)}"')]
@@ -719,7 +792,7 @@ def address_bar_segments(fm, folder, index: int | None = None) -> dict:
                     action_id=None if active else f"{SEARCH_SCOPE_ACTION_PREFIX}{scope}",
                 )
             )
-        return {"left_segments": nav + segments, "right_segments": [_search_field_segment(fm, folder)]}
+        return {"left_segments": nav + segments, "right_segments": right_segments}
     chain = _folder_chain(folder)
     segments = []
     for depth, crumb in enumerate(chain):
@@ -734,7 +807,7 @@ def address_bar_segments(fm, folder, index: int | None = None) -> dict:
                 action_id=None if last else f"{CRUMB_ACTION_PREFIX}{depth}",
             )
         )
-    return {"left_segments": nav + segments, "right_segments": [_search_field_segment(fm, folder)]}
+    return {"left_segments": nav + segments, "right_segments": right_segments}
 
 
 def _goto_field_leaf(fm, index: int) -> Node:
@@ -824,7 +897,19 @@ def address_bar(fm, index: int, folder) -> Node:
     no room for. Finder's own equivalent view drops the breadcrumb path
     because its search field already lives in the title bar and crumb
     navigation is a secondary gesture there; this app keeps the row
-    regardless, since those three affordances have nowhere else to go."""
+    regardless, since those three affordances have nowhere else to go --
+    true now that #219 actually moves the field (quadraui#3353/#3374
+    unblocked #185's own deferred half), not just when that move was
+    still blocked upstream.
+
+    `fm.native_titlebar_search` (#219) drops the trailing search-field
+    `StatusBar` from the plain-folder-tab `Row` below, and
+    `address_bar_segments` drops it from a search tab's own
+    `right_segments` the same way -- `chrome.title_bar_search_leaf`
+    paints the one, window-wide field `_render` places beside the menu
+    bar instead. Unset (the TUI's permanent state, and every other
+    backend's too -- that flag's own doc), this function's own shape is
+    unchanged from before #219."""
     if fm.edit_mode == "goto":
         return _goto_field_leaf(fm, index)
     search = _search_of(folder)
@@ -870,7 +955,7 @@ def address_bar(fm, index: int, folder) -> Node:
         _on_nav_click(fm, clicked_id)
         fm._after_event()
 
-    return Row(
+    children = [
         StatusBar(
             _nav_segments(fm, index),
             [],
@@ -886,14 +971,18 @@ def address_bar(fm, index: int, folder) -> Node:
             on_crumb_menu=on_crumb_menu,
             size="1fr",
         ),
-        StatusBar(
-            [],
-            [_search_field_segment(fm, folder)],
-            id=f"fm:addr:{index}:search",
-            on_segment_click=on_search_click,
-            size="content",
-        ),
-    )
+    ]
+    if not fm.native_titlebar_search:
+        children.append(
+            StatusBar(
+                [],
+                [_search_field_segment(fm, folder)],
+                id=f"fm:addr:{index}:search",
+                on_segment_click=on_search_click,
+                size="content",
+            )
+        )
+    return Row(*children)
 
 
 # --- chrome: status bar + its filter/rename stand-in --------------------------

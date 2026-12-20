@@ -221,7 +221,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
-from quadraui.app import App, Column, Split
+from quadraui.app import App, Column, Row, Split
 
 # Unused directly in this module's own code since hot reload moved onto
 # `self.app` (`quadraui.app.App` claims the wake itself -- `_handle`'s own
@@ -1037,6 +1037,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `icon_cache.icon_for` and `icon_cache.thumbnail_for` -- see
         # `icons.py`'s own module doc. `FileManager` never sets this itself.
         self.native_icons = False
+        # Opt-in, same story again (#219): `True` only where
+        # `_NATIVE_BACKEND == "macos"` -- the only backend whose own
+        # `titlebar_control_inset()` is ever non-empty, and only once
+        # `run_native(client_side_titlebar=True)` has actually asked for a
+        # transparent title bar (`cli.py`'s own `__main__`, right beside
+        # `native_window_chrome`). `_render` reads it to carve the active
+        # tab's search field out of the per-tab address bar and place it
+        # in the title-bar band instead (`chrome.title_bar_search_leaf`),
+        # wrapped in the sibling `"title_bar": true` leaf key the generic
+        # App engine added for exactly this (quadraui#3353/#3374). A no-op
+        # on every other backend, TUI included, whose own
+        # `titlebar_control_inset()` always reports the empty rect --
+        # `FileManager` never sets this itself.
+        self.native_titlebar_search = False
         # Opt-in: whether there is a real terminal or window to title. The
         # TUI backend's `set_title` writes an OSC 0/2 escape straight to
         # stdout, so a headless run (Python driving `step`, the test suite,
@@ -5231,8 +5245,27 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             fm=self,
             on_activate=self._menu_bar_activate,
         )
-        _set_fixed_size(menu_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
-        return Column(menu_leaf, outer, gap=0.0)
+        # #219: `native_titlebar_search` pulls the active tab's search
+        # field out of its own per-tab address bar (`chrome.address_bar`
+        # drops it there whenever this is set -- its own doc) and sits it
+        # beside the menu bar instead, each a `Row` child -- the one
+        # leading row every tab's content shares, same as the title bar
+        # itself is one-per-window rather than one-per-tab. `Row` doesn't
+        # carve `titlebar_control_inset` by itself; `title_bar_search_leaf`
+        # already wrapped its own leaf in the sibling `"title_bar": true`
+        # key the generic App engine reads for that (quadraui#3353/#3374).
+        # `menu_leaf`'s own default `size="content"` (`MenuBar`'s own doc)
+        # means its natural (narrow) label width once nested in a `Row`
+        # rather than the `Column` it was sized for below -- overridden to
+        # an equal share so the content-sized search leaf still hugs the
+        # row's trailing edge instead of leaving a gap between the two.
+        if self.native_titlebar_search:
+            menu_leaf.layout["size"] = {"Weight": 1.0}
+            top_leaf = Row(menu_leaf, chrome.title_bar_search_leaf(self))
+        else:
+            top_leaf = menu_leaf
+        _set_fixed_size(top_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+        return Column(top_leaf, outer, gap=0.0)
 
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for

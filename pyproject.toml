@@ -60,6 +60,13 @@ classifiers = [
 # `tests/test_preview_thumbnail_tui.py` uses it to black-box the TUI image
 # preview's real-pixel path headlessly, no real Kitty/Ghostty terminal
 # needed.
+# No bump was needed for #219: this pin already carries `QuiApp.
+# titlebar_control_inset()`/`run_native(client_side_titlebar=...)`
+# (quadraui#3352/#3371) and a render callback's leaf-dict `"title_bar":
+# true` key (quadraui#3353/#3374) -- both merged to `develop` well before
+# this pin's own 0.21.0 release (2026-12-19) -- so `views/chrome.py`'s
+# `title_bar_search_leaf` and `cli.py`'s `client_side_titlebar=` wiring
+# need nothing upstream this app doesn't already have installed.
 dependencies = [
     "quadraui==0.21.0",
 ]
