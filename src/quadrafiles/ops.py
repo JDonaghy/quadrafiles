@@ -598,6 +598,14 @@ def _run_in_terminal(actions, argv: list[str]) -> bool:
     return True
 
 
+# Open With's own synthetic handler id (#99) for the `$EDITOR`/`$PAGER` TUI
+# stand-in `overlays.open_with_menu_items` appends to a `--tui` session's own
+# submenu -- never a real `list_handlers` entry (those are always real OS
+# handler-app ids straight off `xdg-mime`/`gio`), so `_open_with_handler` can
+# tell the two apart on a click without guessing from shape.
+OPEN_WITH_EDITOR_ID = "$EDITOR"
+
+
 # `_open_selected_file`'s own text/binary sniff: a NUL byte or
 # invalid UTF-8 in the first few KB marks it binary -- the same quick
 # heuristic `views.details._looks_binary` uses for the preview pane, kept
@@ -668,6 +676,48 @@ class _OpsMixin:
             self.message = f"{node.name} is no longer there"
             return
         self.actions.reveal_in_file_manager(str(node.path))
+
+    def _list_open_with_handlers(self, node: Node) -> list[dict]:
+        """Open With ▸'s own handler list (#99): the OS's registered apps
+        for `node`'s file type, default first -- `self.actions.list_
+        handlers` (quadraui#3554), the same data a real "Other…" picker
+        would offer. Real only on freedesktop.org-Unix (shells out to
+        `xdg-mime`/`gio`); raises `QuadrauiError` (`InternalError`
+        wrapping `Unsupported`) everywhere else, including a headless
+        `TuiBackend` with neither tool installed -- caught here and
+        treated as "no OS handlers" (an empty list) rather than surfacing
+        a crash out of a context-menu build. This is the TUI degradation
+        this issue's own doc calls out: a desktop host's TUI session
+        still lists real handlers through this same shell-out; an SSH
+        session with neither tool installed falls through to this empty
+        list, and `overlays.open_with_menu_items` is what appends the
+        `$EDITOR` entry (`OPEN_WITH_EDITOR_ID`) on top of whatever this
+        returns."""
+        if not node.path.exists():
+            return []
+        try:
+            return list(self.actions.list_handlers(str(node.path)))
+        except QuadrauiError:
+            return []
+
+    def _open_with_handler(self, node: Node, handler_id: str) -> None:
+        """Open With ▸'s own per-handler click (#99): `handler_id` is
+        either a real app id `_list_open_with_handlers` just listed, or
+        `OPEN_WITH_EDITOR_ID` (`overlays.open_with_menu_items`'s own
+        `--tui`-only extra entry) -- that one routes to `_open_in_editor`
+        instead of `self.actions.open_with`, since there is no real OS
+        handler app behind it, just this app's own `$EDITOR`/`$PAGER`
+        subshell stand-in (#92). A real handler id goes straight to
+        `self.actions.open_with` (quadraui#3554) -- `open_path`'s write
+        side restricted to one specific handler instead of whichever the
+        OS would pick by default."""
+        if handler_id == OPEN_WITH_EDITOR_ID:
+            self._open_in_editor(node)
+            return
+        if not node.path.exists():
+            self.message = f"{node.name} is no longer there"
+            return
+        self.actions.open_with(str(node.path), handler_id)
 
     def _show_package_contents(self, node: Node) -> None:
         """Show Package Contents (#100): navigates *into* `node`'s own
