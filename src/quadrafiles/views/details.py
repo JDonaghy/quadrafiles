@@ -1858,6 +1858,10 @@ def _list_leaf(
         fm._on_row_context_menu_requested(node_id, position)
         fm._after_event()
 
+    def on_header_context_menu(col: int, position: dict) -> None:
+        fm._on_header_context_menu_requested(col, position)
+        fm._after_event()
+
     def on_selection(ids: list[str]) -> None:
         # `TreeTableController`'s own `SelectionSet` carries `ids` directly
         # -- resolved here through this table's own `by_id`, at any depth,
@@ -1915,6 +1919,7 @@ def _list_leaf(
         on_header_click=on_header_click,
         on_selection=on_selection,
         on_context_menu=on_context_menu,
+        on_header_context_menu=on_header_context_menu,
         on_column_resized=on_column_resized,
         on_rows_requested=on_rows_requested,
     )

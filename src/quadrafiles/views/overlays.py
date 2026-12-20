@@ -343,14 +343,15 @@ def column_menu_items(fm) -> list[dict]:
     flips that column's visibility through `FileManager._on_menu_item`'s
     `"column:<id>"` branch (`_toggle_column_visibility`) -- the same id
     `views.chrome._menu_bar`'s own "Show View Options" submenu uses, so
-    the two can never disagree on what's checked. This is the nearest
-    thing to a real column-header right-click this app can offer until
-    quadrauiJDonaghy/quadraui#3101 lands (a header click/drag has no
-    per-column hit-test to open a menu *at* yet) -- reachable instead from
-    the background context menu (`background_context_menu_items`, right-
-    click on empty space) and the View menu bar, same "menu instead of a
-    direct click" degradation `sort_by_menu_items`'s own doc already
-    describes for Sort By."""
+    the two can never disagree on what's checked. The exact same list
+    also opens from a real right-click directly on the column-header
+    strip itself (`FileManager._on_header_context_menu_requested`), and
+    from the background context menu (`background_context_menu_items`,
+    right-click on empty space) and the View menu bar's "Show View
+    Options" submenu, same "menu instead of a direct click" degradation
+    `sort_by_menu_items`'s own doc already describes for Sort By -- all
+    three routes build this one list, so they can never disagree on
+    what's checked."""
     hidden = _hidden_columns_for(fm)
     return [
         {"id": f"column:{col_id}", "label": _styled_text(title), "checked": col_id not in hidden}
@@ -389,11 +390,11 @@ def background_context_menu_items(fm, folder: Node) -> list[dict]:
     single-row menu either) -- "New Document" (#100) is `new_document_
     menu_items`'s own submenu. "Sort By"/"View"/"Columns" are reachable
     here as submenus for a user who hasn't found the column headers or the
-    menu bar -- "Columns" (#207) is this app's own stand-in for a real
-    column-header right-click (`column_menu_items`'s own doc on why there
-    is no direct one yet). "Show Hidden" mirrors the View menu's own
-    toggle (`checked` on `fm.show_hidden`). "Get Info" targets `folder`
-    itself, same as the menu bar's own Get Info with nothing selected."""
+    menu bar -- "Columns" (#207) offers the same list a real column-header
+    right-click also opens (`column_menu_items`'s own doc). "Show Hidden"
+    mirrors the View menu's own toggle (`checked` on `fm.show_hidden`).
+    "Get Info" targets `folder` itself, same as the menu bar's own Get
+    Info with nothing selected."""
     items = [
         {"id": "new_folder", "label": _styled_text("New Folder")},
         {"id": "new_document", "label": _styled_text("New Document"), "submenu": new_document_menu_items()},
