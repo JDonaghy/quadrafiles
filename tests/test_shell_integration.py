@@ -17,9 +17,20 @@ monkeypatch it straight onto the per-test `_NoDesktopActions` wrapper
 does support it. `test_open_in_editor_without_quadraui_support_shows_a_
 message_not_a_crash` covers today's actual fallback, against the real
 installed `quadraui`, whose headless backend has the method but can't
-run it."""
+run it.
+
+The context menu's own "Open in Editor" item (`overlays.context_menu_
+items`) runs `_open_in_editor` directly, file rows only -- a folder never
+gets the item at all. `_open_selected_file` (Enter/double-click/the
+context menu's own "Open") routes a text file to `_open_in_editor` instead
+of `_open_with_os` whenever `FileManager._gui_session is False` (the real
+`--tui` session's own default); anything else -- a binary file, or a
+session that never set `_gui_session` to `False` at all (every other test
+in this suite, `--dump`, `--native`) -- keeps going through `_open_with_os`,
+unchanged."""
 
 from conftest import activate_child as _activate_child
+from conftest import pointer
 
 from quadrafiles import FileManager, cli
 from quadrafiles.app import ENTER_KEY, _key_event
@@ -89,7 +100,7 @@ def test_open_in_terminal_runs_a_subshell_through_run_in_terminal(sample_tree, m
     fm.actions.run_in_terminal = calls.append
     _open_root_tab(fm)
 
-    fm.step(_accel("fm:accel:open_in_terminal"))
+    fm.step(_accel("fm:accel:open_in_terminal_tui"))
 
     assert calls == [["/bin/zsh"]]
 
@@ -105,11 +116,106 @@ def test_open_in_terminal_on_native_spawns_the_os_terminal_app_instead(sample_tr
     fm._gui_session = True  # cli.py's own --native branch sets this
     _open_root_tab(fm)
 
-    fm.step(_accel("fm:accel:open_in_terminal"))
+    fm.step(_accel("fm:accel:open_in_terminal_win_linux"))
 
     assert len(calls) == 1
     argv, kwargs = calls[0]
     assert kwargs["cwd"] == str(sample_tree)
+
+
+def test_open_in_editor_in_context_menu_for_a_file(sample_tree, h):
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+
+    pointer(ui, "readme.txt", button="Right")
+
+    assert "Open in Editor" in ui.screen()
+
+
+def test_open_in_editor_not_offered_in_context_menu_for_a_folder(sample_tree, h):
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+
+    pointer(ui, "alpha", button="Right")
+
+    assert "Open in Editor" not in ui.screen()
+
+
+def test_open_in_editor_context_menu_item_runs_the_editor(sample_tree, h, monkeypatch):
+    monkeypatch.setenv("EDITOR", "myeditor")
+    calls = []
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm.actions.run_in_terminal = calls.append
+    _open_root_tab(fm)
+
+    pointer(ui, "readme.txt", button="Right")
+    fm.step({"ContextMenuItemActivated": "open_in_editor"})
+
+    assert calls == [["myeditor", str(sample_tree / "readme.txt")]]
+
+
+def test_open_in_editor_on_a_folder_shows_a_message_not_a_pager_error(sample_tree, h, monkeypatch):
+    monkeypatch.setenv("PAGER", "less")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+    pointer(ui, "alpha")  # a plain left click: selects it, same as `_delete_candidate` reads
+
+    fm.step(_accel("fm:accel:open_in_editor"))
+
+    assert "folder" in fm.message
+    assert "Open in Editor only opens files" in fm.message
+
+
+def test_no_gui_session_open_on_a_text_file_uses_the_editor(sample_tree, h, monkeypatch):
+    # `_open_selected_file`'s own no-GUI-session default, reached through
+    # the context menu's "Open" item -- same dispatch path a real
+    # `ContextMenuItemActivated` event takes (`_on_menu_item`'s `"open"`
+    # branch).
+    monkeypatch.setenv("EDITOR", "myeditor")
+    calls = []
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm.actions.run_in_terminal = calls.append
+    fm._gui_session = False  # cli.py's own --tui branch sets this
+    _open_root_tab(fm)
+
+    pointer(ui, "readme.txt", button="Right")
+    fm.step({"ContextMenuItemActivated": "open"})
+
+    assert calls == [["myeditor", str(sample_tree / "readme.txt")]]
+    assert fm.actions.opened == [], "a no-GUI session must not hand a text file to open_path"
+
+
+def test_no_gui_session_open_on_a_binary_file_still_uses_open_path(sample_tree, h):
+    (sample_tree / "data.bin").write_bytes(b"\x00\x01binary\xff")
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    fm._gui_session = False  # cli.py's own --tui branch sets this
+    _open_root_tab(fm)
+
+    pointer(ui, "data.bin", button="Right")
+    fm.step({"ContextMenuItemActivated": "open"})
+
+    assert fm.actions.opened == [str(sample_tree / "data.bin")]
+
+
+def test_gui_session_unset_open_on_a_text_file_still_uses_open_path(sample_tree, h):
+    # Every other test in this suite leaves `_gui_session` at its default
+    # (`None`, set by `FileManager.__init__`) -- only `cli.py`'s own
+    # `--tui` branch ever sets it to `False`, so a direct construction like
+    # this one keeps today's `_open_with_os` default, unchanged.
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+
+    pointer(ui, "readme.txt", button="Right")
+    fm.step({"ContextMenuItemActivated": "open"})
+
+    assert fm.actions.opened == [str(sample_tree / "readme.txt")]
 
 
 def test_choosedir_writes_the_last_folder_on_quit(sample_tree, tmp_path):

@@ -500,6 +500,32 @@ def _run_in_terminal(actions, argv: list[str]) -> bool:
     return True
 
 
+# `_open_selected_file`'s own text/binary sniff: a NUL byte or
+# invalid UTF-8 in the first few KB marks it binary -- the same quick
+# heuristic `views.details._looks_binary` uses for the preview pane, kept
+# as its own small read here rather than imported, so this module (plain
+# file ops) doesn't pick up a dependency on the view layer for one check.
+_TEXT_SNIFF_BYTES = 8192
+
+
+def _looks_like_text_file(path: Path) -> bool:
+    """Best-effort: `False` (not text, so `_open_selected_file` falls back
+    to `_open_with_os`) on any read error too -- a vanished/unreadable
+    path is `_open_with_os`'s own problem to report, not this sniff's."""
+    try:
+        with path.open("rb") as f:
+            sample = f.read(_TEXT_SNIFF_BYTES)
+    except OSError:
+        return False
+    if b"\x00" in sample:
+        return False
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 class _OpsMixin:
     """`FileManager`'s file-action methods -- see the module doc above.
 
@@ -515,6 +541,22 @@ class _OpsMixin:
             self.message = f"{node.name} is no longer there"
             return
         self.actions.open_path(str(node.path))
+
+    def _open_selected_file(self, node: Node) -> None:
+        """Enter/double-click/the context menu's "Open" on a file: on a
+        real `--tui` session (`self._gui_session is False`, the one
+        `cli.main` ever sets explicitly -- see `app.py`'s own `__init__`
+        doc) there is no desktop for `_open_with_os`'s `open_path` to
+        reach over SSH/headless Linux, so a text file (`_looks_like_text_
+        file`) opens in `$EDITOR`/`$PAGER` instead, the same `_open_in_
+        editor` the `Ctrl+Alt+E` accelerator and the context menu's own
+        "Open in Editor" item already run. Anything else -- a binary
+        file, a `--native`/direct-construction session (`_gui_session`
+        `True`/`None`) -- still goes to `_open_with_os`."""
+        if self._gui_session is False and _looks_like_text_file(node.path):
+            self._open_in_editor(node)
+            return
+        self._open_with_os(node)
 
     def _reveal_in_os(self, node: Node) -> None:
         """Show `node` in the desktop's own file manager."""
@@ -547,9 +589,15 @@ class _OpsMixin:
         """TUI stand-in for `_open_with_os`'s GUI default-app Open (#92):
         suspends the terminal, runs `$EDITOR` (falling back to `$PAGER`)
         on `node`, then restores and refreshes -- for a host with no GUI
-        session to hand `open_path` to (over SSH, headless Linux)."""
+        session to hand `open_path` to (over SSH, headless Linux). Files
+        only: `$PAGER`'s own default (`less`, `more`) just prints "Is a
+        directory" and exits the moment `run_in_terminal` hands it one, so
+        a folder gets a message instead of a flash of that error."""
         if node is None:
             self.message = "select something to open"
+            return
+        if node.is_dir:
+            self.message = f"{node.name} is a folder -- Open in Editor only opens files"
             return
         if not node.path.exists():
             self.message = f"{node.name} is no longer there"
@@ -576,7 +624,7 @@ class _OpsMixin:
         branch), which is a separate OS window and never needs this app's
         screen back at all."""
         folder = self.cursor.path
-        if getattr(self, "_gui_session", False):
+        if self._gui_session:
             self._open_terminal_app(folder)
             return
         shell = os.environ.get("SHELL") or "/bin/sh"
