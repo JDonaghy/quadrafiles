@@ -23,10 +23,10 @@ engine focus to nothing at all while `view_mode` is "gallery"
 (`_NO_FOCUS_ID`, the same "let `_on_key` see a plain `KeyPressed`" trick
 `edit_mode` already relies on) so every key reaches that handler.
 
-Thumbnails reuse `details.preview_leaf`'s own raster-image branch: any
-raster MIME type (`details._RASTER_IMAGE_EXCLUDED_MIME`'s exclusions
-aside) gets a real `Image` leaf, decoded by the engine straight from the
-file's own bytes; everything else (folders, non-raster files) falls back
+Thumbnails reuse `details.preview_leaf`'s own raster-image test
+(`icons.is_raster_image`): any raster MIME type it covers gets a real
+`Image` leaf, decoded by the engine straight from the file's own bytes;
+everything else (folders, non-raster files) falls back
 to the same per-type codicon `details._codicon_glyph` already picks for
 the details grid. The `Image` widget's own contract
 (`quadraui.wire.Image.fallback_text`'s doc) is what gives this the TUI
@@ -42,11 +42,10 @@ mixins, to avoid a cycle back into `app.py`."""
 
 from __future__ import annotations
 
-import mimetypes
-
 from quadraui.app import Column, Image, Node, Row, Scroll, Text
 
 from ..fs import Node as FsNode
+from ..icons import is_raster_image
 from . import chrome, details
 from .columns import _fixed_col_width_px
 
@@ -110,11 +109,7 @@ def _thumb_tile(
     (`DataTable`/`List`) gets from the engine's own theme."""
     widget_id = f"{_THUMB_ID_PREFIX}{tab}:{index}"
     glyph = details._codicon_glyph(node)
-    mime, _encoding = mimetypes.guess_type(node.name)
-    is_raster = (
-        not node.is_dir and mime is not None and mime.startswith("image/") and mime not in details._RASTER_IMAGE_EXCLUDED_MIME
-    )
-    if is_raster:
+    if is_raster_image(node):
         media = Image(str(node.path), id=widget_id, fit="Contain", fallback_text=glyph, size={"Fixed": image_px})
     else:
         media = Text(glyph, id=widget_id, size={"Fixed": image_px})

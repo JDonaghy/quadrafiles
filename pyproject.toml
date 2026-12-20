@@ -45,12 +45,15 @@ classifiers = [
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
 # built from source with the `gtk` feature).
-# Still pinned short of #94 (real OS file icons/thumbnails): 0.19.0 added
-# the `icon_for_path`/`thumbnail_for_path` seam (quadraui#3400), but every
-# in-tree backend still returns Unsupported from it -- the actual
-# GTK/macOS/Windows wiring is quadraui#3103, still open -- so
-# `src/quadrafiles/icons.py`'s `hasattr` probe would find the method now
-# but get nothing usable back; #94 stays blocked on #3103, not on this pin.
+# Real OS file icons/thumbnails: this pin already carries the
+# `icon_for_path`/`thumbnail_for_path` seam (added in 0.19.0), but every
+# in-tree backend still returns Unsupported from it as of this pin, the
+# latest release on PyPI -- the actual GTK icon-theme/macOS
+# `NSWorkspace`/Windows `SHGetFileInfo` wiring behind it is separate,
+# still-open follow-on work upstream, so `src/quadrafiles/icons.py`'s
+# `getattr` probe finds the method but gets nothing usable back. A bump
+# alone cannot close that gap; it needs a release with real backend
+# implementations behind the seam.
 dependencies = [
     "quadraui==0.21.0",
 ]
