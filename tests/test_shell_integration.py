@@ -17,7 +17,11 @@ monkeypatch it straight onto the per-test `_NoDesktopActions` wrapper
 does support it. `test_open_in_editor_without_quadraui_support_shows_a_
 message_not_a_crash` covers today's actual fallback, against the real
 installed `quadraui`, whose headless backend has the method but can't
-run it.
+run it. `test_open_in_editor_refreshes_after_the_real_edit_not_before`
+covers the other half of that same deferred timing: `run_in_terminal`
+only *queues* the real suspend-and-run, so `_open_in_editor`/`_open_in_
+terminal` can't refresh the folder listing right where they call it --
+`FileManager.step`'s own doc has the full story.
 
 The context menu's own "Open in Editor" item (`overlays.context_menu_
 items`) runs `_open_in_editor` directly, file rows only -- a folder never
@@ -78,6 +82,43 @@ def test_open_in_editor_runs_editor_through_run_in_terminal(sample_tree, monkeyp
 
     assert calls == [["myeditor", "--flag", str(sample_tree / "readme.txt")]]
     assert "readme.txt" in fm.app.screen()  # kept rendering, no crash
+
+
+def test_open_in_editor_refreshes_after_the_real_edit_not_before(sample_tree, monkeypatch):
+    """`run_in_terminal` is deferred (`ops.py`'s own module comment): the
+    real editor doesn't actually run until the `self.app.step()` call that
+    queued it finishes draining, well after the handler that called
+    `_run_in_terminal` has already returned. A plain synchronous stub (`fm.
+    actions.run_in_terminal = calls.append`, every other test here) can't
+    tell "refreshed too early" from "refreshed at the right time" apart --
+    neither ever changes anything on disk for `_refresh()` to see either
+    way. This one has the stubbed `run_in_terminal` do nothing (same as a
+    real queuing call, which only returns, never runs anything), and wraps
+    `fm.app.step` itself to write the file `$EDITOR` would have, exactly
+    once the real `step()` call underneath returns -- the same moment the
+    real backend's own drain would have finished running the editor. A
+    `_refresh()` called synchronously inside the handler (before that
+    wrapped `step()` call even returns) misses the new file; one deferred
+    until `FileManager.step` sees it done (this issue's fix) does not."""
+    monkeypatch.setenv("EDITOR", "myeditor")
+    written = sample_tree / "written-by-editor.txt"
+    fm = FileManager(sample_tree)
+    fm.actions.run_in_terminal = lambda argv: None  # queues; never runs anything itself
+    _open_root_tab(fm)
+    _activate_child(fm, "readme.txt")
+
+    real_step = fm.app.step
+
+    def step_then_run_the_real_editor():
+        result = real_step()
+        written.write_text("saved by $EDITOR")
+        return result
+
+    monkeypatch.setattr(fm.app, "step", step_then_run_the_real_editor)
+
+    fm.step(_accel("fm:accel:open_in_editor"))
+
+    assert "written-by-editor.txt" in fm.app.screen()
 
 
 def test_open_in_editor_without_quadraui_support_shows_a_message_not_a_crash(sample_tree, monkeypatch):

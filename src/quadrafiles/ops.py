@@ -502,20 +502,31 @@ def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem
 # keeps the Unsupported default" (0.19.0's own changelog entry) -- the
 # headless testing backend this repo's own black-box suite runs against is
 # one of those "every other backend"s, same as a real native/GUI session
-# would be. So `_run_in_terminal` below still has to probe, just no longer
-# with a plain `hasattr`: it calls through and catches the backend's own
-# `QuadrauiError` (raised at call time, not import time, now that the
-# method always exists), falling back to `self.message` the same way
-# `_open_in_editor`/`_open_in_terminal` always have rather than letting a
-# `QuadrauiError` reach the event pump, where this app has no way to catch
-# it.
+# would be.
+#
+# `actions.run_in_terminal` is deferred, same as every other `self.actions`
+# call this module makes (`open_path`, `move_to_trash`, ...): calling it
+# here only queues the real suspend-terminal-and-run; it never raises --
+# `_run_in_terminal`'s own try/except below is for a plain synchronous stub
+# (a test's `fm.actions.run_in_terminal = calls.append`), not the real
+# backend. The *real* run, and the "Unsupported" `QuadrauiError` an
+# unsupported backend raises for it, both happen later, when whatever
+# drains the deferred-action queue actually gets to it -- `FileManager.
+# step`'s own `except QuadrauiError` catches that and falls back to
+# `self.message` the same way `_open_in_editor`/`_open_in_terminal` always
+# have, since by then the queuing call here has long since returned and
+# there is nothing left here to catch it with. See `step`'s own doc for the
+# full timing, including why `_open_in_editor`/`_open_in_terminal` can't
+# just call `self._refresh()` right after queuing either.
 _NEEDS_TERMINAL_SUSPEND = "This session's quadraui backend can't suspend the terminal"
 
 
 def _run_in_terminal(actions, argv: list[str]) -> bool:
     """Calls `actions.run_in_terminal(argv)` if this build of `quadraui`
-    has it *and* the active backend actually implements it, else returns
-    `False` -- see the module comment above."""
+    has it, else returns `False` -- see the module comment above. Only ever
+    catches `QuadrauiError` from a synchronous stand-in (a test's plain
+    callable); the real backend's own call queues and returns clean every
+    time, raising later (if at all) from `step`'s own drain instead."""
     run = getattr(actions, "run_in_terminal", None)
     if run is None:
         return False
@@ -629,7 +640,14 @@ class _OpsMixin:
         reads `node.is_dir` as `False` (`fs._entry_is_dir`'s own "no
         package extensions" carve-out) but is still a real directory on
         disk, and handing one to `$EDITOR`/`$PAGER` has the same "Is a
-        directory" problem a plain folder does."""
+        directory" problem a plain folder does.
+
+        Queuing `run_in_terminal` doesn't run the editor itself -- see the
+        module comment above -- so this can't call `self._refresh()` here
+        and have it see anything the editor did; it flags
+        `_pending_terminal_refresh` instead, for `FileManager.step` to act
+        on once the real run (and the drain that ran it) is actually
+        done."""
         if node is None:
             self.message = "select something to open"
             return
@@ -651,7 +669,7 @@ class _OpsMixin:
         if not _run_in_terminal(self.actions, [*argv, str(node.path)]):
             self.message = _NEEDS_TERMINAL_SUSPEND
             return
-        self._refresh()
+        self._pending_terminal_refresh = True
 
     def _open_in_terminal(self) -> None:
         """Opens a terminal at the active tab's own folder (#92): a
@@ -659,7 +677,11 @@ class _OpsMixin:
         one, or the desktop's own terminal app on a native/GUI session
         (`self._gui_session`, set by `cli.py`'s own `--native`/`--tui`
         branch), which is a separate OS window and never needs this app's
-        screen back at all."""
+        screen back at all.
+
+        `_pending_terminal_refresh`, not a direct `self._refresh()` call,
+        same reason `_open_in_editor` doesn't call it directly either --
+        see that method's own doc and the module comment above."""
         folder = self.cursor.path
         if self._gui_session:
             self._open_terminal_app(folder)
@@ -668,7 +690,7 @@ class _OpsMixin:
         if not _run_in_terminal(self.actions, [shell]):
             self.message = _NEEDS_TERMINAL_SUSPEND
             return
-        self._refresh()
+        self._pending_terminal_refresh = True
 
     def _open_terminal_app(self, folder: Path) -> None:
         """Native-only half of `_open_in_terminal`: launches the desktop's
