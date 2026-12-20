@@ -1031,11 +1031,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # declare `tray: True`). `FileManager` never sets this itself either.
         self.native_tray = False
         # Opt-in, same story as `native_window_chrome`/`native_tray` above,
-        # for real OS file icons (#94): `True` only where `_NATIVE_BACKEND`
-        # names a backend with a real per-platform icon theme to query
-        # (`"gtk"` / `"macos"` / `"win"`). Gates `icon_cache.icon_for`
-        # only -- a thumbnail needs no such gate, see `icons.py`'s own
-        # module doc. `FileManager` never sets this itself.
+        # for real OS file icons/thumbnails: `True` only where
+        # `_NATIVE_BACKEND` names a backend with a real per-platform icon
+        # theme to query (`"gtk"` / `"macos"` / `"win"`). Gates both
+        # `icon_cache.icon_for` and `icon_cache.thumbnail_for` -- see
+        # `icons.py`'s own module doc. `FileManager` never sets this itself.
         self.native_icons = False
         # Opt-in: whether there is a real terminal or window to title. The
         # TUI backend's `set_title` writes an OSC 0/2 escape straight to
@@ -5324,14 +5324,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `App._dispatch` ran instead, before `_handle` was ever called --
         see the module doc's note on replacing `_dispatch`'s string-
         `action_id` branches with on-node callbacks. Both paths need the
-        same three things done afterward: `_prime_native_chrome` (C13) on
+        same four things done afterward: `_prime_native_chrome` (C13) on
         the very first dispatch of a run that opted into it, a window-title
         resync against wherever the cursor landed (so a breadcrumb click or
         a preview-header close reaches `live_title` the same frame a
-        `_dispatch` navigation would have), and the quit check `_wrap_quit`
-        needs since a terminal has no window-manager close event."""
+        `_dispatch` navigation would have), draining whatever icon/thumbnail
+        cache miss the last render queued (`icon_cache.resolve_pending` --
+        the only place that call into `qui` is safe to make, see
+        `icons.py`'s own module doc), and the quit check `_wrap_quit` needs
+        since a terminal has no window-manager close event."""
         self._prime_native_chrome()
         self._sync_window_title()
+        self.icon_cache.resolve_pending()
         if self._real_run and self._quit_requested:
             raise _Quit
 

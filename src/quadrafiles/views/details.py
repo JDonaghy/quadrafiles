@@ -37,7 +37,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, date_added, ensure_loaded
-from ..icons import image_wire, image_wire_for
+from ..icons import image_wire, image_wire_for, is_raster_image
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..settings import (
     DEFAULT_COLUMN_ORDER,
@@ -951,8 +951,9 @@ def _size_kind_placeholder(node: Node, mime: str | None, byte_count: int | None 
 # fallback placeholder. Every other `image/*` MIME type is a raster guess
 # worth trying -- an unsupported one just shows `fallback_text` instead of
 # painting anything, never raises (verified against both a corrupt file and
-# a missing path).
-_RASTER_IMAGE_EXCLUDED_MIME = {"image/svg+xml"}
+# a missing path). `is_raster_image` (`..icons`) makes this same call for
+# `icon_grid_table`'s own tiles and `gallery.py`'s filmstrip, so the
+# exclusion itself lives there, not as a constant of this module's own.
 
 
 def _with_metadata(rows: list[dict], node: Node, capacity: int) -> list[dict]:
@@ -1048,7 +1049,7 @@ def _image_fallback_text(node: Node, mime: str) -> str:
 
 def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     """The layout-tree leaf for the preview pane. A raster image (any
-    `image/*` MIME type except `image/svg+xml`, see `_RASTER_IMAGE_EXCLUDED_MIME`'s
+    `image/*` MIME type except `image/svg+xml`, see `icons.is_raster_image`'s
     own doc) gets a typed `quadraui.app.Image` node pointed straight at
     the file (JDonaghy/quadraui#3090) -- a real decoded picture on every
     native backend, and, on the TUI, a real picture too when the live
@@ -1070,15 +1071,14 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     gallery's own large preview (`views/gallery.py`) passes a second,
     distinct id so both can be painted in the same frame without a
     duplicate-widget-id collision."""
-    if node is not None and not node.is_dir and node.path.is_file():
+    if node is not None and not node.is_dir and node.path.is_file() and is_raster_image(node):
         mime, _encoding = mimetypes.guess_type(node.name)
-        if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
-            return Image(
-                str(node.path),
-                id=id,
-                fit="Contain",
-                fallback_text=_image_fallback_text(node, mime),
-            )
+        return Image(
+            str(node.path),
+            id=id,
+            fit="Contain",
+            fallback_text=_image_fallback_text(node, mime),
+        )
     return {
         "id": id,
         "text_display": {
@@ -2075,19 +2075,18 @@ def icon_grid_table(
     tile in it. `SelectionSet` still falls through to `FileManager.
     _dispatch`'s own `"IconGrid"` branch for that reason.
 
-    `item["image"]` (#94) paints in place of `item["icon"]` on a GUI
-    backend only -- TUI always paints the codicon, never this, per
+    `item["image"]` paints in place of `item["icon"]` on a GUI backend
+    only -- TUI always paints the codicon, never this, per
     `IconGridItem.image`'s own wire doc -- so it carries, in priority
     order: a direct decode of the file's own bytes for a raster image
     (`icons.image_wire_for`, no backend support needed, same as
-    `gallery.py`'s filmstrip, #129); failing that, `fm.icon_cache.
-    thumbnail_for` (a real OS-cached thumbnail, once a backend
-    implements one -- still `None` on every quadraui pinned so far);
-    failing that, `fm.icon_cache.icon_for` (the real per-platform
-    folder/file icon, still `None` today too) but only with `fm.
-    native_icons` set -- see `icons.py`'s own module doc for why
-    querying it makes no sense without a real native window behind
-    `fm.app.qui`."""
+    `gallery.py`'s filmstrip); failing that, with `fm.native_icons` set,
+    `fm.icon_cache.thumbnail_for` (a real OS-generated thumbnail) and then
+    `fm.icon_cache.icon_for` (the real per-platform folder/file icon) --
+    see `icons.py`'s own module doc for why both need that flag and why
+    neither ever calls into `fm.app.qui` from in here: a cache miss comes
+    back `None` this frame (the existing codicon stays), resolved for the
+    next one by `FileManager._after_event`."""
     items = []
     collisions = _extension_collisions(folder.children or [])
     cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
@@ -2101,9 +2100,9 @@ def icon_grid_table(
         }
         image_id = f"fm:icongrid:{index}:image:{child.path}"
         image = image_wire_for(child, widget_id=image_id, fallback_text=codicon["fallback"])
-        if image is None:
+        if image is None and fm.native_icons:
             source = fm.icon_cache.thumbnail_for(child)
-            if source is None and fm.native_icons:
+            if source is None:
                 source = fm.icon_cache.icon_for(child)
             if source is not None:
                 image = image_wire(source, widget_id=image_id, fallback_text=codicon["fallback"])
