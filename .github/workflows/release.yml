@@ -107,11 +107,31 @@ jobs:
     runs-on: macos-latest
     outputs:
       signing: ${{ steps.build.outputs.signing }}
+    env:
+      # `if:` conditions can't reference `secrets.*` directly (GitHub
+      # Actions rejects the whole workflow file with "Unrecognized
+      # named-value: 'secrets'" if a step's `if:` does) -- mirror the
+      # secret into a job-level env var and gate on that instead.
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check signing secrets are set together
+        # MACOS_SIGNING_IDENTITY and MACOS_CERTIFICATE_P12 are only
+        # meaningful as a pair: the identity names a cert that has to
+        # actually be in the keychain. One without the other means codesign
+        # fails later (identity with no cert) or silently falls back to
+        # ad-hoc (cert with no identity) -- fail loudly here instead.
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          if { [ -n "$MACOS_SIGNING_IDENTITY" ] && [ -z "$MACOS_CERTIFICATE_P12" ]; } \
+              || { [ -z "$MACOS_SIGNING_IDENTITY" ] && [ -n "$MACOS_CERTIFICATE_P12" ]; }; then
+            echo "::error::MACOS_SIGNING_IDENTITY and MACOS_CERTIFICATE_P12 must be set together (got MACOS_SIGNING_IDENTITY=${MACOS_SIGNING_IDENTITY:+set} MACOS_CERTIFICATE_P12=${MACOS_CERTIFICATE_P12:+set})"
+            exit 1
+          fi
       - name: Install quadrafiles + PyInstaller
         run: |
           python -m venv .venv
@@ -119,9 +139,8 @@ jobs:
           .venv/bin/python -m pip install -q .
           .venv/bin/python -m pip install -q 'pyinstaller>=6'
       - name: Import Developer ID certificate
-        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        if: ${{ env.MACOS_CERTIFICATE_P12 != '' }}
         env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
           keychain=build.keychain
@@ -144,7 +163,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           sh scripts/build-macos-app.sh --dmg
-          echo "signing=$(cat dist/SIGNING.txt)" >>"$GITHUB_OUTPUT"
+          echo "signing=$(cat build/SIGNING.txt)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
