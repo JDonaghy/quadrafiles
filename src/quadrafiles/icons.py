@@ -100,15 +100,30 @@ ImageSourceSpec = Any
 _RASTER_IMAGE_EXCLUDED_MIME = {"image/svg+xml"}
 
 
+def raster_image_mime(node: Node) -> str | None:
+    """The guessed MIME type for `node` if it's a file `Image` can decode
+    straight from its own path (any `image/*` MIME type except
+    `_RASTER_IMAGE_EXCLUDED_MIME`), else `None` -- the single
+    `mimetypes.guess_type` call `is_raster_image` and any caller that also
+    needs the MIME type (`views/details.py`'s `preview_leaf`) share, so
+    neither has to call `mimetypes.guess_type` a second time to get back
+    what this already computed."""
+    if node.is_dir:
+        return None
+    mime, _encoding = mimetypes.guess_type(node.name)
+    if mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME:
+        return mime
+    return None
+
+
 def is_raster_image(node: Node) -> bool:
     """Whether `node` is a file `Image` can decode straight from its own
     path (any `image/*` MIME type except `_RASTER_IMAGE_EXCLUDED_MIME`) --
     the same test `gallery.py`'s filmstrip already makes for its own
-    thumbnails."""
-    if node.is_dir:
-        return False
-    mime, _encoding = mimetypes.guess_type(node.name)
-    return mime is not None and mime.startswith("image/") and mime not in _RASTER_IMAGE_EXCLUDED_MIME
+    thumbnails. Callers that also need the MIME type itself (not just the
+    bool) should call `raster_image_mime` directly instead, to avoid
+    re-running `mimetypes.guess_type`."""
+    return raster_image_mime(node) is not None
 
 
 def _image_source_wire(source: ImageSourceSpec) -> dict:

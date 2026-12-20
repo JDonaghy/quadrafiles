@@ -37,7 +37,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, date_added, ensure_loaded
-from ..icons import image_wire, image_wire_for, is_raster_image
+from ..icons import image_wire, image_wire_for, raster_image_mime
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..settings import (
     DEFAULT_COLUMN_ORDER,
@@ -1049,7 +1049,7 @@ def _image_fallback_text(node: Node, mime: str) -> str:
 
 def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     """The layout-tree leaf for the preview pane. A raster image (any
-    `image/*` MIME type except `image/svg+xml`, see `icons.is_raster_image`'s
+    `image/*` MIME type except `image/svg+xml`, see `icons.raster_image_mime`'s
     own doc) gets a typed `quadraui.app.Image` node pointed straight at
     the file (JDonaghy/quadraui#3090) -- a real decoded picture on every
     native backend, and, on the TUI, a real picture too when the live
@@ -1071,8 +1071,8 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
     gallery's own large preview (`views/gallery.py`) passes a second,
     distinct id so both can be painted in the same frame without a
     duplicate-widget-id collision."""
-    if node is not None and not node.is_dir and node.path.is_file() and is_raster_image(node):
-        mime, _encoding = mimetypes.guess_type(node.name)
+    mime = raster_image_mime(node) if node is not None and not node.is_dir and node.path.is_file() else None
+    if mime is not None:
         return Image(
             str(node.path),
             id=id,
