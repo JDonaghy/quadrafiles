@@ -17,11 +17,21 @@ monkeypatch it straight onto the per-test `_NoDesktopActions` wrapper
 does support it. `test_open_in_editor_without_quadraui_support_shows_a_
 message_not_a_crash` covers today's actual fallback, against the real
 installed `quadraui`, whose headless backend has the method but can't
-run it. `test_open_in_editor_refreshes_after_the_real_edit_not_before`
-covers the other half of that same deferred timing: `run_in_terminal`
-only *queues* the real suspend-and-run, so `_open_in_editor`/`_open_in_
-terminal` can't refresh the folder listing right where they call it --
-`FileManager.step`'s own doc has the full story.
+run it. `test_open_in_editor_does_not_refresh_until_the_terminal_refresh_
+wake_is_delivered` and `test_open_in_terminal_does_not_refresh_until_the_
+terminal_refresh_wake_is_delivered` cover the other half of that same
+deferred timing: `run_in_terminal` only *queues* the real suspend-and-run,
+so `_open_in_editor`/`_open_in_terminal` can't refresh the folder listing
+right where they call it -- they post `ops.TERMINAL_REFRESH_WAKE` instead,
+and only `FileManager._handle`'s own branch for it (delivered on the
+*next* dispatch, the same "queue a disk effect, then force one more
+dispatch" shape `_begin_replace`'s own `REPLACE_WAKE` already uses) is
+what actually reloads the folder -- never a typed node's own callback, nor
+anything inside the same dispatch that queued it, which is the whole
+point: a real `run_tui()`/`run_native()` session dispatches every event
+straight through this same fallback or a typed node's own callback, never
+through `FileManager.step` (test/headless-only), so the refresh has to
+land somewhere both paths actually reach.
 
 The context menu's own "Open in Editor" item (`overlays.context_menu_
 items`) runs `_open_in_editor` directly, file rows only -- a folder never
@@ -84,41 +94,67 @@ def test_open_in_editor_runs_editor_through_run_in_terminal(sample_tree, monkeyp
     assert "readme.txt" in fm.app.screen()  # kept rendering, no crash
 
 
-def test_open_in_editor_refreshes_after_the_real_edit_not_before(sample_tree, monkeypatch):
-    """`run_in_terminal` is deferred (`ops.py`'s own module comment): the
-    real editor doesn't actually run until the `self.app.step()` call that
-    queued it finishes draining, well after the handler that called
-    `_run_in_terminal` has already returned. A plain synchronous stub (`fm.
-    actions.run_in_terminal = calls.append`, every other test here) can't
-    tell "refreshed too early" from "refreshed at the right time" apart --
-    neither ever changes anything on disk for `_refresh()` to see either
-    way. This one has the stubbed `run_in_terminal` do nothing (same as a
-    real queuing call, which only returns, never runs anything), and wraps
-    `fm.app.step` itself to write the file `$EDITOR` would have, exactly
-    once the real `step()` call underneath returns -- the same moment the
-    real backend's own drain would have finished running the editor. A
-    `_refresh()` called synchronously inside the handler (before that
-    wrapped `step()` call even returns) misses the new file; one deferred
-    until `FileManager.step` sees it done (this issue's fix) does not."""
+def test_open_in_editor_does_not_refresh_until_the_terminal_refresh_wake_is_delivered(sample_tree, monkeypatch):
+    """A real `run_in_terminal` call only queues the suspend-and-run; the
+    stub below writes the file `$EDITOR` would have from *inside* the
+    queued call itself, so it lands on disk during the same drain a real
+    editor's exit would -- same moment, not simulated by wrapping `step`.
+    `_open_in_editor` posts `ops.TERMINAL_REFRESH_WAKE` right after queuing
+    (not a direct `self._refresh()` call), so the folder listing this app
+    actually renders from must still be stale immediately after that one
+    `fm.step()` call returns -- `_refresh()` reloads it from disk, and
+    nothing in this app's own dispatch has called it yet. Only once a
+    second dispatch delivers the posted wake (`fm.app.step()` with nothing
+    new pushed, the same "pump the pending wake" call `test_file_tasks.
+    py`'s own `REPLACE_WAKE` tests make) does `FileManager._handle`'s own
+    branch for it actually reload -- the new file shows up on screen only
+    then, proving the refresh happens after the real run, not inside the
+    handler that queued it."""
     monkeypatch.setenv("EDITOR", "myeditor")
     written = sample_tree / "written-by-editor.txt"
     fm = FileManager(sample_tree)
-    fm.actions.run_in_terminal = lambda argv: None  # queues; never runs anything itself
+
+    def run_editor_right_now(argv):
+        written.write_text("saved by $EDITOR")  # the real backend's own drain would do this
+
+    fm.actions.run_in_terminal = run_editor_right_now
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
 
-    real_step = fm.app.step
-
-    def step_then_run_the_real_editor():
-        result = real_step()
-        written.write_text("saved by $EDITOR")
-        return result
-
-    monkeypatch.setattr(fm.app, "step", step_then_run_the_real_editor)
-
     fm.step(_accel("fm:accel:open_in_editor"))
 
+    assert written.exists()  # the "editor" really did run already
+    assert "written-by-editor.txt" not in fm.app.screen()  # but the stale listing hasn't been reloaded yet
+
+    fm.app.step()  # delivers the posted TERMINAL_REFRESH_WAKE, nothing new pushed
+
     assert "written-by-editor.txt" in fm.app.screen()
+
+
+def test_open_in_terminal_does_not_refresh_until_the_terminal_refresh_wake_is_delivered(sample_tree, monkeypatch):
+    """Same timing as `_open_in_editor`'s own test above, for the subshell
+    half (#92's `ctrl+alt+s`/`ctrl+alt+grave` chord): a real subshell could
+    have created/deleted/renamed anything in the folder it ran in, so the
+    stub below creates a file from inside the queued call, standing in for
+    whatever the real subshell would have left behind."""
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    created = sample_tree / "made-by-shell.txt"
+    fm = FileManager(sample_tree)
+
+    def run_subshell_right_now(argv):
+        created.write_text("made by the subshell")
+
+    fm.actions.run_in_terminal = run_subshell_right_now
+    _open_root_tab(fm)
+
+    fm.step(_key_press({"Char": "s"}, ctrl=True, alt=True))
+
+    assert created.exists()
+    assert "made-by-shell.txt" not in fm.app.screen()
+
+    fm.app.step()  # delivers the posted TERMINAL_REFRESH_WAKE
+
+    assert "made-by-shell.txt" in fm.app.screen()
 
 
 def test_open_in_editor_without_quadraui_support_shows_a_message_not_a_crash(sample_tree, monkeypatch):
