@@ -21,7 +21,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     # Only for the `Node.search`/`Node.virtual` type hints below --
@@ -455,6 +455,61 @@ def _unique_sibling_name(parent: Node, base: str, suffix: str = "") -> str:
         n += 1
 
 
+def _claim_unique_sibling_path(parent_path: Path, base: str, suffix: str = "") -> Path:
+    """Same numbering as `_unique_sibling_name` (`base+suffix`, `base
+    2+suffix`, ...), but claims the winning name atomically on the real
+    filesystem (`O_CREAT|O_EXCL`) instead of only checking the in-memory
+    model, retrying the next number on `FileExistsError` -- Compress's own
+    counterpart to the race `_copy_entry_to`'s own docstring says #196
+    already fixed for Duplicate/Paste. `_unique_sibling_name` alone would
+    let two overlapping Compress jobs on the same folder both pick
+    "alpha.zip" (neither one is in `parent.children` until its job
+    finishes), or clobber an "alpha.zip" that exists on disk but isn't in
+    the model yet (a stale listing, or a hidden/dotfile entry) -- this
+    closes both, the same way `_copy_entry_to` closes them for a plain
+    file copy. Returns the claimed path, left behind as an existing empty
+    file for the caller to open and overwrite (e.g. `zipfile.ZipFile(path,
+    "w", ...)`)."""
+    name = f"{base}{suffix}"
+    n = 1
+    while True:
+        candidate = parent_path / name
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            n += 1
+            name = f"{base} {n}{suffix}"
+            continue
+        os.close(fd)
+        return candidate
+
+
+def _node_for_new_path(path: Path, parent: Node, *, is_dir: bool | None = None) -> Node:
+    """Builds the `Node` for something just created on disk at `path`,
+    parented under `parent` -- the `size_bytes`/`mtime`/`ctime`/
+    `permissions` construction `_new_document`, `_make_alias`, and
+    `_finish_compress` (#100) would otherwise each repeat. `is_dir`
+    defaults to the real on-disk kind (`_entry_is_dir`, which follows a
+    symlink -- `_make_alias`'s own "a folder alias is still navigable"
+    case); a caller that already knows better (`_finish_compress`'s own
+    "the new archive is always a file") can pass it explicitly instead of
+    paying for another `stat` call. A directory's own `size_bytes` is
+    always `None`, same as every other create-action's own Node -- recursive
+    sizing is Get Info's own job (#210), not computed inline here."""
+    if is_dir is None:
+        is_dir = _entry_is_dir(path)
+    return Node(
+        name=path.name,
+        path=path,
+        is_dir=is_dir,
+        size_bytes=None if is_dir else _safe_size(path),
+        mtime=_safe_mtime(path),
+        ctime=_safe_ctime(path),
+        permissions=_safe_permissions(path),
+        parent=parent,
+    )
+
+
 def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
     """Copy `source`'s file (or, recursively, its whole directory tree) onto
     `new_path` and return the `Node` for it, parented under `parent` --
@@ -801,19 +856,58 @@ def _zip_write_entry(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
         zf.write(path, arcname)
 
 
-def _zip_entries(paths: list[Path], dest: Path) -> None:
-    """Builds `dest`, a zip archive holding every one of `paths` under its
-    own top-level name -- Compress (#100): one selected folder's whole
-    tree, or (a multi-row Compress) each selected item side by side, the
-    same way Finder's own "Archive.zip" bundles a multi-row selection.
-    Runs entirely off the dispatch thread, on `ops._OpsMixin._task_
-    engine`'s own worker thread (`ops._OpsMixin._run_compress_batch`) --
-    no `self.actions`/model touch happens here at all; `ops._OpsMixin.
-    _finish_compress` is what adds the finished archive to the model,
-    once this function (and the `Task` wrapping it) returns."""
-    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in paths:
-            _zip_write_entry(zf, path, path.name)
+def _zip_entries(
+    paths: list[Path],
+    parent_path: Path,
+    base: str,
+    suffix: str = ".zip",
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+    report: Callable[[int, int], None] | None = None,
+) -> Path | None:
+    """Claims a zip archive's name under `parent_path` atomically
+    (`_claim_unique_sibling_path` -- the #100 overwrite/corruption race
+    that function's own doc covers) and fills it with every one of
+    `paths` under its own top-level name -- Compress: one selected
+    folder's whole tree, or (a multi-row Compress) each selected item
+    side by side, the same way Finder's own "Archive.zip" bundles a
+    multi-row selection. Runs entirely off the dispatch thread, on
+    `ops._OpsMixin._task_engine`'s own worker thread (`ops._OpsMixin.
+    _run_compress_batch`) -- no `self.actions`/model touch happens here
+    at all; `ops._OpsMixin._finish_compress` is what adds the finished
+    archive (at the path this function actually claimed, which may have
+    a different number suffix than `base` first guessed) to the model,
+    once this function (and the `Task` wrapping it) returns.
+
+    `should_cancel` (`Task.cancel.is_set`, #198's own Show Tasks Cancel)
+    is checked between top-level entries, same as every other batch job
+    here; `report` (`items_done` out of `len(paths)`) is what lets the
+    Show Tasks overlay's own progress gauge move for this job instead of
+    sitting at "working…" the whole time. Either a cancel or a genuine
+    failure mid-write (a vanished source, a full disk) deletes the
+    partly-written archive rather than leaving a corrupt `name.zip`
+    behind with no model row to ever clean it up -- a cancel returns
+    `None` instead of raising, so `_finish_compress` can tell "nothing to
+    add" apart from a real `task.error`."""
+    dest = _claim_unique_sibling_path(parent_path, base, suffix)
+    try:
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+            for i, path in enumerate(paths):
+                if should_cancel is not None and should_cancel():
+                    dest_incomplete = True
+                    break
+                _zip_write_entry(zf, path, path.name)
+                if report is not None:
+                    report(i + 1, 0)
+            else:
+                dest_incomplete = False
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    if dest_incomplete:
+        dest.unlink(missing_ok=True)
+        return None
+    return dest
 
 
 def build_root(root_path: Path, *, show_hidden: bool = False) -> Node:
