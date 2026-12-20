@@ -44,9 +44,14 @@ classifiers = [
 # migrated command's own label -- and, new in 0.22.0:
 # TreeTableController honoring modifiers on arrow-key navigation
 # (Shift+arrow range-extends the selection, quadraui#3510);
-# `QuiAppActions.list_handlers`/`choose_handler`/`open_with` (quadraui#3554),
-# the "Open With" seam #99 needs; and `testing.Harness` no longer dropping
-# a drag/drop-armed node from its own tree (quadraui#3565).
+# `QuiAppActions.list_handlers`/`open_with` and `QuiApp.choose_handler`
+# (quadraui#3554), the "Open With" seam #99 needs -- `choose_handler` landed
+# as a *blocking* `QuiApp`-only call, not a deferred `QuiAppActions` one like
+# its two siblings, so #99 can list/apply a handler but can't yet wire an
+# "Other…" picker from inside this app's own handler (same "already
+# borrowed" wall every other direct `self.app.qui` call hits from there);
+# and `testing.Harness` no longer dropping a drag/drop-armed node from its
+# own tree (quadraui#3565).
 # Prebuilt wheels:
 # macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
 # glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until

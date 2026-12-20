@@ -4589,6 +4589,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._open_selected_file(node)
         elif item_id == "open_in_editor":
             self._open_in_editor(node)
+        elif item_id.startswith("open_with:"):
+            # `overlays.open_with_menu_items`'s own "Open With" submenu
+            # (#99) -- `handler_id` is either a real `list_handlers` app id
+            # or `ops.OPEN_WITH_EDITOR_ID`, that submenu's own `--tui`-only
+            # `$EDITOR` entry; `_open_with_handler` tells the two apart.
+            self._open_with_handler(node, item_id[len("open_with:") :])
         elif item_id == "open_in_new_tab":
             resolved = self._resolve_result(node)
             if resolved is not None:

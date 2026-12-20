@@ -29,6 +29,7 @@ module's scope for the same "not a per-frame view() builder" reason."""
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from .. import ops
@@ -169,6 +170,43 @@ def tag_menu_items(fm, node: Node) -> list[dict]:
     return tag_items
 
 
+def open_with_menu_items(fm, node: Node) -> list[dict]:
+    """The context menu's "Open With" submenu (#99): one entry per `fm.
+    _list_open_with_handlers(node)`'s own OS handler app, `checked` on
+    whichever is `is_default` -- that list is already default-first
+    (`list_handlers`'s own doc), so this keeps the same order rather than
+    re-sorting it. In a `--tui` session with no desktop (`fm._gui_session
+    is False`, #92's own flag) a non-empty `$EDITOR` gets its own trailing
+    entry too (`ops.OPEN_WITH_EDITOR_ID`), since `ops._OpsMixin._open_in_
+    editor` already treats `$EDITOR` as a real handler for a terminal
+    session with nothing else to ask. This is the TUI degradation the
+    issue's own doc calls out: a desktop host's TUI session still lists
+    the real handlers above it; an SSH session with no `xdg-mime`/`gio`
+    installed is left with just this one entry.
+
+    No "Other…" entry yet: `choose_handler`, the picker upstream's own
+    `list_handlers`/`open_with` doc points "Other…" at, is a *blocking*
+    `QuiApp` call with no `QuiAppActions` deferred counterpart (unlike
+    those two) -- calling it from this app's own handler hits the same
+    "already borrowed" wall every other direct `self.app.qui` call does
+    from there (`app.py`'s module doc; confirmed empirically against a
+    live `App`, not just reasoned about), so there is nowhere safe in
+    this app's own event dispatch to make that call from yet."""
+    items = [
+        {
+            "id": f"open_with:{handler['id']}",
+            "label": _styled_text(str(handler["name"])),
+            "checked": bool(handler.get("is_default")),
+        }
+        for handler in fm._list_open_with_handlers(node)
+    ]
+    if fm._gui_session is False:
+        editor = os.environ.get("EDITOR")
+        if editor:
+            items.append({"id": f"open_with:{ops.OPEN_WITH_EDITOR_ID}", "label": _styled_text(editor)})
+    return items
+
+
 def context_menu_items(fm, node: Node) -> list[dict]:
     """A context menu's items for a single real target `node` -- a right-
     click on a row, or on a row already part of a multi-row selection
@@ -182,8 +220,11 @@ def context_menu_items(fm, node: Node) -> list[dict]:
     the newer items after them and `ops.DELETE_VERB` still last. "Open in
     Editor" sits right after "Open" too, file rows only --
     `ops._OpsMixin._open_in_editor`'s own "files only" rule, since a
-    folder has nothing for `$EDITOR`/`$PAGER` to open. "Tags" (#54) is a
-    submenu right after "Get Info", same adjacency real Finder's own
+    folder has nothing for `$EDITOR`/`$PAGER` to open. "Open With" (#99) is
+    a submenu right after "Open in Editor", file rows only (same reason),
+    and only appears at all once `open_with_menu_items` actually has
+    something to list -- an empty submenu would be a dead end with nothing
+    to click. "Tags" (#54) is a submenu right after "Get Info", same adjacency real Finder's own
     context menu has, and only appears at all while `fm._tags_supported`
     -- hidden on Windows/Linux, same "no equivalent metadata" story
     `_NullTagReader` is for. "Paste" only appears once a copy has
@@ -200,6 +241,9 @@ def context_menu_items(fm, node: Node) -> list[dict]:
         items.append({"id": "open_in_new_tab", "label": _styled_text("Open in New Tab")})
     else:
         items.append({"id": "open_in_editor", "label": _styled_text("Open in Editor")})
+        open_with_items = open_with_menu_items(fm, node)
+        if open_with_items:
+            items.append({"id": "open_with", "label": _styled_text("Open With"), "submenu": open_with_items})
         if _is_package_path(node.path) and node.path.is_dir():
             items.append({"id": "show_package_contents", "label": _styled_text("Show Package Contents")})
     items += [
