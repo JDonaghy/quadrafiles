@@ -219,6 +219,7 @@ def sidebar_leaf(
             if isinstance(entry, Place):
                 target = fm._node_for(entry.path)
         fm._on_rows_dropped(source_id, indices, target, modifiers)
+        fm._after_event()
 
     node = Tree(
         rows,

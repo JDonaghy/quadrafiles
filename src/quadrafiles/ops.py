@@ -1852,7 +1852,7 @@ class _OpsMixin:
         or a now-out-of-range index -- the grid reflowed between the drag
         starting and ending, the same "stale drag" tolerance `_on_column_
         resized`'s own doc describes for a divider drag."""
-        rows = getattr(self, "_drag_rows", {}).get(source_id)
+        rows = self._drag_rows.get(source_id)
         if not rows:
             return []
         return [rows[i] for i in indices if 0 <= i < len(rows)]
