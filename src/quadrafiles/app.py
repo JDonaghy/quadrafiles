@@ -481,6 +481,7 @@ from .views.chrome import (
     MENU_WINDOW_PREV_TAB_ID,
     TAB_BAR_ID,
     TASKS_GAUGE_ACTION,
+    _as_title_bar_content,
     _menu_bar,
 )
 from .views.details import (
@@ -1041,15 +1042,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `_NATIVE_BACKEND == "macos"` -- the only backend whose own
         # `titlebar_control_inset()` is ever non-empty, and only once
         # `run_native(client_side_titlebar=True)` has actually asked for a
-        # transparent title bar (`cli.py`'s own `__main__`, right beside
-        # `native_window_chrome`). `_render` reads it to carve the active
-        # tab's search field out of the per-tab address bar and place it
-        # in the title-bar band instead (`chrome.title_bar_search_leaf`),
-        # wrapped in the sibling `"title_bar": true` leaf key the generic
-        # App engine added for exactly this (quadraui#3353/#3374). A no-op
-        # on every other backend, TUI included, whose own
-        # `titlebar_control_inset()` always reports the empty rect --
-        # `FileManager` never sets this itself.
+        # transparent title bar (`cli.py`/this module's own `__main__`,
+        # right beside `native_window_chrome`). `_render` reads it to
+        # carve the active tab's search field out of the per-tab address
+        # bar and place it beside the menu bar in the title-bar band
+        # instead (`chrome.title_bar_search_leaf`), both leaves wrapped
+        # in the sibling `"title_bar": true` key the generic App engine
+        # added for exactly this (quadraui#3353/#3374) -- the menu bar
+        # sits at the Row's leading edge, under the traffic lights, so
+        # it needs the carve; the search field doesn't, but gets the
+        # same marker for the title-bar-band paint/behavior regardless
+        # (`_render`'s own doc has the detail). A no-op on every other
+        # backend, TUI included, whose own `titlebar_control_inset()`
+        # always reports the empty rect -- `FileManager` never sets
+        # this itself.
         self.native_titlebar_search = False
         # Opt-in: whether there is a real terminal or window to title. The
         # TUI backend's `set_title` writes an OSC 0/2 escape straight to
@@ -5250,10 +5256,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # drops it there whenever this is set -- its own doc) and sits it
         # beside the menu bar instead, each a `Row` child -- the one
         # leading row every tab's content shares, same as the title bar
-        # itself is one-per-window rather than one-per-tab. `Row` doesn't
-        # carve `titlebar_control_inset` by itself; `title_bar_search_leaf`
-        # already wrapped its own leaf in the sibling `"title_bar": true`
-        # key the generic App engine reads for that (quadraui#3353/#3374).
+        # itself is one-per-window rather than one-per-tab. `Row` itself
+        # can't carry the `"title_bar": true` marker -- it's a leaf-only
+        # wire key -- so each leaf that needs the engine's own
+        # `titlebar_control_inset` carve (quadraui#3353/#3374) wraps
+        # itself in it via `_as_title_bar_content`. The carve only ever
+        # lands on a `Row`/window's *leading* edge
+        # (`carve_titlebar_leading_edge`), where AppKit's traffic lights
+        # float once `client_side_titlebar=True` -- `menu_leaf` sits
+        # there, not `title_bar_search_leaf` (trailing edge, carve
+        # always zero), so `menu_leaf` is the one that actually needs
+        # wrapping to keep "File Edit View…" out from under the
+        # traffic lights and clickable. `title_bar_search_leaf` wraps
+        # its own leaf too, for the same title-bar-band paint/behavior
+        # even though its own carve is a no-op.
         # `menu_leaf`'s own default `size="content"` (`MenuBar`'s own doc)
         # means its natural (narrow) label width once nested in a `Row`
         # rather than the `Column` it was sized for below -- overridden to
@@ -5261,7 +5277,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # row's trailing edge instead of leaving a gap between the two.
         if self.native_titlebar_search:
             menu_leaf.layout["size"] = {"Weight": 1.0}
-            top_leaf = Row(menu_leaf, chrome.title_bar_search_leaf(self))
+            top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self))
         else:
             top_leaf = menu_leaf
         _set_fixed_size(top_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
@@ -6017,8 +6033,9 @@ if __name__ == "__main__":
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
         fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:
-            fm.app.run_native(title=fm.window_title)
+            fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)
         except _Quit:
             pass
     else:

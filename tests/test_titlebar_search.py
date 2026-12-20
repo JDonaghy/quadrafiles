@@ -92,6 +92,28 @@ def test_title_bar_search_leaf_wraps_its_wire_dict_in_title_bar_true(sample_tree
     assert wire["status_bar"]["right_segments"]
 
 
+def test_render_wraps_the_leading_row_child_in_title_bar_true(sample_tree):
+    """The engine's own leading-edge carve (`carve_titlebar_leading_edge`)
+    only ever lands on a `Row`'s *first* child -- `Row` itself can't carry
+    the `"title_bar": true` marker, it's a leaf-only wire key -- so
+    `_render` must wrap whichever leaf it places there, not just the
+    trailing search leaf, or a client-side-titlebar window (macOS) paints
+    the in-window menu bar under AppKit's own traffic lights. Pins the
+    leading child of `_render`'s own top-row `Row` (`menu_leaf`) rather
+    than the trailing one (`chrome.title_bar_search_leaf`, already covered
+    by `test_title_bar_search_leaf_wraps_its_wire_dict_in_title_bar_true`
+    above)."""
+    fm = FileManager(sample_tree, width=60, height=20)
+    fm.native_titlebar_search = True
+    fm.app.step()
+
+    top_leaf = fm._render().children["items"][0]
+    leading, trailing = top_leaf.children["items"]
+
+    assert leading.build(leading.id, {})["title_bar"] is True
+    assert trailing.build(trailing.id, {})["title_bar"] is True
+
+
 def test_address_bar_row_drops_the_search_leaf_entirely_when_native_titlebar_search(sample_tree):
     """`chrome.address_bar`'s own `Row` has one fewer child once the flag
     is set -- the search `StatusBar` (`fm:addr:{index}:search`) is not
