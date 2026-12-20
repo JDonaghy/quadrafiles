@@ -3397,6 +3397,32 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._select_detail(row_id)
             self._request_context_menu([node], anchor=anchor)
 
+    def _on_header_context_menu_requested(self, col: int, position: dict) -> None:
+        """A real right-click directly on the column-header strip itself,
+        not a row (`TreeTable`'s own `HeaderContextMenuRequested`, wired
+        through the app-level `on_header_context_menu` kwarg that landed
+        in quadraui 0.21.0 -- #207's own literal acceptance for this,
+        unreachable until then; see `overlays.column_menu_items`'s own
+        doc on the two menu-driven stand-ins this app offered meanwhile).
+
+        Opens the same checkable column-picker menu those two routes
+        already open (`overlays.column_menu_items`) anchored at `position`
+        -- the real pointer cell, same unit `_on_row_context_menu_requested`
+        anchors its own menu with -- instead of the background menu's
+        fixed top-left corner or a menu-bar submenu. `col`, the header
+        cell under the pointer, is unused: this menu lists every optional
+        column regardless of which one was clicked, same as the other two
+        routes into it.
+
+        `self._menu_target` is set the same way `_request_context_menu`'s
+        own "nothing selected" branch sets it (the folder on screen) --
+        `_on_menu_item`'s `target is None` guard would otherwise drop the
+        pick silently; nothing here ever reads it back, since every
+        `"column:<id>"` branch only needs `item_id` itself."""
+        self._menu_target = self._search_root()
+        anchor = (position.get("x", 0.0), position.get("y", 0.0), 1.0, 1.0)
+        self.actions.show_overlay("context_menu", {"items": overlays.column_menu_items(self)}, anchor)
+
     def _open_table_selection_or_cursor(self) -> None:
         """Enter: the real backends route it straight to `DataTable/
         RowActivated` once the table has engine focus (permanent from

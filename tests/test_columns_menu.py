@@ -1,18 +1,20 @@
-"""#207 (slice 3 of #98): wiring for the column-picker menu and menu-driven
-reorder on top of #205's settings model and #206's dynamic grid -- a real
-column-header right-click has no stand-in on the pinned engine yet
-(`quadrauiJDonaghy/quadraui#3101`, `overlays.column_menu_items`'s own
-doc), so this app offers the same checkable list two other ways instead:
-the background context menu's own "Columns" submenu (right-click on empty
-space, mirroring `sort_by_menu_items`/`view_menu_items`) and the View
-menu's "Show View Options" submenu, which also carries "Move Column
-Left"/"Right" -- the menu-driven stand-in for a real header drag.
+"""#207 (slice 3 of #98) and #226: wiring for the column-picker menu and
+menu-driven reorder on top of #205's settings model and #206's dynamic
+grid. The same checkable list opens three ways: a real right-click
+directly on a column header (`pointer(h, ..., button="Right")`, #226,
+`FileManager._on_header_context_menu_requested`), the background context
+menu's own "Columns" submenu (right-click on empty space, mirroring
+`sort_by_menu_items`/`view_menu_items`), and the View menu's "Show View
+Options" submenu, which also carries "Move Column Left"/"Right" -- the
+menu-driven stand-in for a real header drag (no per-column hit-test for
+a drag to land against).
 
 Driven headlessly through `FileManager.step`/`fm.app.screen()`, same as
 the rest of this suite -- see `conftest.py`'s module doc."""
 
 from __future__ import annotations
 
+from conftest import pointer
 from quadrafiles import FileManager, keymap
 from quadrafiles.app import (
     ENTER_KEY,
@@ -76,6 +78,51 @@ def test_background_menu_has_a_columns_submenu(sample_tree, h):
     _right_click_empty_grid_space(ui)
 
     assert "Columns" in fm.app.screen()
+
+
+def test_header_right_click_opens_the_same_column_picker_menu(sample_tree, h):
+    """#226's own acceptance: a real right-click directly on a column
+    header (the engine's own `HeaderContextMenuRequested`, not the
+    background-menu/View-menu stand-ins the rest of this module
+    exercises) opens the identical checkable column-picker list
+    `column_menu_items` builds, anchored right at the clicked header
+    cell -- same "box opens at the pointer, not a fixed corner"
+    anchoring `test_context_menu.py`'s own row-right-click test pins
+    down for a row.
+
+    Clicks "Modified", not "Kind": every optional column's header title
+    paints flush against the divider just before it (`views.details.
+    _column_defs`'s own doc on why only the `Right`-aligned "Size"
+    carries a padding space at all), and quadraui's own header hit-test
+    (`data_table.rs::DataTableLayout::hit_test`) grabs a few cells
+    either side of a divider for a resize drag first -- for this
+    sample tree's narrow default column widths, "Kind"'s own text
+    paints entirely inside that zone, so `pointer()`'s text-centre
+    click on it resolves to a divider, not a header, and never reaches
+    here at all. "Modified" is wide enough that its own text-centre
+    clears the same zone; the column clicked is otherwise irrelevant,
+    since this menu lists every optional column regardless of which
+    one was clicked (`FileManager._on_header_context_menu_requested`'s
+    own doc)."""
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+    _open_root_tab(fm)
+
+    x, y = ui.locate_all("Modified")[0]
+    pointer(ui, "Modified", button="Right")
+
+    # The box's own top-left border paints one row above the click (same
+    # as `test_context_menu.py`'s own row-right-click assertion) and
+    # within a cell of the click's own column -- not checked to the exact
+    # cell: an anchor that lands precisely on a cell boundary (an even-
+    # length title's own text-centre, here) rounds either side of it
+    # depending on the engine's own tie-break, which this test has no
+    # stake in.
+    border_row = fm.app.screen().splitlines()[int(y) - 1]
+    assert abs(border_row.find("┌") - x) <= 1
+    screen = fm.app.screen()
+    for item in column_menu_items(fm):
+        assert item["label"]["spans"][0]["text"] in screen
 
 
 def test_column_menu_items_checks_exactly_the_visible_optional_columns(sample_tree):
