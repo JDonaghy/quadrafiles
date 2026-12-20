@@ -12,31 +12,32 @@ Two different pictures, two different stories:
 * A **real OS icon/thumbnail** -- the exact bitmap Finder/Explorer paint
   for a folder, a file of this type, or a non-raster file's own generated
   preview (a PDF's first page, a video's poster frame), from the
-  platform's own icon theme/shell API. `quadraui` exposes the seam
-  (`icon_for_path`/`thumbnail_for_path`) but every in-tree backend still
-  raises `QuadrauiError` from it -- the actual GTK icon-theme/macOS
-  `NSWorkspace`/Windows `SHGetFileInfo` wiring behind it is separate,
-  still-open follow-on work upstream. `_BackendIconService` is a `getattr`
-  probe against `qui` (`FileManager.app.qui`, the object `backend_caps()`/
-  `waker()` already live on) that also catches that `QuadrauiError`, the
-  same convention `ops.py`'s own `_run_in_terminal` uses for
-  `run_in_terminal` -- another seam that exists everywhere now but still
-  only actually runs on one backend. Until a backend implements it, every
-  lookup there returns `None` and the caller keeps painting the existing
-  codicon, exactly as before this module existed.
+  platform's own icon theme/shell API. `quadraui.icon_for_path(path,
+  size_px)`/`thumbnail_for_path(path, size_px)` (quadraui#3103/#3568,
+  shipped 0.22.0) are the real thing now: GTK icon-theme/freedesktop
+  thumbnail-cache lookups on Linux, NSWorkspace/qlmanage on macOS,
+  SHGetFileInfoW on Windows, returned as raw PNG `bytes` (or `None` for a
+  type the host genuinely has no icon/preview for). Both are
+  module-level functions, not `QuiApp` methods -- they take no `qui`
+  handle at all, so `_BackendIconService` calls them directly rather than
+  probing a live one. `_BackendIconService` also catches `QuadrauiError`
+  (`UnsupportedError` on a build with no platform services at all, same
+  convention `ops.py`'s own `_run_in_terminal` uses for
+  `run_in_terminal`), so a host with no icon theme/shell API at all still
+  gets `None` back, not an exception -- the caller keeps painting the
+  existing codicon exactly as if nothing had been asked.
 
 `IconService` is the seam a test replaces with a stub (see
 `tests/test_os_icons.py`) to exercise `IconCache`'s gating/caching without
 a real backend call. `FileManager.icon_cache` wraps whichever service is
 installed; nothing here is reached for either call unless
 `FileManager.native_icons` is set (an opt-in flag `native_window_chrome`/
-`native_tray` already follow, see `native_chrome.py`'s own doc) -- querying
-`self.app.qui` for a real per-platform icon or OS-generated thumbnail makes
-no sense on the headless TUI backend `self.app` always talks to, even once
-`run_native` has moved this app's own descriptors onto a real window (same
-reentrancy story `native_chrome.py` tells for `native_tray`). A raster
-file's own direct decode (`image_wire_for`, no `IconCache` involved) carries
-no such gate: the `Image` widget already decides per-backend whether it has
+`native_tray` already follow, see `native_chrome.py`'s own doc) -- a real
+per-platform icon or OS-generated thumbnail is wasted work on the
+headless TUI backend `self.app` always talks to, even once `run_native`
+has moved this app's own descriptors onto a real window. A raster file's
+own direct decode (`image_wire_for`, no `IconCache` involved) carries no
+such gate: the `Image` widget already decides per-backend whether it has
 real pixels to paint, the same way `gallery.py`'s filmstrip already relies
 on it.
 
@@ -47,31 +48,21 @@ into `QuiApp` from there (the reentrant-borrow panic). A cache miss is
 queued instead and answered with `None` (today's codicon-only fallback).
 
 `IconCache.resolve_pending` is what actually calls the service and fills
-the cache -- but nothing in this running app calls it. `_BackendIconService`
-reaches `qui` directly (`self._qui.icon_for_path(...)`), and *every*
-reachable point in this app's own dispatch (`_handle`, `_dispatch`,
-`_after_event`, and the engine callbacks that call `_after_event` straight
-from `_menu_bar_activate`/`_on_status_segment_click`) runs while `QuiApp`
-holds its one mutable borrow for the dispatch -- the same reentrant-borrow
-hazard the module doc already forbids for a call made from render. The one
-escape hatch this app has for that borrow, the deferred `self.actions`
-handle (`QuiAppActions`, queued and drained outside the borrow -- see
-`app.py`'s own module doc), has no `icon_for_path`/`thumbnail_for_path` of
-its own to queue onto; the pinned quadraui release exposes neither name
-anywhere reachable from Python except the forbidden direct `qui` call. So
-there is no call site in this app, today, where resolving a queued miss is
-actually safe -- blocked on quadraui#3568 exposing a deferred form.
-`resolve_pending` stays as the seam `tests/test_os_icons.py` calls
-directly (simulating whatever safe call site a future `self.actions`
-addition would give this app) and as what a real wiring lands on once
-that exists; this still runs on the one thread `self.app.qui` may ever be
-touched from, not a separate worker, even once wired: `QuiApp`/
-`QuiAppActions` are `#[unsendable]`, the same wall `ops.py`'s own module
-doc already describes for `self.actions` -- there is no actual per-path
-I/O to hand to a thread pool, since the lookup itself is the call into
-`qui`.
+the cache -- but nothing in this running app's own dispatch calls it yet.
+Not for the reentrant-borrow reason render/`_handle`/`_dispatch` calls
+into `qui` have -- `icon_for_path`/`thumbnail_for_path` take no `qui`
+handle, so there's no borrow to collide with calling them from a handler
+-- but both release the GIL specifically because they may shell out
+(`qlmanage`/`gio`) or touch disk, and this app has no off-main-thread call
+path to hand that to yet (`QuiApp`/`QuiAppActions` are `#[unsendable]`,
+the same wall `ops.py`'s own module doc describes for `self.actions`) --
+calling either synchronously from a handler would stall the one thread
+painting every frame for however long the lookup takes. `resolve_pending`
+stays the seam `tests/test_os_icons.py`/`tests/test_icons.py` call
+directly, and is where a real wiring (a worker thread posting the result
+back through a `QuiAppWaker`) lands once this app adds one.
 
-Even once a backend actually implements `icon_for_path`/`thumbnail_for_path`,
+Even with real bitmaps available from `icon_for_path`/`thumbnail_for_path`,
 the list view's own Name cell (`views/details.py`'s `TreeTable` row) cannot
 show either result: `quadraui`'s own tree-table row shape only takes an
 `Icon` (a codicon or a single Unicode glyph, plus an ASCII fallback) for
@@ -87,6 +78,8 @@ from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
 
 from quadraui import QuadrauiError
+from quadraui import icon_for_path as _quadraui_icon_for_path
+from quadraui import thumbnail_for_path as _quadraui_thumbnail_for_path
 
 from .fs import Node
 
@@ -176,39 +169,42 @@ class IconService(Protocol):
     def thumbnail_for_path(self, path: Path, mtime: float | None) -> Optional[ImageSourceSpec]: ...
 
 
-class _BackendIconService:
-    """Probes `qui` for `icon_for_path`/`thumbnail_for_path` -- see the
-    module doc. Neither name is on the pinned quadraui's Python `qui`
-    object at all today (`tests/test_os_icons.py`'s own
-    "against_the_real_installed_quadraui" test confirms this), so the
-    `getattr` probe returns `None` for both right now; once a backend
-    exposes them, every in-tree backend is still expected to raise
-    `QuadrauiError` until its own GTK/macOS/Windows icon-theme wiring
-    lands (separate, still-open follow-on work), which a plain `getattr`
-    probe alone cannot tell apart from "not callable at all" -- returns
-    `None` for both either way. This class is never called from this
-    app's own dispatch (see the module doc on why there is no safe call
-    site for that yet); it is only reached directly by
-    `tests/test_os_icons.py`."""
+#: Requested bitmap size, in pixels, for `_BackendIconService.icon_for_path`
+#: -- a small per-type marker, the same ballpark a tile's own codicon
+#: glyph paints at, not a full preview.
+_ICON_SIZE_PX = 64
 
-    def __init__(self, qui: Any) -> None:
-        self._qui = qui
+#: Requested bitmap size, in pixels, for
+#: `_BackendIconService.thumbnail_for_path` -- a real content preview
+#: (a PDF's first page, a video's poster frame), shown larger than a
+#: per-type icon so it's actually worth having over the plain codicon.
+_THUMBNAIL_SIZE_PX = 256
+
+
+class _BackendIconService:
+    """Calls quadraui's module-level `icon_for_path`/`thumbnail_for_path`
+    (quadraui#3103/#3568, shipped 0.22.0) directly -- see the module doc.
+    Neither takes a `qui` handle, so this class needs none either; both
+    return raw PNG `bytes` on a host whose platform has a real
+    icon/thumbnail for the request, `None` for "nothing available" (an
+    extension the host's icon theme has no entry for, or a non-raster
+    file no backend can preview), and `QuadrauiError` (`UnsupportedError`
+    on a build with no platform services at all) is caught and turned
+    into the same `None` -- never raised into `IconCache`. This class is
+    never called from this app's own dispatch (see the module doc on why
+    there is no call site wired for that yet); it is reached directly by
+    `tests/test_os_icons.py` (via a stub `IconService`) and
+    `tests/test_icons.py` (against the real installed quadraui)."""
 
     def icon_for_path(self, path: Path, *, is_dir: bool) -> Optional[ImageSourceSpec]:
-        fetch = getattr(self._qui, "icon_for_path", None)
-        if fetch is None:
-            return None
         try:
-            return fetch(str(path))
+            return _quadraui_icon_for_path(str(path), _ICON_SIZE_PX)
         except QuadrauiError:
             return None
 
     def thumbnail_for_path(self, path: Path, mtime: float | None) -> Optional[ImageSourceSpec]:
-        fetch = getattr(self._qui, "thumbnail_for_path", None)
-        if fetch is None:
-            return None
         try:
-            return fetch(str(path))
+            return _quadraui_thumbnail_for_path(str(path), _THUMBNAIL_SIZE_PX)
         except QuadrauiError:
             return None
 
@@ -249,10 +245,11 @@ class IconCache:
     cache miss is recorded in `_pending_icons`/`_pending_thumbs` instead
     and answered with `None`; `resolve_pending` is what actually calls
     `_service` and fills the cache for a later render to read -- but
-    nothing in `FileManager`'s own dispatch calls it today, since no
-    point in that dispatch is safe to call `_service` from either (see
-    the module doc). It is exercised directly by `tests/test_os_icons.py`
-    and is where a real wiring lands once a safe call site exists."""
+    nothing in `FileManager`'s own dispatch calls it today, since this
+    app has no off-main-thread call path yet for the blocking I/O either
+    real call may do (see the module doc). It is exercised directly by
+    `tests/test_os_icons.py`/`tests/test_icons.py` and is where a real
+    wiring lands once a call path exists."""
 
     def __init__(self, service: IconService) -> None:
         self._service = service
@@ -290,7 +287,7 @@ class IconCache:
         """Fetch every cache miss `icon_for`/`thumbnail_for` queued since
         the last call, through the real `IconService`. Nothing in this
         app's own dispatch calls this today -- see the module/class doc
-        on why there is no safe call site for it yet. Returns whether
+        on why there is no call path wired for it yet. Returns whether
         anything was actually queued, so a caller can tell a fetch just
         landed without re-reading the cache itself; nothing here reacts
         to that on its own, since a later render already reads

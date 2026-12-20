@@ -9,16 +9,19 @@ issue's own verification note asks: the installed quadraui build resolves
 a mouse gesture into `TreeTableControllerWireEvent::SelectionSet` itself
 (`selection_mode="Multi"`, `views.details._list_leaf`'s own doc) --
 nothing here pushes a `SelectionSet` event by hand. The *keyboard*
-Shift/plain-arrow variants of the same gestures have a known upstream gap
-on the list view's own `TreeTableController` (#192, `BLOCKED_ON_UPSTREAM`)
-that a flat `DataTable` never had: `TreeTableController::move_selection_by`
-has no `mods.shift`-gated `extend` the way `DataTable::move_cursor`
-already does, so neither a Shift+arrow extends nor a plain arrow collapses
-an existing multi-selection -- see
-`test_shift_down_on_the_list_views_own_tree_table_does_not_yet_extend`/
-`test_arrow_key_nav_on_the_list_views_own_tree_table_does_not_yet_collapse`
-below for exactly what's missing; every click-driven test here is
-unaffected."""
+Shift/plain-arrow variants of the same gestures used to have a known
+upstream gap on the list view's own `TreeTableController` (#192,
+`BLOCKED_ON_UPSTREAM`) that a flat `DataTable` never had:
+`TreeTableController::move_selection_by` had no `mods.shift`-gated
+`extend` the way `DataTable::move_cursor` already did, so neither a
+Shift+arrow extended nor a plain arrow collapsed an existing
+multi-selection. quadraui 0.22.0 (quadraui#3510) closes that gap --
+`test_shift_down_on_the_list_views_own_tree_table_now_extends`/
+`test_arrow_key_nav_on_the_list_views_own_tree_table_now_collapses`
+below cover the keyboard variants the same way the click-driven tests
+above already did; the #192 remainder (any app-level wiring the fix
+still needs, e.g. this app's own cursor bookkeeping around a keyboard
+extend) is separate, queued follow-on work (#250)."""
 
 import pytest
 from conftest import let_double_click_window_pass, pointer, settle_tasks
@@ -84,24 +87,21 @@ def test_cmd_ctrl_click_toggles_one_row_in_and_out_of_the_selection(sample_tree,
     assert "2 of 3 selected" not in fm.app.screen()
 
 
-def test_shift_down_on_the_list_views_own_tree_table_does_not_yet_extend(sample_tree, h):
-    """Documents a known upstream gap (`BLOCKED_ON_UPSTREAM` on #192), not
-    this app's own intended behaviour: the installed quadraui build's
-    `TreeTableController` (the list view's own grid, #132/#175) reports a
-    Shift+Down as a plain `RowSelected` for the new row alone, never the
-    `SelectionSet` its own doc promises for `selection_mode="Multi"` --
-    confirmed empirically, not something this app's own code decides.
-    Shift/Ctrl *click* range-/toggle-extension (`test_shift_click_extends_
-    a_contiguous_range_from_the_anchor` above) is unaffected; only the
-    keyboard variant regressed from the flat `DataTable` the list view
-    used to be."""
+def test_shift_down_on_the_list_views_own_tree_table_now_extends(sample_tree, h):
+    """#192/#250: the installed quadraui build's `TreeTableController`
+    (the list view's own grid, #132/#175) now reports a Shift+Down as a
+    `SelectionSet` extending the range from the anchor, the same as a
+    Shift+click (`test_shift_click_extends_a_contiguous_range_from_the_
+    anchor` above) -- `TreeTableController::move_selection_by` honoring
+    `mods.shift` (quadraui#3510, shipped 0.22.0), not something this
+    app's own code decides."""
     fm = FileManager(sample_tree, width=120, height=30)
     ui = h(fm)
     fm.step(_key_event(DOWN_KEY))  # select alpha, row 0
 
-    ui.press("Down", shift=True)  # does not extend onto beta -- see this test's own doc
+    ui.press("Down", shift=True)  # extends the range onto beta
 
-    assert _names(fm) == {"beta"}
+    assert _names(fm) == {"alpha", "beta"}
 
 
 def test_plain_click_collapses_a_multi_selection_to_one_row(sample_tree, h):
@@ -117,17 +117,16 @@ def test_plain_click_collapses_a_multi_selection_to_one_row(sample_tree, h):
     assert fm.selected_file is not None and fm.selected_file.name == "beta"
 
 
-def test_arrow_key_nav_on_the_list_views_own_tree_table_does_not_yet_collapse(sample_tree, h):
-    """Documents another known upstream gap (`BLOCKED_ON_UPSTREAM` on
-    #192), not this app's own intended behaviour: once the installed
-    quadraui build's `TreeTableController` has a multi-selection active, a
-    plain (unmodified) Down arrow -- confirmed empirically -- reports no
-    wire event at all, not even a `RowSelected` for the row the cursor
-    moved to, so there is nothing for this app to collapse the selection
-    on. A real plain *click* still collapses it correctly
+def test_arrow_key_nav_on_the_list_views_own_tree_table_now_collapses(sample_tree, h):
+    """#192/#250: once the installed quadraui build's `TreeTableController`
+    has a multi-selection active, a plain (unmodified) Down arrow now
+    reports a fresh `RowSelected` for the row the cursor moved to (or
+    stays on, at the last row), collapsing the selection down to it --
+    the same `TreeTableController::move_selection_by` fix
+    (quadraui#3510, shipped 0.22.0) as the Shift+arrow extend above. A
+    real plain *click* already collapsed it correctly
     (`test_plain_click_collapses_a_multi_selection_to_one_row` above);
-    only the keyboard variant regressed from the flat `DataTable` the
-    list view used to be."""
+    the keyboard variant now matches."""
     fm = FileManager(sample_tree, width=120, height=30)
     ui = h(fm)
     _click(ui, "alpha")
@@ -136,7 +135,7 @@ def test_arrow_key_nav_on_the_list_views_own_tree_table_does_not_yet_collapse(sa
 
     fm.step(_key_event(DOWN_KEY))
 
-    assert len(fm.selected_files) == 3
+    assert _names(fm) == {"readme.txt"}
 
 
 def test_duplicate_acts_on_the_full_selection(sample_tree, h):

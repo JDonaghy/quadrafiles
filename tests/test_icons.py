@@ -4,7 +4,19 @@ conservative default -- see `app.py`'s `_nerd_fonts_enabled` doc), so every
 other suite in this repo exercises the ASCII-fallback half of these markers
 (no marker at all -- the row's own Kind cell already says what it is)
 without ever turning a Nerd Font on. This file is the one place that flips
-it, to cover the glyph half too."""
+it, to cover the glyph half too.
+
+The bottom half of this file (#250) covers the other half of real OS file
+icons/thumbnails (#94/#217): `tests/test_os_icons.py` exercises
+`IconCache`'s own gating/caching against a stub `IconService`; these tests
+go through `_BackendIconService` against the real installed quadraui
+(0.22.0, quadraui#3103/#3568) instead, to prove the real backend path
+itself -- real PNG bytes for a common file type where the host has an
+icon theme, a clean fallback to the existing codicon glyph when the
+backend reports `UnsupportedError`."""
+
+import quadraui
+import pytest
 
 from quadrafiles import FileManager
 from quadrafiles.app import (
@@ -18,10 +30,13 @@ from quadrafiles.app import (
     _CODICON_ZIP_GLYPH,
     DOWN_KEY,
     ENTER_KEY,
+    MENU_VIEW_ICONS_ID,
     Place,
     PlaceSection,
     _key_event,
 )
+from quadrafiles.icons import _BackendIconService
+from quadrafiles.views import details
 
 
 def _enable_nerd_fonts(fm: FileManager) -> None:
@@ -139,3 +154,79 @@ def test_untyped_files_still_get_the_plain_file_codicon(tmp_path):
     fm.step(_key_event(DOWN_KEY))
 
     assert f"{_CODICON_FILE_GLYPH} Makefile" in fm.app.screen()
+
+
+def _icon_grid_tile(fm: FileManager, name: str) -> dict:
+    """The raw `IconGridItem` dict for `name`, after switching `fm` to "as
+    Icons" and draining any cache miss the first render pass queued (same
+    two-pass `resolve_pending` dance `tests/test_os_icons.py`'s own
+    `_icons_grid_items` uses) -- the one thing that dict carries that
+    `screen()` can't show (`item["image"]`'s own raw bytes)."""
+    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
+    folder = fm.cursor
+    children = fm._visible_children(folder)
+
+    def _build() -> dict:
+        node = details.icon_grid_table(fm, folder, fm.active_tab, children=children, selected_idx=None)
+        items = node.build(node.id, {})["icon_grid"]["items"]
+        (item,) = [it for it in items if it["id"].endswith(name)]
+        return item
+
+    item = _build()
+    if fm.icon_cache.resolve_pending():
+        item = _build()
+    return item
+
+
+def test_backend_icon_service_gets_real_image_bytes_for_a_common_file_type(sample_tree):
+    """#250/#217: `_BackendIconService` calls quadraui's real
+    `icon_for_path` (quadraui#3103/#3568, shipped 0.22.0) with no stub.
+    What a host actually has an icon theme entry for varies by platform,
+    so this probes the real call directly first (the same lookup
+    `icon_grid_table` would make through `IconCache`) to know what to
+    expect, then confirms the grid tile wires that exact result through
+    to `item["image"]`'s raw bytes -- real OS icon bytes when the host's
+    backend has one for a plain text file, the existing codicon glyph
+    left alone (no `image` key at all) when it reports nothing available
+    (`None`, or a caught `QuadrauiError`/`UnsupportedError`)."""
+    readme = sample_tree / "readme.txt"
+    expected = _BackendIconService().icon_for_path(readme, is_dir=False)
+    if expected is None:
+        pytest.skip("host backend has no icon available for a plain text file")
+    assert isinstance(expected, bytes)
+    assert expected[:8] == b"\x89PNG\r\n\x1a\n"  # a real decoded bitmap, not a placeholder
+
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.native_icons = True  # the opt-in flag a real run_native() session sets
+
+    item = _icon_grid_tile(fm, "readme.txt")
+
+    assert item["image"]["source"] == {"Bytes": list(expected)}
+    # The codicon fallback is still there -- TUI always paints `icon`,
+    # never `image` (`IconGridItem.image`'s own wire doc).
+    assert item["icon"] == {"codicon": "file", "fallback": " ", "color": None}
+
+
+def test_backend_icon_service_falls_back_to_the_codicon_glyph_when_unsupported(sample_tree, monkeypatch):
+    """A backend build with no platform services at all raises
+    `UnsupportedError` from quadraui's real `icon_for_path`/
+    `thumbnail_for_path` -- `_BackendIconService` catches it and returns
+    `None`, the same as "nothing available", so the tile keeps its
+    existing codicon glyph and never surfaces the exception into the
+    render path. Forced deterministically here (rather than relying on a
+    host that happens to lack an icon theme) by monkeypatching the two
+    module-level quadraui calls `_BackendIconService` makes."""
+
+    def _raise(path: str, size_px: int):
+        raise quadraui.UnsupportedError("no platform services on this build")
+
+    monkeypatch.setattr("quadrafiles.icons._quadraui_icon_for_path", _raise)
+    monkeypatch.setattr("quadrafiles.icons._quadraui_thumbnail_for_path", _raise)
+
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.native_icons = True
+
+    item = _icon_grid_tile(fm, "readme.txt")
+
+    assert "image" not in item
+    assert item["icon"] == {"codicon": "file", "fallback": " ", "color": None}

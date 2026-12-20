@@ -2,14 +2,17 @@
 `IconCache` gating/caching/queueing, and the icon grid tile
 (`details.icon_grid_table`) wiring its `image` field from it.
 
-No released `quadraui` implements `icon_for_path`/`thumbnail_for_path` --
 `FileManager.icon_cache` is the seam a test replaces with a stub
-`IconService` to exercise the wiring this app makes once that primitive
-exists, the same `fm.actions.run_in_terminal = ...` monkeypatch convention
-`test_shell_integration.py` already uses for its own not-yet-released
-primitive. `test_...without_quadraui_support...` below covers today's
-actual fallback, against the real installed `quadraui`, which has no such
-methods at all.
+`IconService` to exercise `IconCache`'s own gating/caching/queueing in
+isolation, the same `fm.actions.run_in_terminal = ...` monkeypatch
+convention `test_shell_integration.py` uses for its own primitive --
+every test below but the last one installs a stub rather than reaching
+the real quadraui backend, so the result is the same on every host this
+suite runs on. `tests/test_icons.py` is where the real backend path
+itself (`_BackendIconService` against the real installed quadraui 0.22.0,
+quadraui#3103/#3568) is covered, both the real-bytes and the
+`UnsupportedError`-fallback cases; the last test here only confirms that
+the real service is wired in and that nothing raises through it.
 
 `icon_grid_table` never calls `IconCache.icon_for`/`thumbnail_for`'s own
 service during the render pass that builds a tile's `image` field -- a
@@ -71,7 +74,9 @@ class _StubIconService:
     """An `IconService` that always has an icon (never a thumbnail) for
     anything asked -- the "simulated native-caps host" the issue's own
     acceptance note describes, standing in for a real per-platform icon
-    theme lookup no released quadraui exposes yet."""
+    theme lookup so `IconCache`'s own gating/caching is exercised the
+    same way on every host this suite runs on, regardless of what the
+    real backend (`tests/test_icons.py`) happens to have installed."""
 
     def __init__(self) -> None:
         self.icon_calls: list[str] = []
@@ -108,9 +113,11 @@ def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
     at all, even with a real icon available and `native_icons` on: a cache
     miss is queued, answered with the codicon-only fallback, and left for
     an explicit `resolve_pending` call -- never one made from inside a
-    render -- to actually fetch. This is the reentrant-borrow hazard a
-    synchronous call from here would hit once a backend actually
-    implements `icon_for_path`/`thumbnail_for_path`."""
+    render -- to actually fetch. A synchronous call from here would stall
+    the one thread painting this frame for however long the real
+    backend's lookup takes (`icons.py`'s own module doc on why
+    `resolve_pending` has no call site wired into this app's own
+    dispatch yet)."""
     fm = FileManager(sample_tree, width=120, height=30)
     stub = _StubIconService()
     fm.icon_cache = IconCache(stub)
@@ -129,12 +136,13 @@ def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
 
 def test_after_event_never_resolves_a_queued_icon(sample_tree):
     """`FileManager._after_event` runs after every dispatched event, but
-    deliberately never calls `icon_cache.resolve_pending` itself: that
-    would be a call into `qui` from handler context, the reentrant-borrow
-    hazard `app.py`'s own module doc forbids (`icons.py`'s own module doc
-    has the full story -- there is no safe call site for it yet). A queued
-    miss stays queued until something outside this app's own dispatch
-    (today, only a test) calls `resolve_pending` directly."""
+    deliberately never calls `icon_cache.resolve_pending` itself: both
+    real backend calls it would make release the GIL to shell out/touch
+    disk, and this app has no off-main-thread call path to hand that to
+    yet (`icons.py`'s own module doc has the full story -- there is no
+    call site wired for it yet). A queued miss stays queued until
+    something outside this app's own dispatch (today, only a test) calls
+    `resolve_pending` directly."""
     fm = FileManager(sample_tree, width=120, height=30)
     stub = _StubIconService()
     fm.icon_cache = IconCache(stub)
@@ -184,19 +192,23 @@ def test_icon_grid_tile_gets_a_real_thumbnail_for_a_raster_file_no_backend_neede
     assert photo["image"]["fallback_text"] == photo["icon"]["fallback"]
 
 
-def test_icon_cache_against_the_real_installed_quadraui_returns_none(sample_tree):
-    """Today's actual fallback (no stub): `_BackendIconService` probes a
-    real `qui` handle for `icon_for_path`/`thumbnail_for_path`, finds
-    neither, and returns `None` -- never raises `AttributeError` into the
-    render path."""
+def test_icon_cache_installs_the_real_backend_service_by_default(sample_tree):
+    """`FileManager.icon_cache` wraps a real `_BackendIconService` out of
+    the box (no stub installed) -- what that service actually returns
+    for a given file depends on the host's own icon theme/shell API
+    (quadraui#3103/#3568, shipped 0.22.0) and is covered directly against
+    the real installed quadraui in `tests/test_icons.py` (both the "real
+    bytes" and the "backend reports `UnsupportedError`" cases); this test
+    only confirms the wiring -- the real service is installed, and
+    neither `icon_for`/`thumbnail_for` nor a full grid render raises,
+    whatever the host's own backend answers with."""
     fm = FileManager(sample_tree, width=120, height=30)
     assert isinstance(fm.icon_cache, IconCache)
     assert isinstance(fm.icon_cache._service, _BackendIconService)
     some_file = fm._visible_children(fm.cursor)[0]
 
-    assert fm.icon_cache.icon_for(some_file) is None
-    assert fm.icon_cache.thumbnail_for(some_file) is None
+    fm.icon_cache.icon_for(some_file)  # queues a miss; must not raise
+    fm.icon_cache.thumbnail_for(some_file)  # likewise
 
     fm.native_icons = True  # even with the native caps flag on
-    items = _icons_grid_items(fm)
-    assert all("image" not in item for item in items if not item["id"].endswith("photo.png"))
+    _icons_grid_items(fm)  # a full render + resolve cycle; must not raise
