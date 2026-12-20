@@ -515,10 +515,27 @@ def _plan_move_one(node: Node, parent: Node, policy: _BatchPolicy) -> _BatchItem
 # step`'s own `except QuadrauiError` catches that and falls back to
 # `self.message` the same way `_open_in_editor`/`_open_in_terminal` always
 # have, since by then the queuing call here has long since returned and
-# there is nothing left here to catch it with. See `step`'s own doc for the
-# full timing, including why `_open_in_editor`/`_open_in_terminal` can't
-# just call `self._refresh()` right after queuing either.
+# there is nothing left here to catch it with.
+#
+# That same timing means `_open_in_editor`/`_open_in_terminal` can't call
+# `self._refresh()` right where they queue `run_in_terminal` either -- the
+# editor/subshell it hands off to hasn't run yet. Both post
+# `TERMINAL_REFRESH_WAKE` instead, the same "queue a disk effect, then post
+# a wake that forces one more dispatch once it has landed" shape
+# `_begin_replace`'s own `REPLACE_WAKE` already uses for "Replace": a
+# `{"User": ...}` wake is never claimed by a typed node's own callback, so
+# it is guaranteed to reach `FileManager._handle`'s own fallback, on the
+# next dispatch after this one -- by which point `self.app`'s own run loop
+# (`step()`, whether driven by `run_tui`/`run_native` or a headless/test
+# session's own manual push+step) has already drained the queue that ran
+# the real command.
 _NEEDS_TERMINAL_SUSPEND = "This session's quadraui backend can't suspend the terminal"
+
+# Posted (via `FileManager.waker`) right after `_open_in_editor`/`_open_in_
+# terminal` queue `run_in_terminal` -- see the module comment above.
+# `FileManager._handle`'s own `isinstance(event, dict) and event.get("User")
+# == TERMINAL_REFRESH_WAKE` branch is what actually calls `self._refresh()`.
+TERMINAL_REFRESH_WAKE = "quadrafiles.terminal_refresh"
 
 
 def _run_in_terminal(actions, argv: list[str]) -> bool:
@@ -644,8 +661,8 @@ class _OpsMixin:
 
         Queuing `run_in_terminal` doesn't run the editor itself -- see the
         module comment above -- so this can't call `self._refresh()` here
-        and have it see anything the editor did; it flags
-        `_pending_terminal_refresh` instead, for `FileManager.step` to act
+        and have it see anything the editor did; it posts
+        `TERMINAL_REFRESH_WAKE` instead, for `FileManager._handle` to act
         on once the real run (and the drain that ran it) is actually
         done."""
         if node is None:
@@ -669,7 +686,7 @@ class _OpsMixin:
         if not _run_in_terminal(self.actions, [*argv, str(node.path)]):
             self.message = _NEEDS_TERMINAL_SUSPEND
             return
-        self._pending_terminal_refresh = True
+        self.waker.post(TERMINAL_REFRESH_WAKE)
 
     def _open_in_terminal(self) -> None:
         """Opens a terminal at the active tab's own folder (#92): a
@@ -679,9 +696,9 @@ class _OpsMixin:
         branch), which is a separate OS window and never needs this app's
         screen back at all.
 
-        `_pending_terminal_refresh`, not a direct `self._refresh()` call,
-        same reason `_open_in_editor` doesn't call it directly either --
-        see that method's own doc and the module comment above."""
+        `TERMINAL_REFRESH_WAKE`, not a direct `self._refresh()` call, same
+        reason `_open_in_editor` doesn't call it directly either -- see
+        that method's own doc and the module comment above."""
         folder = self.cursor.path
         if self._gui_session:
             self._open_terminal_app(folder)
@@ -690,7 +707,7 @@ class _OpsMixin:
         if not _run_in_terminal(self.actions, [shell]):
             self.message = _NEEDS_TERMINAL_SUSPEND
             return
-        self._pending_terminal_refresh = True
+        self.waker.post(TERMINAL_REFRESH_WAKE)
 
     def _open_terminal_app(self, folder: Path) -> None:
         """Native-only half of `_open_in_terminal`: launches the desktop's
