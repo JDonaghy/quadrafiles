@@ -46,12 +46,19 @@ or `run_native`, is actually pumping events when the handler fills it):
     note as above), so `backend_caps()["tray"]` can never usefully gate
     this. Gated on `self.native_tray` instead, an opt-in flag exactly like
     `native_window_chrome`'s, set `True` where `_NATIVE_BACKEND` names any
-    of the three native backends (all of which declare `tray: True`).
-    Queued through `self.actions` from `_prime_native_chrome`, called once
-    from the first `_handle` dispatch of a run loop that set the flag --
-    not from `__init__`, which only ever owns the dormant headless
-    backend and so could never make the tray appear regardless of what it
-    called.
+    of the three native backends (all of which declare `tray: True`) --
+    except on a `gtk` build where `_gtk_tray_watcher_reachable()` (#265)
+    says no `org.kde.StatusNotifierWatcher` answers the session bus: GTK's
+    own `Backend::tray()` returns `None` there every time, and the failure
+    of a queued `set_tray_icon`/`set_tray_tooltip`/`set_tray_menu` only
+    surfaces once `run_native`'s own event-flush applies it, too late for
+    the `try`/`except` below to help -- `cli.py` reads that probe before
+    ever flipping this flag, so a watcher-less GTK desktop never queues the
+    tray at all. Queued through `self.actions` from `_prime_native_chrome`,
+    called once from the first `_handle` dispatch of a run loop that set
+    the flag -- not from `__init__`, which only ever owns the dormant
+    headless backend and so could never make the tray appear regardless of
+    what it called.
 
 `app.py`'s own divider-drag `set_cursor` calls are the fourth native-chrome
 call C13 covers; that one stays in `_dispatch` (dispatch/keymap territory,
@@ -61,6 +68,7 @@ not moved here) -- see that module's own doc for the same safety story.
 from __future__ import annotations
 
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 
@@ -105,6 +113,49 @@ def _tray_icon_png() -> bytes:
     ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)  # 1x1, 8-bit RGBA
     idat = zlib.compress(b"\x00\xff\xff\xff\xff", 9)  # filter byte + one opaque white pixel
     return sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def _gtk_tray_watcher_reachable(timeout: float = 1.0) -> bool:
+    """Best-effort probe for whether an `org.kde.StatusNotifierWatcher` is
+    reachable on the session bus before `cli.py` opts a GTK build into
+    `native_tray` (#265). `quadraui::gtk`'s `Backend::tray()` registers with
+    that watcher on every call and honestly returns `None` when none is
+    running (e.g. stock GNOME with no AppIndicator extension) -- but
+    `backend_caps()["tray"]` stays `True` regardless, and `_prime_native_chrome`'s
+    `set_tray_icon`/`set_tray_tooltip`/`set_tray_menu` calls only *queue*;
+    the actual attempt runs later, inside `run_native`'s own event-flush,
+    too late for any `try`/`except` here to catch -- a GTK `run_native`
+    session with no watcher would otherwise die on startup with
+    `InternalError: set_tray_icon: Unsupported`. Shelling out to
+    `dbus-send` (shipped by the same `dbus` package that provides the
+    session bus this checks, so a desktop with no `dbus-send` binary has no
+    session bus to query either) rather than adding a D-Bus client
+    dependency for one boolean. Any inconclusive outcome -- the binary
+    missing, the call timing out, a non-zero exit, unexpected output --
+    answers `True` (attempt the tray, same as before this probe existed)
+    rather than guessing a tray that might genuinely be there is absent."""
+    try:
+        result = subprocess.run(
+            [
+                "dbus-send",
+                "--session",
+                "--dest=org.freedesktop.DBus",
+                "--type=method_call",
+                "--print-reply=literal",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus.NameHasOwner",
+                "string:org.kde.StatusNotifierWatcher",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if result.returncode != 0:
+        return True
+    tokens = result.stdout.split()
+    return tokens[-1] != "false" if tokens else True
 
 
 TRAY_MENU_OPEN_HOME_ID = "fm:tray:open_home"

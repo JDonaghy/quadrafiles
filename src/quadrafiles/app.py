@@ -415,6 +415,7 @@ from .theme import (
 from .native_chrome import (
     TRAY_MENU_OPEN_HOME_ID,
     TRAY_MENU_QUIT_ID,
+    _gtk_tray_watcher_reachable,
     _NativeChromeMixin,
     _tray_icon_png,
     _tray_menu_items,
@@ -6047,7 +6048,9 @@ if __name__ == "__main__":
         # `native_tray`'s own docs for why this reads the *built* backend
         # (`_NATIVE_BACKEND`), not the host OS.
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
-        fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
+            _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
+        )  # #265: keep in sync with cli.py's own entry
         fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:
