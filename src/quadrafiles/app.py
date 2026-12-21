@@ -5624,6 +5624,15 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # either `GALLERY_SCROLL_ID` itself (the bare gap between
             # tiles) or a `_THUMB_ID_PREFIX`-prefixed one (a thumbnail's
             # own real estate) either way.
+            #
+            # `delta.x` is a notch count, not a pixel offset -- this is
+            # what the GTK backend sends, and what engine.rs's own
+            # `ScrollView::handle_wheel` treats it as for a `Scroll` body
+            # (`step = backend.char_width()` on a horizontal axis), so it
+            # is scaled by `_char_width` here the same way, or one notch
+            # over a thumbnail would nudge the strip by about a pixel
+            # instead of a real step on a backend whose `char_width` is
+            # many pixels wide.
             scroll = event["Scroll"]
             widget = scroll.get("widget")
             if (
@@ -5631,8 +5640,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 and isinstance(widget, str)
                 and (widget == gallery.GALLERY_SCROLL_ID or widget.startswith(gallery._THUMB_ID_PREFIX))
             ):
-                delta_x = (scroll.get("delta") or {}).get("x", 0.0)
-                self._gallery_scroll_offset = gallery.clamp_scroll_offset(self, self._gallery_scroll_offset + delta_x)
+                notches = (scroll.get("delta") or {}).get("x", 0.0)
+                self._gallery_scroll_offset = gallery.clamp_scroll_offset(
+                    self, self._gallery_scroll_offset + notches * self._char_width
+                )
                 return
 
         if self.edit_mode is not None and self._handle_edit_key(event):

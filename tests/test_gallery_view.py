@@ -8,6 +8,7 @@ four acceptance lines the issue itself calls out rather than
 re-proving Back/Forward/rename/trash, already covered elsewhere for every
 view mode."""
 
+import pytest
 from conftest import click as _click
 from conftest import find_row as _find_row
 
@@ -127,18 +128,22 @@ def test_click_on_a_thumbnail_selects_it_and_shows_large_preview(sample_tree):
     """A plain click anywhere on a tile -- its thumbnail/codicon or its own
     name -- selects that file, the same "click selects, never opens"
     contract every other view's own click already has (`_select_detail`,
-    which `app.py`'s `_handle` now reuses for a gallery tile's own
-    `MouseUp`)."""
+    which `app.py`'s `_dispatch` now reuses for a gallery tile's own
+    `MouseUp`). Clicks a file (`readme.txt`), not a folder, so the large
+    preview's own header -- `"<name> — <size>"`, unlike the filmstrip
+    tile's own name-only label -- is a distinct, asserted string on
+    screen, not just the same text the tile already painted."""
     fm = FileManager(sample_tree, width=120, height=30)
     _select_row(fm, 0)  # alpha
     fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
     assert fm.selected_file is not None and fm.selected_file.name == "alpha"
 
-    x, y = _find_row(fm, "beta")
+    x, y = _find_row(fm, "readme.txt")
     _click(fm, x, y)
 
-    assert fm.selected_file is not None and fm.selected_file.name == "beta"
+    assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
     assert fm.actions.opened == [], "a single click must never queue an OS open"
+    assert "readme.txt — " in fm.app.screen(), "the large preview header must show the newly-selected file"
 
 
 def _find_thumb(fm: FileManager, text: str) -> tuple[float, float]:
@@ -207,9 +212,21 @@ def test_a_manual_wheel_scroll_is_not_overwritten_by_an_unrelated_render(tmp_pat
     assert fm.selected_file is not None and fm.selected_file.name == names[0]
     assert names[0] in fm.app.screen()
 
+    x, y = _find_thumb(fm, names[0])
+    assert fm._gallery_scroll_offset == 0.0  # anchored on the first (selected) tile, nothing to scroll past yet
+
+    # A real wheel sends a small notch count (`delta.x`/`.y`), not a pixel
+    # offset -- the engine's own `ScrollView::handle_wheel` scales that
+    # count by the backend's own step (`char_width` for a horizontal
+    # axis), and this app must match it or a single notch over a thumbnail
+    # barely moves the strip on a backend whose `char_width` is many
+    # pixels wide (GTK native, #268 review). Three notches here must move
+    # the offset by exactly `3 * char_width`, not by `3.0` raw pixels.
+    fm.step({"Scroll": {"delta": {"x": 3.0, "y": 0.0}, "position": {"x": x, "y": y}}})
+    assert fm._gallery_scroll_offset == pytest.approx(3.0 * fm._char_width)
+
     # Scroll the strip far enough right to reveal the last file -- the
     # selection (`names[0]`) never changes.
-    x, y = _find_thumb(fm, names[0])
     fm.step({"Scroll": {"delta": {"x": 4000.0, "y": 0.0}, "position": {"x": x, "y": y}}})
     assert names[-1] in fm.app.screen(), f"wheel scroll had no effect:\n{fm.app.screen()}"
 
