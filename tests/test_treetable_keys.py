@@ -14,10 +14,14 @@ The header sort marker's own column alignment (the other #192 leftover)
 is *not* an app-side bug -- `_resolved_column_ids`/`_on_header_clicked`
 already paint the "▲"/"▼" over whichever header position the app itself
 thinks sorts (`tests/test_column_order.py`'s own dynamic-column-list
-coverage). The actual mouse-click-to-column mapping quadraui's engine
-does for a real header click is off by several cells on both `Table` and
-`TreeTable` alike (reported upstream, see the PR this test file landed
-in) -- nothing here can paper over that from the Python side."""
+coverage). The mouse-click-to-column mapping quadraui's engine does for a
+real header click was off by several cells on both `Table` and `TreeTable`
+alike until quadraui#3585 landed (picked up by the pin bump to 0.23.0,
+#261). The last test in this file drives that real click through
+`quadraui.testing.Harness`, pinning the engine's own hit-test down as a
+regression guard -- the synthetic-`SortChanged` test above it only ever
+proved this app's own column-id bookkeeping was correct once handed the
+right `col`."""
 
 from pathlib import Path
 
@@ -161,4 +165,31 @@ def test_sort_marker_paints_over_the_live_column_a_header_click_actually_named(t
     header = next(line for line in lines if "Modified" in line and "Kind" in line)
     assert "Modified ▲" in header or "Modified ▼" in header
     assert "Size" not in header
+    assert fm.sort_col == 1 and fm._active_sort_column_ids()[fm.sort_col] == "modified"
+
+
+def test_a_real_click_on_the_header_lands_the_sort_marker_on_the_clicked_column(sample_tree, h):
+    """quadraui#3585: the engine's own header hit-test mapped a real
+    pointer click to the wrong column on both `Table` and `TreeTable`
+    (off by several cells) -- a bug no synthetic event naming the column
+    by index, like the `SortChanged` the test above pushes straight onto
+    the wire, could ever exercise, since that bypasses the engine's
+    hit-test entirely and only proves this app's own column-id
+    bookkeeping (`_resolved_column_ids`/`_on_header_clicked`) is correct
+    once handed the right `col`. This drives a real `MouseDown`/`MouseUp`
+    at wherever "Modified" actually painted on the header (via
+    `quadraui.testing.Harness.click_text`), over a non-first column so a
+    hit-test that's merely off by one still fails loudly -- pinning
+    quadraui#3585's fix down as a regression guard the way #258 did for
+    the drag/drop xfail markers."""
+    fm = FileManager(sample_tree, width=140, height=30)
+    fm._settings.hidden_columns = frozenset({"size"})  # now [name, modified, kind]
+    ui = h(fm)
+
+    ui.click_text("Modified")
+
+    header = next(line for line in ui.screen_lines() if "Modified" in line and "Kind" in line)
+    assert "Modified ▲" in header or "Modified ▼" in header
+    assert "Name ▲" not in header and "Name ▼" not in header
+    assert "Kind ▲" not in header and "Kind ▼" not in header
     assert fm.sort_col == 1 and fm._active_sort_column_ids()[fm.sort_col] == "modified"
