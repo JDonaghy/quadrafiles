@@ -39,7 +39,7 @@ from quadrafiles.app import (
     _key_event,
 )
 from quadrafiles.fs import Node
-from quadrafiles.icons import raster_image_dimensions
+from quadrafiles.icons import _BackendIconService, raster_image_dimensions
 from quadrafiles.views import details, gallery
 
 # A minimal, intentionally-incomplete PNG: just enough of the signature +
@@ -55,8 +55,6 @@ _MINIMAL_PNG = (
     + b"IHDR"
     + struct.pack(">II", _PNG_WIDTH, _PNG_HEIGHT)
 )
-from quadrafiles.icons import _BackendIconService
-from quadrafiles.views import details
 
 
 def _enable_nerd_fonts(fm: FileManager) -> None:
