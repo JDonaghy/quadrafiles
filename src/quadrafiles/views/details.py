@@ -37,7 +37,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, date_added, ensure_loaded
-from ..icons import image_wire, image_wire_for, raster_image_mime
+from ..icons import image_wire, image_wire_for, raster_image_dimensions, raster_image_mime
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..settings import (
     DEFAULT_COLUMN_ORDER,
@@ -1078,6 +1078,7 @@ def preview_leaf(node: Node | None, *, capacity: int, id: str = "fm:preview"):
             id=id,
             fit="Contain",
             fallback_text=_image_fallback_text(node, mime),
+            intrinsic_size=raster_image_dimensions(node),
         )
     return {
         "id": id,

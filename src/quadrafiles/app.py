@@ -1143,6 +1143,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # by `_set_selected_file` -- see that method for why `_render` only
         # reads this instead of reading+decoding the file itself every frame.
         self._preview_leaf = preview_leaf(self.selected_file, capacity=self._preview_content_capacity())
+        # #268: the gallery filmstrip's own scroll bookkeeping -- cache/
+        # derived state `views.gallery.filmstrip_leaf`/this class's own
+        # `_dispatch` keep current, not real `Model` state (same carve-out
+        # `_preview_leaf` above gets). `_gallery_scroll_anchor` is the
+        # `selected_file` the filmstrip last snapped its scroll to show (so
+        # it can tell "selection just changed, snap to it" apart from "no
+        # change, leave the scroll exactly where a real wheel/scrollbar
+        # move last left it"); `_gallery_scroll_offset` is that live scroll
+        # position itself, in pixels -- this app's own, passed to `Scroll`
+        # as a controlled `offset` on every render, kept in sync by
+        # `_dispatch`'s own `Scroll`/`ScrollOffsetChanged` handling and by
+        # `filmstrip_leaf` itself the one render it forces a jump --
+        # `views.gallery`'s own module doc covers why, and both in full.
+        self._gallery_scroll_anchor: Node | None = None
+        self._gallery_scroll_offset: float = 0.0
         # Filesystem-watch state (off by default -- `enable_fs_watch` turns it
         # on; see that method's own doc for why this app doesn't start it
         # here unconditionally).
@@ -5549,6 +5564,75 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 position = mouse.get("position") or {}
                 anchor = (position.get("x", 0.0), position.get("y", 0.0), 1.0, 1.0)
                 self._request_context_menu([], anchor=anchor)
+                return
+
+            # #268: a left click on a gallery thumbnail -- neither `Column`
+            # nor `Text`/`Image` is an engine-interactive node kind (see
+            # `views.gallery.thumb_node_for_widget`'s own doc), so this raw
+            # `MouseUp` is the only signal a click on one ever produces;
+            # reusing `_select_detail` (keyed by `_row_id`, a plain path
+            # string) gives the filmstrip the exact same "click selects,
+            # never opens" contract every other click-driven view already
+            # has, with no selection logic of its own to keep in sync.
+            if (
+                self.view_mode == "gallery"
+                and self.edit_mode is None
+                and self._delete_target is None
+                and self._menu_target is None
+                and mouse.get("button") == "Left"
+            ):
+                node = gallery.thumb_node_for_widget(self, mouse.get("widget"))
+                if node is not None:
+                    self._select_detail(self._row_id(node))
+                    return
+
+        if "DoubleClick" in event:
+            # #268: the double-click counterpart just above -- "select and
+            # queue opening it with the OS" for a file, "navigate in" for a
+            # folder, the same `_activate_detail` already gives every other
+            # view's own double-click.
+            if self.view_mode == "gallery" and self.edit_mode is None and self._menu_target is None:
+                node = gallery.thumb_node_for_widget(self, event["DoubleClick"].get("widget"))
+                if node is not None:
+                    self._activate_detail(self._row_id(node))
+                    return
+
+        if "ScrollOffsetChanged" in event:
+            # #268: a scrollbar drag/click directly on the gallery
+            # filmstrip's own `Scroll` (its own screen region never
+            # overlaps a thumbnail's own id, so this always resolves
+            # `widget` straight to `gallery.GALLERY_SCROLL_ID`, unlike the
+            # wheel case just below) -- folded into
+            # `fm._gallery_scroll_offset`, the same app-owned position
+            # `views.gallery.filmstrip_leaf` now passes back as `Scroll`'s
+            # own `offset` on every render (that module's own doc), so
+            # the position a scrollbar drag landed on actually sticks.
+            changed = event["ScrollOffsetChanged"]
+            if changed.get("widget") == gallery.GALLERY_SCROLL_ID:
+                self._gallery_scroll_offset = float(changed.get("new_offset", 0))
+                return
+
+        if "Scroll" in event:
+            # #268: the filmstrip's own mouse wheel -- `views.gallery`'s
+            # own module doc covers why this app applies the wheel's own
+            # `delta` to `fm._gallery_scroll_offset` itself
+            # (`gallery.clamp_scroll_offset`) rather than reading back an
+            # engine-applied position the way `ScrollOffsetChanged` above
+            # does: once the wheel lands on a thumbnail's own id (not just
+            # the bare `Scroll` widget's), the engine's own uncontrolled
+            # scroll position never moves at all. `scroll["widget"]` is
+            # either `GALLERY_SCROLL_ID` itself (the bare gap between
+            # tiles) or a `_THUMB_ID_PREFIX`-prefixed one (a thumbnail's
+            # own real estate) either way.
+            scroll = event["Scroll"]
+            widget = scroll.get("widget")
+            if (
+                self.view_mode == "gallery"
+                and isinstance(widget, str)
+                and (widget == gallery.GALLERY_SCROLL_ID or widget.startswith(gallery._THUMB_ID_PREFIX))
+            ):
+                delta_x = (scroll.get("delta") or {}).get("x", 0.0)
+                self._gallery_scroll_offset = gallery.clamp_scroll_offset(self, self._gallery_scroll_offset + delta_x)
                 return
 
         if self.edit_mode is not None and self._handle_edit_key(event):

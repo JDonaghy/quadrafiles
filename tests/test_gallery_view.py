@@ -8,6 +8,9 @@ four acceptance lines the issue itself calls out rather than
 re-proving Back/Forward/rename/trash, already covered elsewhere for every
 view mode."""
 
+from conftest import click as _click
+from conftest import find_row as _find_row
+
 from quadrafiles import FileManager
 from quadrafiles.app import RIGHT_KEY, _key_event
 from quadrafiles.views.chrome import MENU_VIEW_COLUMNS_ID, MENU_VIEW_GALLERY_ID, MENU_VIEW_LIST_ID
@@ -115,3 +118,103 @@ def test_as_icons_has_its_own_menu_item(sample_tree):
     items = [i for menu in label["menu_bar"]["items"] for i in menu["submenu"] if i.get("id")]
     ids = {i["id"] for i in items}
     assert MENU_VIEW_ICONS_ID in ids
+
+
+# --- #268: clicking a thumbnail, and the strip's own independent scroll ----
+
+
+def test_click_on_a_thumbnail_selects_it_and_shows_large_preview(sample_tree):
+    """A plain click anywhere on a tile -- its thumbnail/codicon or its own
+    name -- selects that file, the same "click selects, never opens"
+    contract every other view's own click already has (`_select_detail`,
+    which `app.py`'s `_handle` now reuses for a gallery tile's own
+    `MouseUp`)."""
+    fm = FileManager(sample_tree, width=120, height=30)
+    _select_row(fm, 0)  # alpha
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    assert fm.selected_file is not None and fm.selected_file.name == "alpha"
+
+    x, y = _find_row(fm, "beta")
+    _click(fm, x, y)
+
+    assert fm.selected_file is not None and fm.selected_file.name == "beta"
+    assert fm.actions.opened == [], "a single click must never queue an OS open"
+
+
+def _find_thumb(fm: FileManager, text: str) -> tuple[float, float]:
+    """(x, y) of `text`'s own filmstrip tile, searched bottom-up --
+    `conftest.find_row`'s own top-down search would instead land on the
+    large preview's own name header whenever the *selected* file's own
+    tile is the one a test means to click (the header painted above the
+    filmstrip always shows that same name first)."""
+    lines = fm.app.screen().splitlines()
+    for y in range(len(lines) - 1, -1, -1):
+        x = lines[y].find(text)
+        if x >= 0:
+            return float(x + 1), float(y)
+    raise AssertionError(f"{text!r} not on screen:\n{fm.app.screen()}")
+
+
+def _double_click(fm: FileManager, x: float, y: float) -> None:
+    """A real synthesized double-click, resolved by the engine's own real
+    hit-testing against `(x, y)` -- same convention `conftest.double_click`
+    already follows, just against `fm.app` directly rather than a
+    `Harness` (this file's tests drive `fm.step` throughout, not `h`/
+    `pointer`)."""
+    fm.app.push_event({"DoubleClick": {"widget": None, "position": {"x": x, "y": y}, "button": "Left"}})
+    fm.app.step()
+
+
+def test_double_click_on_a_file_thumbnail_opens_it_with_the_os(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    _select_row(fm, 0)  # alpha
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    x, y = _find_row(fm, "readme.txt")
+    _double_click(fm, x, y)
+
+    assert fm.actions.opened == [str(sample_tree / "readme.txt")]
+
+
+def test_double_click_on_a_folder_thumbnail_navigates_in(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    _select_row(fm, 0)  # alpha
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    x, y = _find_thumb(fm, "alpha")
+    _double_click(fm, x, y)
+
+    assert fm.cursor.name == "alpha"
+    assert fm.view_mode == "gallery"
+    assert "notes.txt" in fm.app.screen()  # alpha's own child, in the gallery filmstrip now
+
+
+def test_a_manual_wheel_scroll_is_not_overwritten_by_an_unrelated_render(tmp_path):
+    """#268: the strip used to pass a freshly-computed `offset` to `Scroll`
+    on *every* render, pinning it there -- any wheel/scrollbar move the
+    user made was overwritten the very next frame, by this same code
+    rebuilding the exact same `offset` all over again. A wheel scroll
+    (`"Scroll"`, resolved against `gallery.GALLERY_SCROLL_ID`) should
+    stick across a later render the selection itself has no part in."""
+    root = tmp_path / "root"
+    root.mkdir()
+    names = [f"file{i:02d}.txt" for i in range(30)]
+    for name in names:
+        (root / name).write_text(name)
+    fm = FileManager(root, width=100, height=24)
+    _select_row(fm, 0)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    assert fm.selected_file is not None and fm.selected_file.name == names[0]
+    assert names[0] in fm.app.screen()
+
+    # Scroll the strip far enough right to reveal the last file -- the
+    # selection (`names[0]`) never changes.
+    x, y = _find_thumb(fm, names[0])
+    fm.step({"Scroll": {"delta": {"x": 4000.0, "y": 0.0}, "position": {"x": x, "y": y}}})
+    assert names[-1] in fm.app.screen(), f"wheel scroll had no effect:\n{fm.app.screen()}"
+
+    # A render with no selection change at all (an idle mouse move, say)
+    # must not snap the strip back to the still-unchanged selection.
+    fm.step({"MouseMoved": {"position": {"x": 0.0, "y": 0.0}, "buttons": {}}})
+
+    assert names[-1] in fm.app.screen(), f"an unrelated render reset the user's own scroll:\n{fm.app.screen()}"
