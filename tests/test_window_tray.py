@@ -19,14 +19,27 @@ included. The *visible* effect of a real window title/dirty-dot/tray
 icon/pointer glyph needs a `run_native` window and a human at a real
 desktop session -- see this PR's description for the manual verification
 story.
+
+`_gtk_tray_watcher_reachable` (#265) is the one piece of this module's
+tray story that doesn't need a real tray to test: it's a pure
+`subprocess.run`-wrapping probe `cli.py`/`app.py`'s own `__main__` reads
+before ever setting `native_tray` on a `gtk` build, so its own tests below
+just fake `subprocess.run`'s return/raise.
 """
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from quadrafiles import FileManager
-from quadrafiles.app import TRAY_MENU_OPEN_HOME_ID, TRAY_MENU_QUIT_ID, _key_event, _window_title
+from quadrafiles.app import (
+    TRAY_MENU_OPEN_HOME_ID,
+    TRAY_MENU_QUIT_ID,
+    _gtk_tray_watcher_reachable,
+    _key_event,
+    _window_title,
+)
 
 F2_KEY = {"Named": {"F": 2}}
 ESCAPE_KEY = {"Named": "Escape"}
@@ -220,6 +233,57 @@ def test_tray_quit_activation_sets_the_quit_requested_flag(sample_tree):
 
     assert fm._quit_requested is True
     assert fm.actions.opened == []
+
+
+class _FakeCompletedProcess:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+def test_gtk_tray_watcher_reachable_true_when_dbus_send_reports_an_owner(monkeypatch):
+    """`dbus-send`'s own `--print-reply=literal` output for a `True`
+    `NameHasOwner` reply (#265)."""
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _FakeCompletedProcess("   boolean true\n"))
+    assert _gtk_tray_watcher_reachable() is True
+
+
+def test_gtk_tray_watcher_reachable_false_when_no_watcher_owns_the_name(monkeypatch):
+    """The exact stock-GNOME/no-AppIndicator-extension case the bug report
+    hit: the probe answers `False`, so `cli.py` never opts into the tray."""
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _FakeCompletedProcess("   boolean false\n"))
+    assert _gtk_tray_watcher_reachable() is False
+
+
+def test_gtk_tray_watcher_reachable_defaults_true_when_dbus_send_is_missing(monkeypatch):
+    """No `dbus-send` binary means no session bus to ask either way -- an
+    inconclusive probe answers `True` (attempt the tray, same as before
+    this probe existed) rather than guessing one that might be there is
+    absent."""
+
+    def _raise(*args, **kwargs):
+        raise FileNotFoundError("dbus-send")
+
+    monkeypatch.setattr(subprocess, "run", _raise)
+    assert _gtk_tray_watcher_reachable() is True
+
+
+def test_gtk_tray_watcher_reachable_defaults_true_on_timeout(monkeypatch):
+    """A hung or absent session bus must not block startup forever, and an
+    inconclusive probe defaults to `True` the same as a missing binary."""
+
+    def _raise(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="dbus-send", timeout=1.0)
+
+    monkeypatch.setattr(subprocess, "run", _raise)
+    assert _gtk_tray_watcher_reachable() is True
+
+
+def test_gtk_tray_watcher_reachable_defaults_true_on_nonzero_exit(monkeypatch):
+    """A `dbus-send` failure (e.g. no session bus reachable at all) is
+    inconclusive too, same default as a missing binary or a timeout."""
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _FakeCompletedProcess("", returncode=1))
+    assert _gtk_tray_watcher_reachable() is True
 
 
 def test_divider_drag_sets_then_restores_the_resize_cursor(sample_tree):

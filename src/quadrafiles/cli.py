@@ -14,7 +14,16 @@ from pathlib import Path
 
 from quadraui import UnsupportedError
 
-from .app import FileManager, _NATIVE_BACKEND, detect_nerd_fonts, _Quit, _dump_steps, _run_headless, _wrap_quit
+from .app import (
+    FileManager,
+    _NATIVE_BACKEND,
+    _gtk_tray_watcher_reachable,
+    detect_nerd_fonts,
+    _Quit,
+    _dump_steps,
+    _run_headless,
+    _wrap_quit,
+)
 
 _NATIVE_FEATURE = {"darwin": "macos", "win32": "win"}.get(sys.platform, "gtk")
 
@@ -176,7 +185,18 @@ def main(argv: list[str] | None = None) -> int:
         # native_window_chrome`/`native_tray`'s own docs for why this reads
         # the *built* backend (`_NATIVE_BACKEND`), not the host OS.
         fm.native_window_chrome = _NATIVE_BACKEND == "macos"
-        fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        # On a `gtk` build, only opt into the tray when
+        # `_gtk_tray_watcher_reachable()` finds an `org.kde.
+        # StatusNotifierWatcher` on the session bus: `GtkBackend::tray()`
+        # returns `None` every time one isn't reachable (stock GNOME, no
+        # AppIndicator extension), and the failure of the queued
+        # `set_tray_icon`/`set_tray_tooltip`/`set_tray_menu` only surfaces
+        # once `run_native`'s own event-flush applies them -- too late to
+        # keep that from taking the whole session down (see
+        # `native_chrome.py`'s own tray-bullet doc).
+        fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
+            _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
+        )
         fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
         fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
