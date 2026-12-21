@@ -79,8 +79,17 @@ classifiers = [
 # this pin's own 0.21.0 release (2026-12-19) -- so `views/chrome.py`'s
 # `title_bar_search_leaf` and `cli.py`'s `client_side_titlebar=` wiring
 # need nothing upstream this app doesn't already have installed.
+# 0.23.0 (#261) fixes `Table`/`TreeTable` header-click-to-column resolution
+# on a terminal backend (quadraui#3585): the divider grab zone the header
+# hit-test checks before a click is now at most one whole cell wide on a
+# cell-granular backend instead of a pixel-backend's generous multi-cell
+# window, so a real header click no longer resolves 4-5 cells off the
+# painted divider. Nothing in `views/details.py`'s own
+# `_on_header_clicked`/`_resolved_column_ids` changes for this --
+# `tests/test_treetable_keys.py` already covers that seam by index, not by
+# simulated screen coordinates, so this bump needs no test update either.
 dependencies = [
-    "quadraui==0.22.0",
+    "quadraui==0.23.0",
 ]
 
 [project.optional-dependencies]

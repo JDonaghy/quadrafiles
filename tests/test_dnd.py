@@ -7,26 +7,29 @@ headlessly through `FileManager.step`/a `quadraui.testing.Harness`'s own
 raw `MouseDown`/`MouseMoved`/`MouseUp` dispatch, same as every other
 file-op test (`app.py`'s module doc).
 
-The in-app half's own four "it actually moves/copies" tests are `xfail`
-(`_BLOCKED_ON_UPSTREAM`): `views/details.py`'s `TreeTable` is wired with
-`draggable=True`/`drop_target="rows"`/`on_drop` exactly per this issue's
-own "Expected" list, but the installed quadraui build's own generic
-drag-gesture row resolution (`quadraui_binding_core::hit::widget_row_at`,
-called from both `DragStarted`'s own arm step and `DragOver`/`Dropped`'s
-own target step) has no branch for `quadraui::TreeTableModel` -- the
+The quadraui 0.23.0 pin (#261) lands a fix for `quadraui_binding_core::
+hit::widget_row_at`'s missing `quadraui::TreeTableModel` branch -- the
 widget type every `TreeTable()`/`"tree_table_controller"` node decodes
-into -- only for the unrelated, never-used-by-this-app low-level
-`quadraui::TreeTable` primitive, `quadraui::DataTable`, `ListView`,
-`TreeView` and `IconGrid`. A `MouseDown`/`MouseUp` on a real details-grid
-row therefore always resolves `DragStarted`'s `indices`/`Dropped`'s
-`target_idx` to empty/`None`, with no Python-layer workaround possible --
-this is resolved entirely inside `InteractionEngine::handle`, before any
-registered `on_drop` callback ever runs. Filed upstream; these tests stay
-`xfail(strict=True)` so bumping past the fix flips them to an unexpected
-pass that fails the suite, forcing someone to drop the mark rather than
-silently staying blind to the fix landing. The other two tests (an
-invalid drop target is a no-op) pass today regardless -- `_on_rows_dropped`
-bails out on the same empty/unresolved drag either way -- but are the same
+into, and the one `views/details.py`'s own grid is built from -- so a
+`MouseDown`/`MouseUp` drag starting on a real details-grid row now
+resolves `DragStarted`'s `indices` correctly, and the three tests below
+that drop onto an already-supported target widget kind (a
+`TreeTableModel` row, with or without the platform copy modifier, or a
+sidebar `TreeView` place) now pass for real instead of staying `xfail`.
+
+One in-app case stays `xfail(strict=True)` (`_BLOCKED_ON_UPSTREAM`):
+dropping onto `chrome.tab_bar`'s `TabBar` widget. `widget_row_at` has
+branches for `quadraui::TreeTable`, `DataTable`, `ListView`, `TreeView`,
+`IconGrid` and now `TreeTableModel`, but none for `TabBar` -- a drag
+that starts on a details-grid row resolves its `indices` fine now, but
+`Dropped`'s `target_idx` for a `TabBar` drop target always comes back
+`None`, so `test_drag_row_onto_another_tab_moves_it_into_that_tabs_folder`
+still can't move anything. Filed upstream as quadraui#3583; stays
+`xfail(strict=True)` so a future fix flips it to an unexpected pass that
+fails the suite, forcing someone to drop the mark rather than silently
+staying blind to it landing. The other two tests (an invalid drop
+target is a no-op) pass today regardless -- `_on_rows_dropped` bails out
+on the same empty/unresolved drag either way -- but are the same
 assertions a real fix must keep holding, so they are not marked."""
 
 import sys
@@ -41,8 +44,8 @@ from quadrafiles import FileManager
 _BLOCKED_ON_UPSTREAM = pytest.mark.xfail(
     strict=True,
     reason=(
-        "quadraui_binding_core::hit::widget_row_at has no TreeTableModel "
-        "branch, so a TreeTable row never resolves a drag index/target_idx"
+        "quadraui_binding_core::hit::widget_row_at has no TabBar branch, "
+        "so a drop onto a tab never resolves a drag target_idx"
     ),
 )
 
@@ -118,7 +121,6 @@ def _drag(ui: Harness, start: tuple[float, float], end: tuple[float, float], *, 
     ui.dispatch({"MouseUp": {"position": {"x": end[0], "y": end[1]}, "button": "Left"}})
 
 
-@_BLOCKED_ON_UPSTREAM
 def test_drag_row_onto_folder_row_moves_it_in(sample_tree, h):
     fm = FileManager(sample_tree)
     ui = h(fm)
@@ -130,7 +132,6 @@ def test_drag_row_onto_folder_row_moves_it_in(sample_tree, h):
     assert (sample_tree / "alpha" / "readme.txt").exists()
 
 
-@_BLOCKED_ON_UPSTREAM
 def test_drag_row_with_the_platform_copy_modifier_copies_instead_of_moving(sample_tree, h):
     fm = FileManager(sample_tree)
     ui = h(fm)
@@ -143,7 +144,6 @@ def test_drag_row_with_the_platform_copy_modifier_copies_instead_of_moving(sampl
     assert (sample_tree / "alpha" / "readme.txt").exists()
 
 
-@_BLOCKED_ON_UPSTREAM
 def test_drag_row_onto_sidebar_place_moves_it_there(sidebar_fm, h):
     fm = sidebar_fm
     root = fm.cursor.path
@@ -253,12 +253,12 @@ def test_sidebar_drop_calls_after_event_same_as_a_grid_row_drop(sample_tree, sid
 
 # --- `_drop_is_no_op`/`_on_rows_dropped` direct coverage (#251) -------------
 #
-# The drag index resolution the tests above go through (`DragGestureWireEvent`'s
-# `indices`/`target_idx`) never resolves on the installed quadraui build
-# (quadraui#3583, the module doc above), so none of these code paths run at
-# all through the black-box `_drag` harness yet. Calling `_on_rows_dropped`
-# and `_drop_is_no_op` directly exercises the resolution logic itself ahead
-# of the upstream fix landing -- these do not need `_BLOCKED_ON_UPSTREAM`.
+# `test_drag_folder_row_onto_its_own_descendant_tab_does_nothing` below is
+# the tab-target shape: that drag's `DragGestureWireEvent::target_idx`
+# still never resolves on the installed quadraui build (quadraui#3583,
+# the module doc above), so this calls `_on_rows_dropped` directly instead
+# of going through the black-box `_drag` harness. `_drop_is_no_op` is
+# covered directly too, ahead of/independent from any drag resolution.
 
 
 def test_drop_is_no_op_refuses_a_folder_dropped_onto_its_own_descendant(sample_tree):
