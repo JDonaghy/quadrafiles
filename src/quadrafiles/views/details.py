@@ -1833,11 +1833,14 @@ def _list_leaf(
     # also hands back as `items_window={"start": window_start, ...}` --
     # on the assumption that a resolved `indices`/`target_idx` is itself
     # slice-relative (row 0 is whatever `windowed_children[0]` is, not
-    # `ordered_children[0]`). Unverified against a real engine resolution
-    # (quadraui#3583 blocks every row from resolving at all today); if it
-    # turns out to report absolute ordinals instead, this needs `+
-    # window_start` before indexing `rows` below, and a windowed-grid
-    # test added here once the upstream fix lands.
+    # `ordered_children[0]`). Confirmed against a real engine resolution
+    # (#258, `tests/test_dnd.py::test_drag_row_inside_a_scrolled_window_
+    # resolves_against_the_painted_slice`, once the quadraui 0.23.0 pin's
+    # own `widget_row_at` `TreeTableModel` fix landed, #261): a real drag
+    # dropped squarely onto a folder row outside the window's own
+    # absolute position, but inside its slice-relative one, still
+    # resolves to that folder -- an absolute `target_idx` would have
+    # missed `len(flat_rows)` entirely and silently no-opped instead.
     flat_rows = (
         _flatten_tree_rows(windowed_children, fm.sort_col, fm.sort_reverse, column_ids) if windowed_children else []
     )

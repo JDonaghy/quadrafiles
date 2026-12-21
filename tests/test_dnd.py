@@ -30,13 +30,28 @@ fails the suite, forcing someone to drop the mark rather than silently
 staying blind to it landing. The other two tests (an invalid drop
 target is a no-op) pass today regardless -- `_on_rows_dropped` bails out
 on the same empty/unresolved drag either way -- but are the same
-assertions a real fix must keep holding, so they are not marked."""
+assertions a real fix must keep holding, so they are not marked.
+
+A second, narrower in-app gap surfaced once a real drag's `indices`
+started resolving at all (#258): `DragGestureWireEvent::DragStarted`'s
+own doc says `indices` is "`id`'s full current multi-selection when the
+pressed row is already part of it, else just the pressed row" -- but on
+the installed build, a `TreeTableModel` row drag only ever reports the
+single pressed row, even when it's ctrl/cmd-selected alongside others.
+`test_drag_a_multi_selection_onto_a_folder_moves_every_selected_row`
+below asserts the documented (wider) behavior, so it stays
+`xfail(strict=True)` under `_BLOCKED_ON_UPSTREAM_MULTI_SELECT` against
+today's actual (narrower) one -- `TreeTableModelState`'s own
+`selected_rows_in_state` (or
+whatever reads its multi-selection back for `drag_source_indices`)
+appears not to be consulted for this widget kind. Reported upstream on
+JDonaghy/quadraui as its own issue (#258's own follow-up)."""
 
 import sys
 from pathlib import Path
 
 import pytest
-from conftest import NO_MODS, settle_tasks
+from conftest import NO_MODS, let_double_click_window_pass, pointer, settle_tasks
 from quadraui.testing import Harness
 
 from quadrafiles import FileManager
@@ -46,6 +61,17 @@ _BLOCKED_ON_UPSTREAM = pytest.mark.xfail(
     reason=(
         "quadraui_binding_core::hit::widget_row_at has no TabBar branch, "
         "so a drop onto a tab never resolves a drag target_idx"
+    ),
+)
+
+_BLOCKED_ON_UPSTREAM_MULTI_SELECT = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "a TreeTableModel row drag's own DragStarted.indices only ever "
+        "reports the pressed row, not the full multi-selection the wire "
+        "doc promises -- TreeTableModelState's own selected_rows_in_state "
+        "(or whatever feeds drag_source_indices) isn't consulted for this "
+        "widget kind"
     ),
 )
 
@@ -173,6 +199,92 @@ def test_drag_row_onto_another_tab_moves_it_into_that_tabs_folder(sample_tree, h
 
     assert not (sample_tree / "readme.txt").exists()
     assert (deep / "readme.txt").exists()
+
+
+def test_drag_row_inside_a_scrolled_window_resolves_against_the_painted_slice(tmp_path, h):
+    """#258: `views/details.py`'s `flat_rows` is built from `windowed_
+    children` -- the virtualized slice a large folder's own grid actually
+    paints, per `_grid_window` -- on the assumption that a real drag's
+    resolved `indices`/`target_idx` are themselves slice-relative (row 0
+    is whatever `windowed_children[0]` is, not `ordered_children[0]`).
+    Forces a non-zero window start via a raw `RowsRequested` (the same
+    shape `tests/test_perf.py`/`tests/test_list_tree_grid_events.py` use
+    to move the window) over 95 folders + 60 files -- big enough that the
+    real engine's own "scroll the clicked row into view" reflow (fired as
+    a side effect of a real `MouseDown`'s ordinary click/select semantics,
+    confirmed against the installed build -- not anything this app's own
+    code decides) lands on a *different*, still non-zero window start
+    (71) rather than collapsing back to the trivial start=0 a small folder
+    would.
+
+    Which row ends up dragged is itself a casualty of that same reflow --
+    `DragGestureWireEvent::DragStarted`'s own `indices` is captured against
+    the window live at press time, but `FileManager._rows_for_drag`
+    resolves it against `fm._drag_rows` fresh at drop time (its own doc's
+    "stale drag" tolerance), and the reflow lands between the two. That is
+    an orthogonal, already-documented gap -- not this test's concern. What
+    this test pins down is the drop *target*: dropping squarely onto
+    `folder_94` (relocated for real, post-reflow, the way a user's own
+    cursor would be) must resolve to `folder_94` and only `folder_94`. If
+    a resolved `target_idx` were absolute into the full 155-row listing
+    instead of relative to the 48-row painted slice, `0 <= target_idx <
+    len(flat_rows)` would fail (`folder_94`'s absolute row is 94, flat_
+    rows has only 48 entries) and this would silently no-op instead."""
+    for i in range(95):
+        (tmp_path / f"folder_{i:02d}").mkdir()
+    for i in range(60):
+        (tmp_path / f"file_{i:02d}.txt").write_text(str(i))
+    fm = FileManager(tmp_path, width=120, height=30, sections=[])
+
+    fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 80, "count": 30}})
+    fm.app.step()
+    ui = h(fm)
+
+    start = ui.locate_all("file_00.txt")[0]
+    ui.dispatch({"MouseDown": {"position": {"x": start[0], "y": start[1]}, "button": "Left", "modifiers": NO_MODS}})
+    assert fm.model.grid_window[1] == 71, "the reflow should have landed on a non-zero (and non-original) start"
+
+    # Re-locate for real, post-reflow -- the window just moved out from
+    # under the original coordinates, exactly as it would for a real user
+    # mid-drag.
+    end = ui.locate_all("folder_94")[0]
+    ui.dispatch({"MouseMoved": {"position": {"x": end[0], "y": end[1]}, "buttons": {"left": True}}})
+    ui.dispatch({"MouseUp": {"position": {"x": end[0], "y": end[1]}, "button": "Left"}})
+    settle_tasks(fm)
+
+    dropped = list((tmp_path / "folder_94").iterdir())
+    assert len(dropped) == 1, "exactly one row should have landed inside folder_94, not a no-op"
+
+
+@_BLOCKED_ON_UPSTREAM_MULTI_SELECT
+def test_drag_a_multi_selection_onto_a_folder_moves_every_selected_row(sample_tree, h):
+    """#258: `DragGestureWireEvent::DragStarted`'s own `indices` is
+    documented as the pressed leaf's full current multi-selection when
+    the pressed row is already part of it (`drag_source_indices`, the
+    quadraui `wire.pyi` doc) -- this pins that end-to-end through
+    `_rows_for_drag`/`_on_rows_dropped` for a real `TreeTableModel` row
+    drag, not just the single-row case the rest of this module covers.
+    `beta` and `readme.txt` are ctrl-clicked into one multi-selection,
+    then the drag starts on `readme.txt` (already selected) and drops
+    onto `alpha`. Stays `xfail` (module doc above): on the installed
+    build, only `readme.txt` (the pressed row) actually moves -- `beta`
+    is silently left behind."""
+    fm = FileManager(sample_tree)
+    ui = h(fm)
+
+    pointer(ui, "beta")
+    let_double_click_window_pass()
+    pointer(ui, "readme.txt", ctrl=True)
+    assert {n.name for n in fm.selected_files} == {"beta", "readme.txt"}
+    let_double_click_window_pass()
+
+    _drag(ui, ui.locate_all("readme.txt")[0], ui.locate_all("alpha")[0])
+    settle_tasks(fm)
+
+    assert not (sample_tree / "readme.txt").exists()
+    assert not (sample_tree / "beta").exists()
+    assert (sample_tree / "alpha" / "readme.txt").exists()
+    assert (sample_tree / "alpha" / "beta").is_dir()
 
 
 def test_drop_onto_a_non_folder_row_is_a_no_op(sample_tree, h):
