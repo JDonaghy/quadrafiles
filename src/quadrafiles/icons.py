@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import mimetypes
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
 
@@ -81,7 +82,8 @@ from quadraui import QuadrauiError
 from quadraui import icon_for_path as _quadraui_icon_for_path
 from quadraui import thumbnail_for_path as _quadraui_thumbnail_for_path
 
-from .fs import Node
+from .fs import Node, _safe_mtime
+from .preview_content import image_dimensions
 
 #: `quadraui.app.nodes.ImageSourceSpec`: a filesystem path, raw encoded
 #: bytes, or an already-tagged wire `ImageSource` dict.
@@ -119,6 +121,35 @@ def is_raster_image(node: Node) -> bool:
     return raster_image_mime(node) is not None
 
 
+@lru_cache(maxsize=4096)
+def _cached_image_dimensions(path_str: str, mtime: float | None) -> tuple[int, int] | None:
+    """`preview_content.image_dimensions`, memoized by `(path, mtime)` --
+    the same "a header-only read rerun every frame freezes a large folder"
+    reasoning `views/details.py`'s own `_cached_date_added` already applies:
+    without this, every gallery/icon-grid tile's `Image` would re-read its
+    own file's header bytes from disk on every single render, not just
+    once per file. Keyed by `mtime` too, so a file replaced in place (same
+    path, new bytes) gets a fresh read instead of a stale cached size."""
+    return image_dimensions(Path(path_str))
+
+
+def raster_image_dimensions(node: Node) -> tuple[int, int] | None:
+    """`node`'s own pixel `(width, height)`, read from its header bytes
+    only -- never a full decode (`preview_content.image_dimensions`'s own
+    doc) -- for `node.path`'s own Image node to pass as `intrinsic_size`.
+    `None` for anything `is_raster_image` does not cover, or whose header
+    none of `image_dimensions`' per-format readers recognise -- the same
+    "no `Image` leaf to size at all" contract `is_raster_image`'s other
+    callers already follow; `Image` paints the same either way, just
+    without a size hint to lay out before it decodes the real pixels
+    itself (JDonaghy/quadraui#3618 is what goes wrong without one: the
+    backend guesses a square aspect instead and stretches the real decode
+    to fit it)."""
+    if not is_raster_image(node):
+        return None
+    return _cached_image_dimensions(str(node.path), _safe_mtime(node.path))
+
+
 def _image_source_wire(source: ImageSourceSpec) -> dict:
     """`ImageSourceSpec` -> the wire `ImageSource` tagged dict -- the same
     convention `quadraui.app.nodes._image_source_wire` uses for the typed
@@ -134,28 +165,48 @@ def _image_source_wire(source: ImageSourceSpec) -> dict:
     return {"Path": str(source)}
 
 
-def image_wire(source: ImageSourceSpec, *, widget_id: str, fallback_text: str) -> dict:
+def image_wire(
+    source: ImageSourceSpec,
+    *,
+    widget_id: str,
+    fallback_text: str,
+    intrinsic_size: tuple[int, int] | None = None,
+) -> dict:
     """A raw wire `Image` dict for `IconGridItem.image` -- `source` is
     whatever an `IconService` call or a raster file's own path returns.
     `fallback_text` is what every backend/terminal that cannot paint real
     pixels for this tile shows instead (the same codicon the tile's `icon`
     field already carries) -- see `Image`'s own wire doc on why this is
-    required, not optional."""
-    return {
+    required, not optional. `intrinsic_size` is `source`'s own pixel
+    `(width, height)` if already known (`image_wire_for`'s own
+    `raster_image_dimensions` call) -- omitted for an OS-service `source`
+    this module never reads a header for itself."""
+    wire: dict = {
         "id": widget_id,
         "source": _image_source_wire(source),
         "fit": "Contain",
         "fallback_text": fallback_text,
     }
+    if intrinsic_size is not None:
+        wire["intrinsic_size"] = list(intrinsic_size)
+    return wire
 
 
 def image_wire_for(node: Node, *, widget_id: str, fallback_text: str) -> Optional[dict]:
     """A raw wire `Image` dict for `IconGridItem.image` -- a real decoded
     thumbnail of `node`'s own bytes, or `None` for anything `is_raster_image`
-    does not cover."""
+    does not cover. Carries `raster_image_dimensions(node)` as its own
+    `intrinsic_size`, same as every other `Image` this app builds straight
+    from a raster file's own path (`gallery.py`'s filmstrip/large preview,
+    `views/details.py`'s side preview)."""
     if not is_raster_image(node):
         return None
-    return image_wire(str(node.path), widget_id=widget_id, fallback_text=fallback_text)
+    return image_wire(
+        str(node.path),
+        widget_id=widget_id,
+        fallback_text=fallback_text,
+        intrinsic_size=raster_image_dimensions(node),
+    )
 
 
 @runtime_checkable

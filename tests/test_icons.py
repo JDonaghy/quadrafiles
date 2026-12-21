@@ -15,6 +15,8 @@ itself -- real PNG bytes for a common file type where the host has an
 icon theme, a clean fallback to the existing codicon glyph when the
 backend reports `UnsupportedError`."""
 
+import struct
+
 import quadraui
 import pytest
 
@@ -30,10 +32,28 @@ from quadrafiles.app import (
     _CODICON_ZIP_GLYPH,
     DOWN_KEY,
     ENTER_KEY,
+    MENU_VIEW_GALLERY_ID,
     MENU_VIEW_ICONS_ID,
     Place,
     PlaceSection,
     _key_event,
+)
+from quadrafiles.fs import Node
+from quadrafiles.icons import raster_image_dimensions
+from quadrafiles.views import details, gallery
+
+# A minimal, intentionally-incomplete PNG: just enough of the signature +
+# `IHDR` chunk (`preview_content._png_dimensions`'s own doc) for the
+# width/height `raster_image_dimensions` reads -- `PNG_DIMENSIONS`,
+# `len(data) < 24`, is the only bound that parser checks, so nothing past
+# byte 24 (a real chunk CRC, `IDAT`, `IEND`...) has to be valid, or even
+# present, for this.
+_PNG_WIDTH, _PNG_HEIGHT = 42, 24
+_MINIMAL_PNG = (
+    b"\x89PNG\r\n\x1a\n"
+    + struct.pack(">I", 13)
+    + b"IHDR"
+    + struct.pack(">II", _PNG_WIDTH, _PNG_HEIGHT)
 )
 from quadrafiles.icons import _BackendIconService
 from quadrafiles.views import details
@@ -230,3 +250,72 @@ def test_backend_icon_service_falls_back_to_the_codicon_glyph_when_unsupported(s
 
     assert "image" not in item
     assert item["icon"] == {"codicon": "file", "fallback": " ", "color": None}
+
+
+# --- #268: `intrinsic_size`, read from a raster image's own header -------
+
+
+def _node_named(fm: FileManager, name: str) -> Node:
+    return next(c for c in fm._visible_children(fm.cursor) if c.name == name)
+
+
+def test_raster_image_dimensions_reads_the_png_header_without_decoding(sample_tree):
+    (sample_tree / "logo.png").write_bytes(_MINIMAL_PNG)
+    fm = FileManager(sample_tree, width=120, height=30)
+
+    node = _node_named(fm, "logo.png")
+
+    assert raster_image_dimensions(node) == (_PNG_WIDTH, _PNG_HEIGHT)
+
+
+def test_raster_image_dimensions_is_none_for_a_non_raster_file(sample_tree):
+    node = _node_named(FileManager(sample_tree, width=120, height=30), "readme.txt")
+
+    assert raster_image_dimensions(node) is None
+
+
+def test_icon_grid_tile_image_carries_intrinsic_size(sample_tree):
+    """#268: `icons.image_wire_for` -- what `details.icon_grid_table`
+    builds every raster tile's own `item["image"]` from -- now also fills
+    in `intrinsic_size`, so a GUI backend can lay the tile out before it
+    has decoded the real pixels itself (JDonaghy/quadraui#3618 is what
+    goes wrong without one)."""
+    (sample_tree / "logo.png").write_bytes(_MINIMAL_PNG)
+    fm = FileManager(sample_tree, width=120, height=30)
+
+    item = _icon_grid_tile(fm, "logo.png")
+
+    assert item["image"]["intrinsic_size"] == [_PNG_WIDTH, _PNG_HEIGHT]
+
+
+def test_gallery_thumbnail_image_carries_intrinsic_size(sample_tree):
+    """#268: the filmstrip's own typed `Image` leaf (`views.gallery.
+    _thumb_tile`), not just the icon grid's raw wire dict above."""
+    (sample_tree / "logo.png").write_bytes(_MINIMAL_PNG)
+    fm = FileManager(sample_tree, width=120, height=30)
+    node = _node_named(fm, "logo.png")
+    fm.step({"TreeTableController": ["fm:grid:0", {"RowSelected": {"id": fm._row_id(node)}}]})
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    index = next(i for i, c in enumerate(fm._visible_children(fm.cursor)) if c.name == "logo.png")
+    scroll = gallery.filmstrip_leaf(fm)  # the typed `Scroll(Row(Column(Image, Text)))` tree, unbuilt
+    row = scroll.children["content"]
+    tile = row.children["items"][index]  # no spacer ahead of it here: few enough files that nothing's windowed out
+    media = tile.children["items"][0]
+    wire = media.build(media.id, {})
+
+    assert wire["image"]["intrinsic_size"] == [_PNG_WIDTH, _PNG_HEIGHT]
+
+
+def test_preview_pane_image_carries_intrinsic_size(sample_tree):
+    """#268: the side preview pane's own `Image` leaf (`views.details.
+    preview_leaf`), the same renderer the gallery's own large preview
+    reuses (`views.gallery._gallery_body`)."""
+    (sample_tree / "logo.png").write_bytes(_MINIMAL_PNG)
+    fm = FileManager(sample_tree, width=120, height=30)
+    node = _node_named(fm, "logo.png")
+
+    leaf = details.preview_leaf(node, capacity=10)
+    wire = leaf.build(leaf.id, {})
+
+    assert wire["image"]["intrinsic_size"] == [_PNG_WIDTH, _PNG_HEIGHT]

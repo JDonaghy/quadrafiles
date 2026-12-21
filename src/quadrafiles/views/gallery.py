@@ -33,7 +33,64 @@ the details grid. The `Image` widget's own contract
 degradation the issue asks for -- Kitty-protocol graphics, the half-block
 mosaic, or that fallback text, picked by the engine itself from what the
 live backend can actually paint -- so this module never has to ask which
-terminal it is running in, or paint any of the three differently.
+terminal it is running in, or paint any of the three differently. Every
+such `Image` also carries `icons.raster_image_dimensions(node)` as its own
+`intrinsic_size`: a real raster file's header bytes, read (never decoded)
+cheaply enough to afford every frame, which works around
+JDonaghy/quadraui#3618 -- a backend painting the real decode before it
+knows the image's own aspect ratio otherwise stretches it to whatever
+square-ish box `Image` guessed up front.
+
+A tile's own media/label leaves both carry `_THUMB_ID_PREFIX`-prefixed
+ids (`_thumb_tile`'s own doc); `app.py`'s `_dispatch` resolves a raw
+`MouseUp`/`DoubleClick` landing on either one (`thumb_node_for_widget`
+below) into the same select-on-click/open-on-double-click behaviour a
+details-table row already gives a plain click, since neither `Column`
+nor `Text`/`Image` is an engine-interactive node kind of its own -- see
+`thumb_node_for_widget`'s own doc for why a raw mouse event, not a
+typed node callback, is the only seam available for one.
+
+`filmstrip_leaf` only ever builds the tiles within (plus a one-viewport
+margin either side of) `fm._gallery_scroll_offset` -- this module's own
+state, kept current by `app.py`'s own `_dispatch` from a real wheel/
+scrollbar move, not a value read back from the engine every frame --
+padded out to the same total width with two plain, idless spacer nodes
+so the `scroll`'s own content width (hence its scrollbar) still reflects
+every item, not just the ones actually built. A folder of 3,000 files
+this way costs a small, viewport-sized multiple of real tile nodes per
+frame, not 3,000.
+
+`fm._gallery_scroll_offset` is passed as `Scroll`'s own `offset` on
+*every* render -- a fully app-owned position, the same story `self.scroll`
+already tells for the sidebar tree, rather than the typed `Scroll` node's
+usual "omit it, the engine owns the position" uncontrolled default every
+other `Scroll` in this app (`columns.columns_leaf`'s) still relies on.
+Snapped to reveal the selection on the one render `fm.selected_file` just
+changed (`fm._gallery_scroll_anchor`, compared by identity); left exactly
+where `app.py`'s own `_dispatch` last set it from a real wheel/scrollbar
+move every other render, instead of being overwritten back to the
+selection's own position every frame the way this used to be.
+
+Going fully app-owned here, rather than leaving `Scroll` uncontrolled the
+way `columns.columns_leaf` still does, works around a real quadraui gap:
+once *any* descendant leaf under the pointer carries its own id (every
+thumbnail's own media/label need one, for click-to-select/double-click-
+to-activate above), a mouse-wheel `Scroll` event over it resolves
+`scroll["widget"]` to that leaf -- `Image`/`Text`, both `non_interactive!`
+-- instead of bubbling to the nearest scrollable ancestor, and the
+engine's own uncontrolled scroll position never moves at all (confirmed
+empirically against the installed build: a wheel event square on a
+thumbnail's own label never shows up as a `ScrollOffsetChanged`, nor
+moves the painted frame, even though the identical event over the bare
+gap between two tiles does). `app.py`'s own `_dispatch` reads the wheel's
+own `delta` directly and applies it to `fm._gallery_scroll_offset` itself
+(`clamp_scroll_offset`) whenever `scroll["widget"]` is either this
+module's own `GALLERY_SCROLL_ID` or any `_THUMB_ID_PREFIX`-prefixed id,
+so a wheel scroll over a thumbnail still moves the strip -- a scrollbar
+drag/click still resolves `scroll["widget"]` to `GALLERY_SCROLL_ID`
+directly (the scrollbar's own screen region never overlaps a tile), and
+still reports back through a real `ScrollOffsetChanged` either way, which
+`app.py`'s own handler folds into the same `fm._gallery_scroll_offset`.
 
 `fm` is a live `FileManager` instance, duck-typed rather than imported --
 same convention `chrome.py`/`details.py`/`columns.py`/`ops.py`/
@@ -42,10 +99,12 @@ mixins, to avoid a cycle back into `app.py`."""
 
 from __future__ import annotations
 
+import math
+
 from quadraui.app import Column, Image, Node, Row, Scroll, Text
 
 from ..fs import Node as FsNode
-from ..icons import is_raster_image
+from ..icons import is_raster_image, raster_image_dimensions
 from . import chrome, details
 from .columns import _fixed_col_width_px
 
@@ -106,26 +165,128 @@ def _thumb_tile(
     paints a leading marker in front of the name -- the only highlight a
     plain `Row`/`Column` tile has available; there is no per-tile
     background-color primitive the way a real selectable widget
-    (`DataTable`/`List`) gets from the engine's own theme."""
+    (`DataTable`/`List`) gets from the engine's own theme.
+
+    Both leaves get a `_THUMB_ID_PREFIX`-prefixed id (`thumb_node_for_widget`'s
+    own doc on why): clicking the thumbnail or its own name both resolve to
+    the same tile, not just a click that happens to land on the image
+    half."""
     widget_id = f"{_THUMB_ID_PREFIX}{tab}:{index}"
+    label_id = f"{widget_id}:label"
     glyph = details._codicon_glyph(node)
     if is_raster_image(node):
-        media = Image(str(node.path), id=widget_id, fit="Contain", fallback_text=glyph, size={"Fixed": image_px})
+        media = Image(
+            str(node.path),
+            id=widget_id,
+            fit="Contain",
+            fallback_text=glyph,
+            intrinsic_size=raster_image_dimensions(node),
+            size={"Fixed": image_px},
+        )
     else:
         media = Text(glyph, id=widget_id, size={"Fixed": image_px})
     name = details._display_name(node, show_extensions=fm.show_extensions, collisions=collisions)
     label = details._ellipsize(name, _THUMB_LABEL_MAX_CHARS)
     marker = "▸ " if selected else "  "  # ▸, same width either way so a tile never reflows on selection
-    return Column(media, Text(f"{marker}{label}"), size={"Fixed": width_px})
+    return Column(media, Text(f"{marker}{label}", id=label_id), size={"Fixed": width_px})
+
+
+def thumb_node_for_widget(fm, widget_id: object) -> "FsNode | None":
+    """The filmstrip item `widget_id` (a `MouseUp`/`DoubleClick` event's own
+    `widget` field, see `app.py`'s `_dispatch`) names, or `None` if it isn't
+    one of this frame's own thumbnail ids at all (some other widget), names
+    a stale tab (the active tab changed between the click landing and this
+    event reaching here), or is out of range of that tab's own current
+    filmstrip (a reload/filter/sort change narrowed it since the frame that
+    painted this id) -- the same "resolved id, bounds-checked against *now*"
+    contract `FileManager._row_for_id` already follows for every other
+    click-driven selection in this app.
+
+    A raw `MouseUp`/`DoubleClick`'s own `widget` is the only seam available
+    for this at all: neither `Column` (the tile's own wrapper, `_thumb_tile`)
+    nor `Text`/`Image` (its two leaves) is an engine-interactive node kind
+    with a click event of its own (`Button`/`IconGrid`/`List`/`DataTable`
+    and friends are -- see this module's own doc on why `IconGrid` isn't a
+    fit here) -- but the engine still hit-tests *every* leaf with an id
+    against an incoming pointer event and reports whichever one the pointer
+    landed on as that event's own `widget`, interactive or not. `_thumb_tile`
+    gives both its media and label leaf one of these ids for exactly that
+    reason."""
+    if not isinstance(widget_id, str) or not widget_id.startswith(_THUMB_ID_PREFIX):
+        return None
+    rest = widget_id[len(_THUMB_ID_PREFIX) :]
+    parts = rest.split(":")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    tab, index = int(parts[0]), int(parts[1])
+    if tab != fm.active_tab:
+        return None
+    children = fm._visible_children(fm.cursor)
+    if not 0 <= index < len(children):
+        return None
+    return children[index]
+
+
+def _window_spacer(tile_count: int, stride_px: float, gap_px: float) -> Node:
+    """A plain, idless `Column` standing in for `tile_count` tiles
+    `filmstrip_leaf` chose not to build -- `tile_count * stride_px -
+    gap_px` wide, the exact width `tile_count` real tiles plus the
+    `tile_count - 1` gaps between them would have cost, so the `Row`'s one
+    real gap on either side of this spacer (to whichever real tile comes
+    next) lands the window's first built tile at exactly the x position it
+    would have painted at among the full, unwindowed set. Only ever called
+    with `tile_count >= 1` (`filmstrip_leaf` skips the spacer outright
+    otherwise) -- `tile_count * stride_px - gap_px` is still well-defined at
+    1 (one tile's own `width_px`, no gap left over), just not meaningful at
+    0, where there is no "one gap between them" to subtract in the first
+    place."""
+    return Column(size={"Fixed": max(0, int(tile_count * stride_px - gap_px))})
+
+
+def _content_width_px(tile_count: int, stride_px: float, gap_px: float) -> float:
+    """The filmstrip's own full content width: `tile_count` tiles plus the
+    `tile_count - 1` gaps between them, `0.0` for an empty folder (there is
+    no "one gap fewer than the tile count" to subtract at all there)."""
+    return max(0.0, tile_count * stride_px - gap_px) if tile_count else 0.0
+
+
+def clamp_scroll_offset(fm, offset: float) -> float:
+    """`offset` clamped into `fm.cursor`'s own current filmstrip bounds --
+    `[0, content width - viewport width]`, `0.0` for a folder with nothing
+    to scroll. `app.py`'s own `_dispatch` is the only caller: a raw mouse-
+    wheel `Scroll` event (`views.gallery`'s own module doc on why this
+    module owns the result, rather than the typed `Scroll` node's own
+    uncontrolled position, once a thumbnail's own clickable id is in the
+    way) has no clamp of its own to apply a delta against."""
+    folder = fm.cursor
+    if folder.load_error:
+        return 0.0
+    children = fm._visible_children(folder)
+    if not children:
+        return 0.0
+    width_px = _fixed_col_width_px(_THUMB_WIDTH_CELLS, fm._char_width)
+    gap_px = details._PANE_GAP_PX
+    stride_px = width_px + gap_px
+    viewport_px = _fixed_col_width_px(details._grid_pane_width_cells(fm), fm._char_width)
+    max_offset = max(0.0, _content_width_px(len(children), stride_px, gap_px) - viewport_px)
+    return max(0.0, min(float(offset), max_offset))
 
 
 def filmstrip_leaf(fm) -> dict:
     """The `scroll`+`row` subtree: one fixed-width tile per item in
-    `fm.cursor`, wrapped in a horizontal `scroll` pinned far enough right
-    that the selected tile is always fully visible -- "scrolled
-    horizontally to keep the selection visible", the issue's own TUI
-    degradation line -- mirroring `columns.columns_leaf`'s identical
-    scroll-to-focused-column math."""
+    `fm.cursor`'s own filmstrip window (`_window_spacer`'s own doc), padded
+    back out to every item's full width with up to two spacer nodes so the
+    `scroll`'s own content -- hence its scrollbar -- still spans the whole
+    folder. `fm._gallery_scroll_offset` is this module's own state, not the
+    typed `Scroll` node's uncontrolled position (this module's own doc on
+    why): passed as `offset` on *every* render, snapped to reveal the
+    selection on the one render `fm.selected_file` just changed
+    (`fm._gallery_scroll_anchor`, compared by identity), left exactly as
+    `app.py`'s own `_dispatch` last set it from a real wheel/scrollbar move
+    every other render -- "scrolled horizontally to keep the selection
+    visible", the issue's own TUI degradation line, mirroring
+    `columns.columns_leaf`'s identical scroll-to-focused-column math for
+    that one render only."""
     folder = fm.cursor
     if folder.load_error:
         return details.unreadable_leaf(folder, GALLERY_SCROLL_ID)
@@ -140,18 +301,50 @@ def filmstrip_leaf(fm) -> dict:
     image_px = details._fixed_size_px(_THUMB_IMAGE_ROWS, fm._line_height)
     sel_idx = _selected_index(children, fm.selected_file)
     tab = fm.active_tab
-    tiles = [
+    gap_px = details._PANE_GAP_PX
+    stride_px = width_px + gap_px
+    viewport_px = _fixed_col_width_px(details._grid_pane_width_cells(fm), fm._char_width)
+
+    # A real selection change (identity-compared, same `_selected_index`
+    # already is) is the one event this snaps the scroll to -- every other
+    # render just keeps `fm._gallery_scroll_offset` exactly as a real wheel/
+    # scrollbar move last left it, instead of overwriting it every frame
+    # the way this used to.
+    if fm.selected_file is not fm._gallery_scroll_anchor:
+        anchor = sel_idx if sel_idx is not None else 0
+        anchor_right_px = (anchor + 1) * stride_px - gap_px
+        fm._gallery_scroll_offset = clamp_scroll_offset(fm, anchor_right_px - viewport_px)
+        fm._gallery_scroll_anchor = fm.selected_file
+    offset = fm._gallery_scroll_offset
+
+    # The tile window: whatever's within one viewport-width's margin of
+    # `fm._gallery_scroll_offset` either side, so an ordinary wheel/
+    # scrollbar move never has to wait a frame for the tile it just
+    # revealed to pop in, and the selected tile stays built even if it's
+    # scrolled further than that out of view (so its marker/highlight never
+    # just vanishes out from under a still-valid selection).
+    margin = max(1, math.ceil(viewport_px / stride_px)) if stride_px > 0 else 1
+    first_visible = int(fm._gallery_scroll_offset // stride_px) if stride_px > 0 else 0
+    last_visible = int((fm._gallery_scroll_offset + viewport_px) // stride_px) if stride_px > 0 else 0
+    start = max(0, first_visible - margin)
+    end = min(len(children), last_visible + margin + 1)
+    if sel_idx is not None:
+        start = min(start, sel_idx)
+        end = max(end, sel_idx + 1)
+
+    tiles: list[Node] = []
+    if start > 0:
+        tiles.append(_window_spacer(start, stride_px, gap_px))
+    tiles.extend(
         _thumb_tile(
             fm, node, tab=tab, index=i, selected=i == sel_idx, width_px=width_px, image_px=image_px, collisions=collisions
         )
-        for i, node in enumerate(children)
-    ]
-    row = Row(*tiles, gap=details._PANE_GAP_PX)
-    viewport_px = _fixed_col_width_px(details._grid_pane_width_cells(fm), fm._char_width)
-    anchor = sel_idx if sel_idx is not None else 0
-    pane_stride_px = width_px + details._PANE_GAP_PX
-    anchor_right_px = (anchor + 1) * pane_stride_px - details._PANE_GAP_PX
-    offset = max(0.0, float(anchor_right_px - viewport_px))
+        for i, node in enumerate(children[start:end], start=start)
+    )
+    if end < len(children):
+        tiles.append(_window_spacer(len(children) - end, stride_px, gap_px))
+
+    row = Row(*tiles, gap=gap_px)
     return Scroll(row, id=GALLERY_SCROLL_ID, axis="horizontal", offset=offset, size={"Fixed": strip_height_px})
 
 
