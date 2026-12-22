@@ -111,3 +111,28 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
     tree_node = body.children["first"]
     frame = tree_node.build(tree_node.id, {})
     assert frame["tree"]["selected_path"] is None
+
+
+def test_a_narrow_ratio_never_clips_the_longest_boot_volume_name(tmp_path):
+    """A 0.2 ratio of a 100-column window is 20 columns, narrower than
+    "Macintosh HD" + its icon + the tree's border: the effective sidebar width
+    has a floor (`MIN_SIDEBAR_CELLS`) while the *stored* ratio is untouched."""
+    from quadrafiles.app import MIN_SIDEBAR_CELLS
+    from quadrafiles.places import Place, PlaceSection
+
+    section = PlaceSection("Locations", [Place("Macintosh HD", tmp_path, "root-folder", "\u25a3")])
+    fm = FileManager(tmp_path, width=100, height=24, sections=[section], settings_path=tmp_path / "s.json")
+    fm.ratio = 0.1  # a drag to a narrow sidebar
+
+    fm.step({"MouseMoved": {"position": {"x": 50.0, "y": 10.0}, "buttons": {}}})
+
+    assert "Macintosh HD" in fm.app.screen()
+    assert fm.ratio * 100 >= MIN_SIDEBAR_CELLS - 0.01
+    assert fm.model.ratio == 0.1, "the user's own stored ratio is never overwritten by the floor"
+    fm._flush_settings()
+    assert FileManager(tmp_path, width=100, height=24, sections=[], settings_path=tmp_path / "s.json").model.ratio == 0.1
+
+
+def test_a_wide_window_keeps_the_stored_ratio(tmp_path):
+    fm = FileManager(tmp_path, width=240, height=24, sections=[], settings_path=tmp_path / "s.json")
+    assert fm.ratio == pytest.approx(0.2)

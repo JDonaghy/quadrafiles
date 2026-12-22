@@ -138,10 +138,12 @@ def _context_menu(fm: FileManager, h: Harness) -> None:
 
 
 def _path_bar(fm: FileManager, h: Harness) -> None:
-    """Step 4: dismiss the previous step's still-open context menu, then
-    open `Documents` so the address bar paints a multi-segment breadcrumb
-    trail."""
+    """Step 4: dismiss the previous step's still-open context menu, turn
+    on Finder's opt-in Path Bar (View > Show Path Bar -- the default toolbar
+    shows only the folder's name, `chrome.toolbar_bar`), then open
+    `Documents` so the bar paints a multi-segment breadcrumb trail."""
     fm.step(_ESCAPE_EVENT)
+    fm.show_path_bar = True
     folder = fm.open[fm.active_tab]
     idx = [c.name for c in fm._visible_children(folder)].index("Documents")
     fm.step({"DataTable": [f"fm:grid:{fm.active_tab}", {"RowActivated": {"idx": idx}}]})
@@ -155,7 +157,19 @@ def _quick_look(fm: FileManager, h: Harness) -> None:
     depth = len(fm.root.path.parts) - 1  # the crumb for the demo root itself
     fm.step({"Breadcrumbs": [f"fm:addr:{fm.active_tab}", {"CrumbClicked": {"index": depth}}]})
     _pointer(h, "Notes.txt")
+    fm.show_path_bar = False  # back to Finder's default chrome for the remaining captures
     fm.preview_visible = True
+    fm.app.step()
+
+
+def _gallery(fm: FileManager, h: Harness) -> None:
+    """Step 6: Gallery view -- the large preview, the filmstrip of per-type
+    icon tiles with the selected one highlighted, and the inspector pane
+    with the file's information."""
+    fm.preview_visible = False
+    fm._set_view_mode("gallery")
+    report = next(c for c in fm._visible_children(fm.cursor) if c.name == "Report.pdf")
+    fm._set_selected_file(report)
     fm.app.step()
 
 
@@ -171,6 +185,7 @@ TOUR: tuple[Step, ...] = (
     Step("context-menu", _context_menu),
     Step("path-bar", _path_bar),
     Step("quick-look", _quick_look),
+    Step("gallery", _gallery),
 )
 
 

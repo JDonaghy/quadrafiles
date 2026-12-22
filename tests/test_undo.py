@@ -165,7 +165,8 @@ def test_undo_new_folder_moves_it_into_the_trash(sample_tree):
     assert list(fm.actions._trash._dir.glob("*untitled folder")), "not in the fake trash dir"
 
 
-def test_redo_new_folder_restores_it_from_the_trash(sample_tree):
+def test_redo_new_folder_restores_it_from_the_trash(monkeypatch, sample_tree):
+    monkeypatch.setattr(ops, "UNDO_SUPPORTED", True)  # the fake trash restores; real macOS cannot yet
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 

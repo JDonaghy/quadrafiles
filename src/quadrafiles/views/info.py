@@ -168,6 +168,37 @@ def single_node_lines(fm, node: FsNode, *, width: int) -> list[str]:
     return lines
 
 
+def single_node_fields(fm, node: FsNode) -> list[tuple[str, str]]:
+    """The same facts `single_node_lines` words as "Label: value" strings,
+    as `(label, value)` pairs in Get Info's own order -- Kind, Size,
+    Modified, Created, Where (one unwrapped line), Permissions -- for the
+    gallery inspector (`views.inspector`), which lays labels and values out
+    in two columns itself. `Created` is `st_birthtime` falling back to
+    `st_ctime`, exactly as `single_node_lines` reads it. A node that no
+    longer stats yields just its Kind and a "No longer on disk" note."""
+    kind = human_kind(node.name, node.is_dir)
+    try:
+        st = node.path.stat()
+    except OSError:
+        return [("Kind", kind), ("Status", "No longer on disk")]
+    if node.is_dir:
+        size = fm._folder_size_text(node, st.st_mtime_ns).removeprefix("Size: ")
+    else:
+        size = human_size(st.st_size)
+    where = node.parent.path if node.parent is not None else node.path.parent
+    created = getattr(st, "st_birthtime", st.st_ctime)
+    fields = [
+        ("Kind", kind),
+        ("Size", size),
+        ("Modified", human_mtime(st.st_mtime)),
+        ("Created", human_mtime(created)),
+        ("Where", str(where)),
+    ]
+    permissions = _permissions_line(st).removeprefix("Permissions: ")
+    fields.append(("Permissions", permissions))
+    return fields
+
+
 def multi_node_lines(nodes: list[FsNode]) -> list[str]:
     """Kind (file/folder counts)/Size for a multi-selection -- the old
     modal dialog's own `_request_get_info_many` aggregate, unchanged: a

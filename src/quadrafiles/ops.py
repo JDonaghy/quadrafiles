@@ -2367,6 +2367,12 @@ class _OpsMixin:
             return f"Size: {human_size(cached[1])}"
         task = self._size_tasks.get(key)
         if task is None:
+            if getattr(self, "waker", None) is None:
+                # Frame 0, rendered inside `App(...)` before `__init__` has
+                # a waker for the task engine to wake through (a session
+                # restored into Gallery paints the inspector's Size line
+                # that early): the next frame starts the walk.
+                return "Calculating…"
             task = self._start_folder_size_task(node, key, mtime_ns)
         bytes_done = task.bytes_done
         if bytes_done <= 0:

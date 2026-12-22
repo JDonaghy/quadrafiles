@@ -47,20 +47,21 @@ themselves -- they are read from `views/details.py`'s `icon_grid_table`
 into `QuiApp` from there (the reentrant-borrow panic). A cache miss is
 queued instead and answered with `None` (today's codicon-only fallback).
 
-`IconCache.resolve_pending` is what actually calls the service and fills
-the cache -- but nothing in this running app's own dispatch calls it yet.
-Not for the reentrant-borrow reason render/`_handle`/`_dispatch` calls
-into `qui` have -- `icon_for_path`/`thumbnail_for_path` take no `qui`
-handle, so there's no borrow to collide with calling them from a handler
--- but both release the GIL specifically because they may shell out
-(`qlmanage`/`gio`) or touch disk, and this app has no off-main-thread call
-path to hand that to yet (`QuiApp`/`QuiAppActions` are `#[unsendable]`,
-the same wall `ops.py`'s own module doc describes for `self.actions`) --
-calling either synchronously from a handler would stall the one thread
-painting every frame for however long the lookup takes. `resolve_pending`
-stays the seam `tests/test_os_icons.py`/`tests/test_icons.py` call
-directly, and is where a real wiring (a worker thread posting the result
-back through a `QuiAppWaker`) lands once this app adds one.
+Two ways to fill the cache:
+
+* `IconCache.request_async(notify)` is the real wiring: `FileManager` calls
+  it from its one post-event hook (never from `render`, never inside a
+  `qui` call), it drains the misses `icon_for`/`thumbnail_for` queued into a
+  small `ThreadPoolExecutor`, and `notify` -- which posts the app's
+  `ICON_WAKE` through the `QuiAppWaker`, the same thread-safe wake search/
+  fs-watch/tasks already post from their own worker threads -- fires once
+  per coalesced batch so the next frame paints the freshly-arrived images.
+  `icon_for_path`/`thumbnail_for_path` are module-level (no `qui` handle,
+  so no reentrant borrow) and release the GIL because they may shell out
+  (`qlmanage`/`gio`) or touch disk, which is exactly why they run off the
+  UI thread.
+* `IconCache.resolve_pending` is the synchronous seam
+  `tests/test_os_icons.py`/`tests/test_icons.py` call directly.
 
 Even with real bitmaps available from `icon_for_path`/`thumbnail_for_path`,
 the list view's own Name cell (`views/details.py`'s `TreeTable` row) cannot
@@ -73,10 +74,12 @@ icons/thumbnails show in the icon grid only, until quadraui adds one."""
 from __future__ import annotations
 
 import mimetypes
+import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 from quadraui import QuadrauiError
 from quadraui import icon_for_path as _quadraui_icon_for_path
@@ -242,10 +245,10 @@ class _BackendIconService:
     file no backend can preview), and `QuadrauiError` (`UnsupportedError`
     on a build with no platform services at all) is caught and turned
     into the same `None` -- never raised into `IconCache`. This class is
-    never called from this app's own dispatch (see the module doc on why
-    there is no call site wired for that yet); it is reached directly by
-    `tests/test_os_icons.py` (via a stub `IconService`) and
-    `tests/test_icons.py` (against the real installed quadraui)."""
+    only ever called from `IconCache`'s worker threads
+    (`IconCache.request_async`), never from a render or handler; it is also
+    reached directly by `tests/test_os_icons.py` (via a stub `IconService`)
+    and `tests/test_icons.py` (against the real installed quadraui)."""
 
     def icon_for_path(self, path: Path, *, is_dir: bool) -> Optional[ImageSourceSpec]:
         try:
@@ -294,13 +297,11 @@ class IconCache:
     (`views/details.py::icon_grid_table`) and must never call `self.
     _service` themselves -- see the module doc's reentrant-borrow note. A
     cache miss is recorded in `_pending_icons`/`_pending_thumbs` instead
-    and answered with `None`; `resolve_pending` is what actually calls
-    `_service` and fills the cache for a later render to read -- but
-    nothing in `FileManager`'s own dispatch calls it today, since this
-    app has no off-main-thread call path yet for the blocking I/O either
-    real call may do (see the module doc). It is exercised directly by
-    `tests/test_os_icons.py`/`tests/test_icons.py` and is where a real
-    wiring lands once a call path exists."""
+    and answered with `None`; `request_async` (the worker-thread path
+    `FileManager._request_icons` drives) or `resolve_pending` (the
+    synchronous seam) is what actually calls `_service` and fills the
+    cache for a later render to read. `resolve_pending` is exercised
+    directly by `tests/test_os_icons.py`."""
 
     def __init__(self, service: IconService) -> None:
         self._service = service
@@ -308,12 +309,22 @@ class IconCache:
         self._thumbs: "OrderedDict[tuple[str, Optional[float]], Optional[ImageSourceSpec]]" = OrderedDict()
         self._pending_icons: dict[str, Node] = {}
         self._pending_thumbs: dict[tuple[str, Optional[float]], Node] = {}
+        # `request_async`'s own state: a lock guarding every dict above
+        # (workers write results from other threads), the keys already handed
+        # to a worker (so a render that re-queues a still-in-flight miss
+        # doesn't fetch it twice), and the lazily-created pool.
+        self._lock = threading.RLock()
+        self._in_flight_icons: set[str] = set()
+        self._in_flight_thumbs: set[tuple[str, Optional[float]]] = set()
+        self._executor: ThreadPoolExecutor | None = None
 
     def icon_for(self, node: Node) -> Optional[ImageSourceSpec]:
         key = _type_key(node.path, node.is_dir)
-        if key in self._icons:
-            return self._icons[key]
-        self._pending_icons[key] = node
+        with self._lock:
+            if key in self._icons:
+                return self._icons[key]
+            if key not in self._in_flight_icons:
+                self._pending_icons[key] = node
         return None
 
     def thumbnail_for(self, node: Node) -> Optional[ImageSourceSpec]:
@@ -328,30 +339,116 @@ class IconCache:
         if node.is_dir:
             return None
         key = (str(node.path), node.mtime)
-        if key in self._thumbs:
-            self._thumbs.move_to_end(key)
-            return self._thumbs[key]
-        self._pending_thumbs[key] = node
+        with self._lock:
+            if key in self._thumbs:
+                self._thumbs.move_to_end(key)
+                return self._thumbs[key]
+            if key not in self._in_flight_thumbs:
+                self._pending_thumbs[key] = node
         return None
+
+    def has_pending(self) -> bool:
+        """Whether a render queued any miss `request_async` (or
+        `resolve_pending`) has not picked up yet."""
+        with self._lock:
+            return bool(self._pending_icons or self._pending_thumbs)
+
+    def _fetch_icon(self, node: Node) -> Optional[ImageSourceSpec]:
+        try:
+            return self._service.icon_for_path(node.path, is_dir=node.is_dir)
+        except Exception:  # a misbehaving service is "no icon", never a crashed worker
+            return None
+
+    def _fetch_thumbnail(self, node: Node) -> Optional[ImageSourceSpec]:
+        try:
+            return self._service.thumbnail_for_path(node.path, node.mtime)
+        except Exception:
+            return None
+
+    def request_async(self, notify: Callable[[], None]) -> bool:
+        """Hand every cache miss `icon_for`/`thumbnail_for` queued to a small
+        worker pool (the service calls may shell out or hit the disk, so
+        never on the UI thread), store each result under the lock, and call
+        `notify()` once when the whole batch has landed -- the caller posts a
+        wake from it so the next frame paints the new images. Misses already
+        in flight are not re-requested. Returns whether anything was
+        dispatched. Never call from `render`; `FileManager._after_event` is
+        the one call site."""
+        with self._lock:
+            icons = dict(self._pending_icons)
+            thumbs = dict(self._pending_thumbs)
+            self._pending_icons.clear()
+            self._pending_thumbs.clear()
+            if not icons and not thumbs:
+                return False
+            self._in_flight_icons.update(icons)
+            self._in_flight_thumbs.update(thumbs)
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="quadrafiles-icons")
+            remaining = [len(icons) + len(thumbs)]
+
+        def finish() -> None:
+            with self._lock:
+                remaining[0] -= 1
+                last = remaining[0] == 0
+            if last:
+                try:
+                    notify()
+                except Exception:  # a dead waker (shutdown) must not kill the pool thread
+                    pass
+
+        def run_icon(key: str, node: Node) -> None:
+            result = self._fetch_icon(node)
+            with self._lock:
+                self._icons[key] = result
+                self._in_flight_icons.discard(key)
+            finish()
+
+        def run_thumb(key: tuple[str, Optional[float]], node: Node) -> None:
+            result = self._fetch_thumbnail(node)
+            with self._lock:
+                self._thumbs[key] = result
+                self._thumbs.move_to_end(key)
+                while len(self._thumbs) > _MAX_CACHED_THUMBS:
+                    self._thumbs.popitem(last=False)
+                self._in_flight_thumbs.discard(key)
+            finish()
+
+        for key, node in icons.items():
+            self._executor.submit(run_icon, key, node)
+        for key, node in thumbs.items():
+            self._executor.submit(run_thumb, key, node)
+        return True
+
+    def in_flight(self) -> bool:
+        """Whether any `request_async` batch is still running (tests wait on
+        this before delivering the wake)."""
+        with self._lock:
+            return bool(self._in_flight_icons or self._in_flight_thumbs)
 
     def resolve_pending(self) -> bool:
         """Fetch every cache miss `icon_for`/`thumbnail_for` queued since
-        the last call, through the real `IconService`. Nothing in this
-        app's own dispatch calls this today -- see the module/class doc
-        on why there is no call path wired for it yet. Returns whether
-        anything was actually queued, so a caller can tell a fetch just
-        landed without re-reading the cache itself; nothing here reacts
-        to that on its own, since a later render already reads
-        `_icons`/`_thumbs` directly."""
-        if not self._pending_icons and not self._pending_thumbs:
+        the last call, synchronously, through the real `IconService` -- the
+        seam `tests/test_os_icons.py`/`tests/test_icons.py` call directly;
+        the running app uses `request_async` instead. Returns whether
+        anything was actually queued."""
+        with self._lock:
+            icons = dict(self._pending_icons)
+            thumbs = dict(self._pending_thumbs)
+            self._pending_icons.clear()
+            self._pending_thumbs.clear()
+        if not icons and not thumbs:
             return False
-        for key, node in self._pending_icons.items():
-            self._icons[key] = self._service.icon_for_path(node.path, is_dir=node.is_dir)
-        self._pending_icons.clear()
-        for key, node in self._pending_thumbs.items():
-            self._thumbs[key] = self._service.thumbnail_for_path(node.path, node.mtime)
-            self._thumbs.move_to_end(key)
-        self._pending_thumbs.clear()
-        while len(self._thumbs) > _MAX_CACHED_THUMBS:
-            self._thumbs.popitem(last=False)
+        for key, node in icons.items():
+            result = self._service.icon_for_path(node.path, is_dir=node.is_dir)
+            with self._lock:
+                self._icons[key] = result
+        for key, node in thumbs.items():
+            result = self._service.thumbnail_for_path(node.path, node.mtime)
+            with self._lock:
+                self._thumbs[key] = result
+                self._thumbs.move_to_end(key)
+        with self._lock:
+            while len(self._thumbs) > _MAX_CACHED_THUMBS:
+                self._thumbs.popitem(last=False)
         return True

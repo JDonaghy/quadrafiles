@@ -114,6 +114,14 @@ class Model:
     ratio: float = 0.2  # sidebar width fraction
     preview_ratio: float = 0.65  # details-vs-preview width fraction, within the body's second pane
     preview_visible: bool = False  # `p`/header-×/View menu toggle; preview_ratio is kept either way
+    # Finder-parity (gallery inspector / toolbar): the gallery's own
+    # Information/Tags inspector (on by default, like Finder's), the opt-in
+    # bottom Path Bar, and which address-bar style `chrome.address_bar`
+    # paints ("finder": back/forward + folder title + toolbar menus;
+    # "crumbs": the old breadcrumb path bar).
+    gallery_inspector_visible: bool = True
+    show_path_bar: bool = False
+    address_style: str = "finder"
 
     # Filter/sort/rename state for the active details table.
     filter_text: str = ""  # live search query; "" narrows nothing

@@ -299,6 +299,7 @@ def test_alt_v_opens_the_view_menu_with_both_items(sample_tree):
     screen = fm.app.screen()
     assert "Hide Sidebar" in screen
     assert "Show Preview" in screen  # hidden by default; the label says so
+    assert "Show Path Bar" in screen  # opt-in; the label says so
 
 
 def test_view_menu_has_a_sort_by_submenu_matching_the_background_context_menu(sample_tree):
@@ -505,3 +506,23 @@ def test_tui_hints_never_show_a_cmd_glyph(monkeypatch, sample_tree):
     screen = fm.app.screen()
     assert "⌘" not in screen
     assert "Alt+Left" in screen or "Ctrl" in screen
+
+
+def test_show_path_bar_in_the_view_menu_toggles_and_relabels(sample_tree):
+    from quadrafiles.views.chrome import MENU_VIEW_PATH_BAR_ID
+
+    fm = FileManager(sample_tree)
+    assert fm.show_path_bar is False
+
+    fm.step({"MenuActivated": MENU_VIEW_PATH_BAR_ID})
+    assert fm.show_path_bar is True
+    fm.step({"MenuActivated": MENU_VIEW_PATH_BAR_ID})
+    assert fm.show_path_bar is False
+
+
+def test_the_view_menu_item_says_hide_path_bar_while_it_is_showing(sample_tree):
+    fm = FileManager(sample_tree)
+    fm.show_path_bar = True
+    _focus_menu_bar(fm)
+    fm.step(_alt("v"))
+    assert "Hide Path Bar" in fm.app.screen()

@@ -127,6 +127,9 @@ class Settings:
     ratio: float = 0.2
     preview_ratio: float = 0.65
     preview_visible: bool = False
+    gallery_inspector_visible: bool = True
+    show_path_bar: bool = False
+    address_style: str = "finder"
     # Tri-state, same as `FileManager._sidebar_override`: `None` means "no
     # override yet, follow the viewport width" rather than "hidden".
     sidebar_visible: bool | None = None
@@ -187,6 +190,15 @@ def load_settings(path: Path | None = None) -> tuple[Settings, str | None]:
     return settings, None
 
 
+ADDRESS_STYLES = ("finder", "crumbs")
+
+
+def _address_style(value: object) -> str:
+    """`value` if it names a known address-bar style, else the default --
+    a hand-edited or future-version value degrades instead of raising."""
+    return value if value in ADDRESS_STYLES else "finder"
+
+
 def _str_list(value: object) -> list[str] | None:
     """`value` coerced to a list of its `str` elements (dropping any
     other-typed one), or `None` when `value` itself isn't a list at all --
@@ -228,6 +240,9 @@ def _settings_from_dict(raw: dict) -> Settings:
         ratio=float(raw.get("ratio", 0.2)),
         preview_ratio=float(raw.get("preview_ratio", 0.65)),
         preview_visible=bool(raw.get("preview_visible", False)),
+        gallery_inspector_visible=bool(raw.get("gallery_inspector_visible", True)),
+        show_path_bar=bool(raw.get("show_path_bar", False)),
+        address_style=_address_style(raw.get("address_style")),
         sidebar_visible=bool(sidebar_visible) if sidebar_visible is not None else None,
         show_hidden=bool(raw.get("show_hidden", False)),
         show_extensions=bool(raw.get("show_extensions", True)),
@@ -254,6 +269,9 @@ def _settings_to_dict(settings: Settings) -> dict:
         "ratio": settings.ratio,
         "preview_ratio": settings.preview_ratio,
         "preview_visible": settings.preview_visible,
+        "gallery_inspector_visible": settings.gallery_inspector_visible,
+        "show_path_bar": settings.show_path_bar,
+        "address_style": settings.address_style,
         "sidebar_visible": settings.sidebar_visible,
         "show_hidden": settings.show_hidden,
         "show_extensions": settings.show_extensions,

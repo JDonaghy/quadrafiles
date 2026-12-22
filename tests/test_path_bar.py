@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import crumb_address_bar
+
 from quadrafiles import FileManager
 
 
@@ -35,7 +37,7 @@ def _crumbs_text(ui) -> str:
 
 
 def test_deep_path_at_80_columns_ends_with_the_current_folder(deep_tree, h):
-    fm = FileManager(deep_tree, width=80, height=30)
+    fm = crumb_address_bar(FileManager(deep_tree, width=80, height=30))
     ui = h(fm)
     crumbs = _crumbs_text(ui)
     assert crumbs.endswith("deep-tree")
@@ -45,7 +47,7 @@ def test_deep_path_at_80_columns_ends_with_the_current_folder(deep_tree, h):
 
 
 def test_clicking_the_second_to_last_crumb_goes_up_one_level(deep_tree, h):
-    fm = FileManager(deep_tree, width=80, height=30)
+    fm = crumb_address_bar(FileManager(deep_tree, width=80, height=30))
     ui = h(fm)
     ui.click_text("projects")
     assert fm.cursor.path == deep_tree.parent
@@ -54,7 +56,7 @@ def test_clicking_the_second_to_last_crumb_goes_up_one_level(deep_tree, h):
 
 def test_ctrl_l_tab_completes_a_folder_name_and_enter_navigates(tmp_path, h):
     (tmp_path / "alpha").mkdir()
-    fm = FileManager(tmp_path, width=120, height=30)
+    fm = crumb_address_bar(FileManager(tmp_path, width=120, height=30))
     ui = h(fm)
 
     ui.press("l", ctrl=True)
@@ -72,7 +74,7 @@ def test_ctrl_l_tab_completes_a_folder_name_and_enter_navigates(tmp_path, h):
 
 
 def test_escape_restores_the_crumbs_without_navigating(deep_tree, h):
-    fm = FileManager(deep_tree, width=80, height=30)
+    fm = crumb_address_bar(FileManager(deep_tree, width=80, height=30))
     ui = h(fm)
     before = fm.cursor.path
 
@@ -86,7 +88,10 @@ def test_escape_restores_the_crumbs_without_navigating(deep_tree, h):
 
 
 def test_a_missing_path_shows_an_inline_error_and_stays_open(tmp_path, h):
-    fm = FileManager(tmp_path, width=120, height=30)
+    # Wide enough for the whole error on any host: macOS's `/private/var/...`
+    # temp paths are far longer than Linux's `/tmp/...`, and the message
+    # quotes the full path.
+    fm = crumb_address_bar(FileManager(tmp_path, width=240, height=30))
     ui = h(fm)
 
     ui.press("l", ctrl=True)
@@ -102,7 +107,7 @@ def test_a_missing_path_shows_an_inline_error_and_stays_open(tmp_path, h):
 
 def test_a_path_that_resolves_to_a_file_shows_a_not_a_folder_error(tmp_path, h):
     (tmp_path / "readme.txt").write_text("hello")
-    fm = FileManager(tmp_path, width=120, height=30)
+    fm = crumb_address_bar(FileManager(tmp_path, width=120, height=30))
     ui = h(fm)
 
     ui.press("l", ctrl=True)
@@ -117,7 +122,7 @@ def test_a_path_that_resolves_to_a_file_shows_a_not_a_folder_error(tmp_path, h):
 
 def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_path, h):
     (tmp_path / "alpha").mkdir()
-    fm = FileManager(tmp_path, width=120, height=30)
+    fm = crumb_address_bar(FileManager(tmp_path, width=120, height=30))
     ui = h(fm)
     line = ui.screen().splitlines()[1]
     search_x = line.find("⌕")
@@ -145,7 +150,7 @@ def test_a_click_on_the_crumbs_empty_space_is_dropped_while_renaming(tmp_path, h
     click on their own empty trailing space must not steal `edit_mode`
     into "goto" out from under the rename in progress."""
     (tmp_path / "alpha").mkdir()
-    fm = FileManager(tmp_path, width=120, height=30)
+    fm = crumb_address_bar(FileManager(tmp_path, width=120, height=30))
     ui = h(fm)
 
     ui.press("Down")  # cursor onto "alpha"

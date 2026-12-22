@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import activate_child, double_click, find_row, row_id
+from conftest import activate_child, crumb_address_bar, double_click, find_row, row_id
 from quadrafiles import FileManager, keymap, ops
 from quadrafiles.app import DELETE_KEY, LEFT_KEY, _key_event
 from quadrafiles.views import chrome
@@ -171,7 +171,9 @@ def test_bare_left_does_not_hand_focus_to_the_sidebar_at_a_filesystem_root(sampl
 
 
 def test_a_breadcrumb_click_jumps_to_that_ancestor(sample_tree):
-    fm = FileManager(sample_tree / "alpha", width=160, height=30)
+    # The crumbs are the old address style (and the opt-in Path Bar): the
+    # Finder-style toolbar only names the folder.
+    fm = crumb_address_bar(FileManager(sample_tree / "alpha", width=160, height=30))
     depth = len(sample_tree.parts) - 1  # crumb 0 is the filesystem root
 
     fm.step({"Breadcrumbs": ["fm:addr:0", {"CrumbClicked": {"index": depth}}]})

@@ -170,6 +170,9 @@ class _FakeFm:
         self.sidebar_visible = False
         self.ratio = 0.25
         self.preview_visible = False
+        self.info_panel_open = False  # `details.second_pane_open` reads these three
+        self.view_mode = "list"
+        self.gallery_inspector_visible = True
         self.preview_ratio = 0.4
         self.column_overrides = column_overrides or [None, None, None, None]
 
@@ -256,8 +259,14 @@ def test_no_modified_cell_truncates_with_the_preview_open_at_100_columns(tmp_pat
         if "│" in line and ("Folder" in line or ".txt" in line or "Modified" in line)
     ]
     assert table_region, f"couldn't find the grid's own rows:\n{screen}"
+    header = next(line for line in table_region if "Modified" in line)
+    col = next(i for i, cell in enumerate(header.split("│")) if "Modified" in cell)
     for line in table_region:
-        assert "…" not in line, f"a Modified cell truncated with '…':\n{screen}"
+        cells = line.split("│")
+        # Only the Modified column: the neighbouring Kind column may
+        # legitimately ellipsize at this width (the sidebar's minimum width
+        # leaves it less room than before).
+        assert "…" not in cells[col], f"a Modified cell truncated with '…':\n{screen}"
 
 
 def test_no_folder_name_ends_in_a_slash(tmp_path, h):

@@ -132,7 +132,8 @@ def test_click_on_a_thumbnail_selects_it_and_shows_large_preview(sample_tree):
     `MouseUp`). Clicks a file (`readme.txt`), not a folder, so the large
     preview's own header -- `"<name> — <size>"`, unlike the filmstrip
     tile's own name-only label -- is a distinct, asserted string on
-    screen, not just the same text the tile already painted."""
+    screen, not just the same text the tile already painted (now the
+    inspector's "Kind - Size" line at this width)."""
     fm = FileManager(sample_tree, width=120, height=30)
     _select_row(fm, 0)  # alpha
     fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
@@ -143,7 +144,12 @@ def test_click_on_a_thumbnail_selects_it_and_shows_large_preview(sample_tree):
 
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
     assert fm.actions.opened == [], "a single click must never queue an OS open"
-    assert "readme.txt — " in fm.app.screen(), "the large preview header must show the newly-selected file"
+    # At width 120 the inspector is showing (`views.inspector`), which names the
+    # selected file and replaces the one-line "<name> — <size>" header; the
+    # header itself is covered at a narrow width in
+    # `test_gallery_inspector.py::test_the_name_header_returns_when_the_inspector_is_too_narrow`.
+    screen = fm.app.screen()
+    assert "Information" in screen and "Plain Text" in screen, "the inspector must describe the newly-selected file"
 
 
 def _find_thumb(fm: FileManager, text: str) -> tuple[float, float]:
@@ -235,3 +241,125 @@ def test_a_manual_wheel_scroll_is_not_overwritten_by_an_unrelated_render(tmp_pat
     fm.step({"MouseMoved": {"position": {"x": 0.0, "y": 0.0}, "buttons": {}}})
 
     assert names[-1] in fm.app.screen(), f"an unrelated render reset the user's own scroll:\n{fm.app.screen()}"
+
+
+# --- Finder-parity: scroll unit, auto-selection ----------------------------------
+
+
+def _thirty_files(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    names = [f"file_{i:02d}.txt" for i in range(30)]
+    for name in names:
+        (root / name).write_text(name)
+    return root, names
+
+
+def _strip_text(fm: FileManager) -> str:
+    """The filmstrip's label rows (the bottom of the screen above the
+    scrollbar/status line), joined."""
+    return "\n".join(fm.app.screen().splitlines()[-6:])
+
+
+def test_entering_gallery_with_a_far_selection_scrolls_it_into_view(tmp_path):
+    """The strip used to be handed a scroll offset in *pixels* where the
+    TUI's scroll unit is a cell -- eight times too far -- so it painted
+    scrolled to the very end and the selected tile was off screen. The
+    selection set *before* switching to Gallery must be revealed, whole
+    and unclipped."""
+    root, names = _thirty_files(tmp_path)
+    fm = FileManager(root, width=100, height=30)
+    _select_row(fm, 25)
+
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    assert names[25] in _strip_text(fm), f"the selected tile must be on screen:\n{fm.app.screen()}"
+    content_cells = (30 * (16 + 1) - 1)  # 30 tiles of 16 cells + a gap each
+    assert 0 < fm._gallery_scroll_offset <= content_cells, "the offset is in cells on the TUI, never pixels"
+
+
+def test_stepping_right_keeps_the_new_selection_on_screen(tmp_path):
+    root, names = _thirty_files(tmp_path)
+    fm = FileManager(root, width=100, height=30)
+    _select_row(fm, 25)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    fm.step(_key_event(RIGHT_KEY))
+
+    assert fm.selected_file.name == names[26]
+    assert names[26] in _strip_text(fm)
+
+
+def test_stepping_left_does_not_jump_the_strip_while_the_tile_is_visible(tmp_path):
+    """Only a selection that leaves the viewport scrolls it: moving back one
+    tile that is already fully on screen leaves the offset exactly where it
+    was (the old snap pinned the selected tile to the right edge every time)."""
+    root, names = _thirty_files(tmp_path)
+    fm = FileManager(root, width=100, height=30)
+    _select_row(fm, 25)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    before = fm._gallery_scroll_offset
+
+    fm.step(_key_event({"Named": "Left"}))
+
+    assert fm.selected_file.name == names[24]
+    assert fm._gallery_scroll_offset == before
+
+
+def test_a_wheel_over_a_thumbnail_moves_the_strip_by_cells_not_eighths_of_one(tmp_path):
+    root, names = _thirty_files(tmp_path)
+    fm = FileManager(root, width=100, height=30)
+    _select_row(fm, 0)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    x, y = _find_thumb(fm, names[1])
+    label_x_before = x
+
+    fm.step({"Scroll": {"delta": {"x": 4.0, "y": 0.0}, "position": {"x": x, "y": y}}})
+
+    assert fm._gallery_scroll_offset == pytest.approx(4.0 * fm._char_width)
+    label_x_after = _find_thumb(fm, names[1])[0]
+    assert label_x_before - label_x_after == pytest.approx(4.0), "four notches = four cells on the TUI"
+
+
+def test_entering_gallery_with_nothing_selected_selects_the_first_item(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    assert fm.selected_file is None
+
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    assert fm.selected_file is not None and fm.selected_file.name == "alpha", "directories sort first"
+    assert "No file selected" not in fm.app.screen()
+    assert fm.model.selected_files == [fm.selected_file]
+
+
+def test_entering_a_folder_in_gallery_selects_its_first_item(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    _select_row(fm, 0)  # alpha
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    fm.step(_key_event({"Named": "Enter"}))
+
+    assert fm.cursor.name == "alpha"
+    assert fm.selected_file is not None and fm.selected_file.name == "notes.txt"
+
+
+def test_gallery_does_not_invent_a_selection_in_an_empty_folder(tmp_path):
+    fm = FileManager(tmp_path, width=120, height=30)
+
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+
+    assert fm.selected_file is None
+    assert "(empty folder)" in fm.app.screen()
+
+
+def test_a_session_restored_into_gallery_starts_with_a_selection(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    fm._mark_settings_dirty()
+    fm._flush_settings()
+
+    again = FileManager(sample_tree, width=120, height=30, settings_path=fm._settings_path)
+
+    assert again.view_mode == "gallery", "the folder's view mode is restored from settings"
+    assert again.selected_file is not None and again.selected_file.name == "alpha"
+    assert "No file selected" not in again.app.screen()

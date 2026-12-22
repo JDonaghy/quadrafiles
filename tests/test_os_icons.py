@@ -108,53 +108,146 @@ def test_icon_grid_tile_carries_the_stub_services_icon_with_native_icons_on(samp
     assert readme["icon"] == {"codicon": "file", "fallback": " ", "color": None}
 
 
-def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
-    """The render-only pass (`resolve=False`) never touches `IconService`
-    at all, even with a real icon available and `native_icons` on: a cache
-    miss is queued, answered with the codicon-only fallback, and left for
-    an explicit `resolve_pending` call -- never one made from inside a
-    render -- to actually fetch. A synchronous call from here would stall
-    the one thread painting this frame for however long the real
-    backend's lookup takes (`icons.py`'s own module doc on why
-    `resolve_pending` has no call site wired into this app's own
-    dispatch yet)."""
+def test_icon_grid_render_pass_never_blocks_on_the_icon_service(sample_tree):
+    """The render pass never waits on `IconService`, even with a real icon
+    available and `native_icons` on: a cache miss is queued, answered with
+    the codicon-only fallback, and fetched by a worker thread -- a service
+    call made from inside a render would stall the one thread painting this
+    frame for however long the real backend's lookup takes. Proved here by a
+    service that blocks until released: the frame still renders, without the
+    image, while the lookup is in flight."""
+    import threading
+
+    gate = threading.Event()
+
+    class GatedService(_StubIconService):
+        def icon_for_path(self, path, *, is_dir):
+            assert gate.wait(5), "the test never released the lookup"
+            return super().icon_for_path(path, is_dir=is_dir)
+
     fm = FileManager(sample_tree, width=120, height=30)
-    stub = _StubIconService()
+    stub = GatedService()
     fm.icon_cache = IconCache(stub)
     fm.native_icons = True
 
-    items = _icons_grid_items(fm, resolve=False)
+    items = _icons_grid_items(fm, resolve=False)  # returns although the lookup is still blocked
 
     readme = _item_for(items, "readme.txt")
     assert "image" not in readme
-    assert stub.icon_calls == []  # queued, not fetched, during the render-only pass
+    assert stub.icon_calls == []  # the worker is parked on the gate
 
-    assert fm.icon_cache.resolve_pending() is True
-    assert stub.icon_calls  # now actually fetched
-    assert fm.icon_cache.resolve_pending() is False  # nothing left queued
+    gate.set()
+    _wait_for_icons(fm)
+    assert stub.icon_calls  # now actually fetched, off the UI thread
+    assert "image" in _item_for(_icons_grid_items(fm, resolve=False), "readme.txt")
 
 
-def test_after_event_never_resolves_a_queued_icon(sample_tree):
-    """`FileManager._after_event` runs after every dispatched event, but
-    deliberately never calls `icon_cache.resolve_pending` itself: both
-    real backend calls it would make release the GIL to shell out/touch
-    disk, and this app has no off-main-thread call path to hand that to
-    yet (`icons.py`'s own module doc has the full story -- there is no
-    call site wired for it yet). A queued miss stays queued until
-    something outside this app's own dispatch (today, only a test) calls
-    `resolve_pending` directly."""
+def _wait_for_icons(fm: FileManager) -> None:
+    """Wait for `IconCache.request_async`'s worker batch to land, then
+    deliver its `ICON_WAKE` and let one step apply it -- the same dance
+    `conftest.settle_tasks` does for a background job's `TASK_WAKE`."""
+    import time
+
+    from quadrafiles.app import ICON_WAKE
+
+    deadline = time.time() + 5
+    while fm.icon_cache.in_flight() or fm.icon_cache.has_pending():
+        assert time.time() < deadline, "icon batch never finished"
+        time.sleep(0.01)
+    time.sleep(0.05)  # let the worker's own `notify()` post land
+    fm.app.qui.waker().post(ICON_WAKE)
+    fm.app.step()
+
+
+class _ThreadRecordingService(_StubIconService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads: list[object] = []
+
+    def icon_for_path(self, path, *, is_dir):
+        import threading
+
+        self.threads.append(threading.current_thread())
+        return super().icon_for_path(path, is_dir=is_dir)
+
+
+def test_a_queued_icon_is_resolved_off_the_ui_thread_and_a_wake_repaints_it(sample_tree):
+    """The real wiring (`FileManager._request_icons` -> `IconCache.
+    request_async`): rendering the Icons view queues the misses, a worker
+    thread -- never the one painting frames -- calls the service, and the
+    posted `ICON_WAKE` makes the next render carry the arrived image."""
+    import threading
+
+    fm = FileManager(sample_tree, width=120, height=30)
+    stub = _ThreadRecordingService()
+    fm.icon_cache = IconCache(stub)
+    fm.native_icons = True
+
+    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})  # the render queues + dispatches the misses
+    _wait_for_icons(fm)
+
+    assert stub.icon_calls, "the worker must have fetched the queued icons"
+    assert all(t is not threading.main_thread() for t in stub.threads), "never on the UI thread"
+    items = _icons_grid_items(fm, resolve=False)
+    readme = _item_for(items, "readme.txt")
+    assert readme["image"]["source"] == {"Path": "/icons/file.png"}
+
+
+def test_async_requests_dedupe_by_type_key_and_never_refetch_a_cached_one(sample_tree):
     fm = FileManager(sample_tree, width=120, height=30)
     stub = _StubIconService()
     fm.icon_cache = IconCache(stub)
     fm.native_icons = True
-    _icons_grid_items(fm, resolve=False)  # queues readme.txt/alpha's own icon misses
+    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
+    _wait_for_icons(fm)
+    first = len(stub.icon_calls)
+    assert first >= 1
+    # Every `.txt` shares one type key, every folder another: far fewer
+    # lookups than files.
+    assert first <= len(list(sample_tree.iterdir()))
+
+    fm.step({"MouseMoved": {"position": {"x": 1.0, "y": 1.0}, "buttons": {}}})  # another render
+    _wait_for_icons(fm)
+
+    assert len(stub.icon_calls) == first, "a cached type key must not be fetched again"
+
+
+def test_no_icon_service_call_without_native_icons(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    stub = _StubIconService()
+    fm.icon_cache = IconCache(stub)
+    assert fm.native_icons is False
+
+    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
+    fm.step({"MouseMoved": {"position": {"x": 1.0, "y": 1.0}, "buttons": {}}})
+
     assert stub.icon_calls == []
+    assert fm.icon_cache.has_pending() is False
 
-    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})  # any dispatched event runs `_after_event`; idempotent, already "as Icons"
 
-    assert stub.icon_calls == []  # still queued: _after_event never drains it
-    assert fm.icon_cache.resolve_pending() is True  # only an explicit call does
-    assert stub.icon_calls
+def test_a_raising_icon_service_is_swallowed_to_no_icon(sample_tree):
+    class Boom(_StubIconService):
+        def icon_for_path(self, path, *, is_dir):
+            raise RuntimeError("no icon theme")
+
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.icon_cache = IconCache(Boom())
+    fm.native_icons = True
+    fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})
+    _wait_for_icons(fm)
+
+    items = _icons_grid_items(fm, resolve=False)
+    assert "image" not in _item_for(items, "readme.txt"), "a failed lookup leaves the codicon in place"
+
+
+def test_resolve_pending_stays_the_synchronous_seam(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    stub = _StubIconService()
+    fm.icon_cache = IconCache(stub)
+    node = fm._visible_children(fm.cursor)[-1]
+    assert fm.icon_cache.icon_for(node) is None
+    assert fm.icon_cache.resolve_pending() is True
+    assert fm.icon_cache.icon_for(node) is not None
 
 
 def test_icon_grid_tile_stays_codicon_only_on_the_tui_caps_profile(sample_tree):

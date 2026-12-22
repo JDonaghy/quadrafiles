@@ -54,6 +54,7 @@ class _NoDesktopActions:
         self._trash = trash
         self.opened: list[str] = []
         self.revealed: list[str] = []
+        self.opened_with: list[tuple[str, str]] = []
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -63,6 +64,9 @@ class _NoDesktopActions:
 
     def reveal_in_file_manager(self, path: str) -> None:
         self.revealed.append(path)
+
+    def open_with(self, path: str, handler_id: str) -> None:
+        self.opened_with.append((path, handler_id))
 
     def move_to_trash(self, path: str) -> None:
         self._trash.move_to_trash(path)
@@ -279,3 +283,13 @@ def row_id(fm: FileManager, name: str, *, tab: int | None = None) -> str:
     folder = fm.open[tab]
     node = next(c for c in fm._visible_children(folder) if c.name == name)
     return fm._row_id(node)
+
+
+def crumb_address_bar(fm: FileManager) -> FileManager:
+    """Switch `fm` to the old breadcrumb address bar (`address_style =
+    "crumbs"`) and re-render. The Finder-style toolbar is the default; tests
+    of crumb behaviour (the breadcrumb row, Go to Folder, crumb clicks) run
+    against this style, or against the opt-in Path Bar (`show_path_bar`)."""
+    fm.address_style = "crumbs"
+    fm.step({"MouseMoved": {"position": {"x": 0.0, "y": 0.0}, "buttons": {}}})
+    return fm

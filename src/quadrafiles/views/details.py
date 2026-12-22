@@ -1174,6 +1174,46 @@ def _fixed_size_px(value: float, line_height: float) -> int:
     return round(value * _NOMINAL_CELL_PX_HEIGHT)
 
 
+# Spacing scale (nominal wire px) for the gallery/inspector's own padding and
+# gaps. Quantised by the engine to the nearest cell on the TUI (0 rows below
+# ~6px, 1 row from 8px up), so one constant gives airy native spacing and a
+# sensible 0/1-cell TUI one. Deliberately *not* used to change
+# `_PANE_PADDING_PX`/`_PANE_GAP_PX`, which `_grid_pane_width_cells` assumes
+# are equal.
+_SPACE_XS = 4.0
+_SPACE_SM = 8.0
+_SPACE_MD = 12.0
+_SPACE_LG = 16.0
+
+
+def _middle_ellipsize(name: str, max_chars: int) -> str:
+    """`name` capped to `max_chars`, cut in the *middle* ("IMG_20210…237.jpg")
+    so the tail -- the extension, the distinguishing last digits -- survives,
+    unlike `_ellipsize`'s head-only cut."""
+    if len(name) <= max_chars:
+        return name
+    if max_chars <= 1:
+        return name[:max_chars]
+    keep = max_chars - 1
+    tail = keep // 2
+    head = keep - tail
+    return name[:head] + "…" + (name[-tail:] if tail else "")
+
+
+def _wrap_name(name: str, width: int, max_lines: int) -> list[str]:
+    """`name` hard-wrapped into at most `max_lines` lines of `width`
+    characters (Finder wraps a long file name in its inspector rather than
+    truncating it). A name still too long for `max_lines` has its *last*
+    line middle-ellipsized, so the extension survives."""
+    width = max(1, width)
+    lines = [name[i : i + width] for i in range(0, len(name), width)] or [""]
+    if len(lines) <= max_lines:
+        return lines
+    head = lines[: max_lines - 1]
+    rest = name[width * (max_lines - 1) :]
+    return head + [_middle_ellipsize(rest, width)]
+
+
 def _ellipsize(name: str, max_chars: int) -> str:
     """`name` capped to `max_chars` characters, with a trailing "…" marker
     when it had to be cut."""
@@ -1256,9 +1296,27 @@ def _grid_pane_width_cells(fm) -> float:
         remainder = (1.0 - fm.ratio) * max(1.0, body_width - divider - inset)
     else:
         remainder = body_width
-    if fm.preview_visible:
-        return max(1.0, fm.preview_ratio * max(1.0, remainder - divider - inset))
+    if second_pane_open(fm):
+        return max(1.0, second_pane_ratio(fm) * max(1.0, remainder - divider - inset))
     return remainder
+
+
+def second_pane_open(fm) -> bool:
+    """Whether the detail split has a second pane at all right now: the
+    side preview, Get Info, or the gallery inspector."""
+    from . import inspector
+
+    return fm.preview_visible or fm.info_panel_open or inspector.shown(fm)
+
+
+def second_pane_ratio(fm) -> float:
+    """The listing's share of the detail split: the gallery inspector's own
+    (non-persisted) ratio while it is the second pane, else `preview_ratio`."""
+    from . import inspector
+
+    if inspector.shown(fm):
+        return fm._gallery_inspector_ratio
+    return fm.preview_ratio
 
 
 def _flex_column_width_cells(
@@ -2155,9 +2213,9 @@ def icon_grid_table(
     see `icons.py`'s own module doc for why both need that flag and why
     neither ever calls into `fm.app.qui` from in here: a cache miss comes
     back `None` this frame (the existing codicon stays), queued for
-    whatever later calls `fm.icon_cache.resolve_pending` -- nothing in
-    `FileManager`'s own dispatch does that yet, see `icons.py`'s own
-    module doc on why."""
+    `FileManager._request_icons`, which hands the batch to the cache's
+    worker threads after the frame is built; the `ICON_WAKE` they post
+    re-renders with the resolved image (`icons.py`'s own module doc)."""
     items = []
     collisions = _extension_collisions(folder.children or [])
     cut_paths = frozenset(n.path for n in fm._clipboard) if fm.model.clipboard_cut else frozenset()
@@ -2257,7 +2315,7 @@ def preview_column_width_cells(fm) -> float:
     tree_fraction = (1.0 - fm.ratio) if fm.sidebar_visible else 1.0
     return max(
         1.0,
-        tree_fraction * (1.0 - fm.preview_ratio) * fm._viewport_width
+        tree_fraction * (1.0 - second_pane_ratio(fm)) * fm._viewport_width
         - right_padding
         - detail_gap,
     )

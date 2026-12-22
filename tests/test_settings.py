@@ -165,7 +165,7 @@ def test_a_corrupt_settings_file_starts_with_defaults_and_shows_a_status_message
 
     assert "corrupt" in fm.message.lower()
     assert fm.show_hidden is False
-    assert fm.ratio == 0.2
+    assert fm.model.ratio == 0.2  # the stored default (`fm.ratio` is floored by MIN_SIDEBAR_CELLS)
 
 
 def test_revisiting_an_already_saved_folder_does_not_force_sort_user_set(sample_tree, tmp_path):
@@ -252,3 +252,32 @@ def test_view_mode_and_ratios_survive_a_restart(sample_tree, tmp_path):
     assert restarted.ratio == 0.35
     assert restarted.preview_visible is True
     assert restarted.show_hidden is True
+
+
+def test_toolbar_and_inspector_choices_survive_a_restart(sample_tree, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    sections = sample_sections(sample_tree)
+
+    fm = FileManager(sample_tree, sections=sections, settings_path=settings_file)
+    assert (fm.show_path_bar, fm.gallery_inspector_visible, fm.address_style) == (False, True, "finder")
+    fm.show_path_bar = True
+    fm.gallery_inspector_visible = False
+    fm.address_style = "crumbs"
+    fm._request_quit()
+
+    restarted = FileManager(sections=sections, settings_path=settings_file)
+
+    assert restarted.show_path_bar is True
+    assert restarted.gallery_inspector_visible is False
+    assert restarted.address_style == "crumbs"
+
+
+def test_an_unknown_address_style_falls_back_to_the_finder_toolbar(sample_tree, tmp_path):
+    import json
+
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"address_style": "ribbon"}))
+
+    fm = FileManager(sample_tree, settings_path=settings_file)
+
+    assert fm.address_style == "finder"

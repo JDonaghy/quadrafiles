@@ -24,6 +24,7 @@ description for the manual-verification story)."""
 from pathlib import Path
 
 from quadrafiles import FileManager
+from quadrafiles.views.details import _SPACE_MD
 from quadrafiles.views import chrome
 
 SEARCH_GLYPH = "⌕"
@@ -108,29 +109,36 @@ def test_render_wraps_the_leading_row_child_in_title_bar_true(sample_tree):
     fm.app.step()
 
     top_leaf = fm._render().children["items"][0]
-    leading, trailing = top_leaf.children["items"]
+    leading, trailing, gutter = top_leaf.children["items"]
 
     assert leading.build(leading.id, {})["title_bar"] is True
     assert trailing.build(trailing.id, {})["title_bar"] is True
+    # The trailing gutter keeps the field off the window's right edge.
+    assert gutter.layout["size"] == {"Fixed": int(_SPACE_MD)}
 
 
 def test_address_bar_row_drops_the_search_leaf_entirely_when_native_titlebar_search(sample_tree):
     """`chrome.address_bar`'s own `Row` has one fewer child once the flag
     is set -- the search `StatusBar` (`fm:addr:{index}:search`) is not
     just hidden, it is never built at all, so it can never also win a
-    stray click meant for the title-bar copy."""
+    stray click meant for the title-bar copy. Holds for both address
+    styles: the Finder-style toolbar (strip + search) and the old crumb bar
+    (nav + crumbs + search)."""
     fm = FileManager(sample_tree, width=60, height=20)
     index = fm.active_tab
     folder = fm.cursor
 
-    without_flag = chrome.address_bar(fm, index, folder)
-    assert len(without_flag.children["items"]) == 3
-    assert any(child.id == f"fm:addr:{index}:search" for child in without_flag.children["items"])
+    for style, with_search in (("finder", 2), ("crumbs", 3)):
+        fm.native_titlebar_search = False
+        fm.address_style = style
+        without_flag = chrome.address_bar(fm, index, folder)
+        assert len(without_flag.children["items"]) == with_search, style
+        assert any(child.id == f"fm:addr:{index}:search" for child in without_flag.children["items"]), style
 
-    fm.native_titlebar_search = True
-    with_flag = chrome.address_bar(fm, index, folder)
-    assert len(with_flag.children["items"]) == 2
-    assert not any(child.id == f"fm:addr:{index}:search" for child in with_flag.children["items"])
+        fm.native_titlebar_search = True
+        with_flag = chrome.address_bar(fm, index, folder)
+        assert len(with_flag.children["items"]) == with_search - 1, style
+        assert not any(child.id == f"fm:addr:{index}:search" for child in with_flag.children["items"]), style
 
 
 def test_address_bar_segments_drops_the_search_field_from_right_segments(sample_tree):

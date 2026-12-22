@@ -345,6 +345,52 @@ def sort_by_menu_items(fm) -> list[dict]:
     ]
 
 
+# Sort-By choices Finder offers that are not always visible details columns:
+# picking one from the toolbar's Sort menu first turns the column on for
+# the folder, then sorts by it (`FileManager._on_menu_item`'s
+# `"sort_by_col:<id>"` branch).
+_HIDDEN_SORT_COLUMNS = (("Date Created", "created"), ("Date Added", "date_added"), ("Tags", "tags"))
+
+
+def toolbar_sort_menu_items(fm) -> list[dict]:
+    """The toolbar's Sort menu: `sort_by_menu_items`'s own entries (the very
+    builder the background context menu and, through `_sort_by_entries`, the
+    View menu share, so the three cannot drift) with Finder's extra "Date
+    Created"/"Date Added"/"Tags" choices appended for any of those columns
+    not currently shown -- `checked` follows the active sort either way."""
+    items = sort_by_menu_items(fm)
+    shown = set(fm._active_sort_column_ids())
+    active = fm._active_sort_column_id()
+    for title, col_id in _HIDDEN_SORT_COLUMNS:
+        if col_id in shown:
+            continue
+        items.append({"id": f"sort_by_col:{col_id}", "label": _styled_text(title), "checked": active == col_id})
+    return items
+
+
+def share_menu_items(fm, nodes: list[Node]) -> list[dict]:
+    """The toolbar's Share menu. quadraui has no share-sheet API yet
+    (JDonaghy/quadraui#3651), so this is the honest subset the app can do on
+    every platform: Copy, Copy as Pathname, Reveal, and -- for one file --
+    its Open With handlers. Each id is an existing context-menu id, so
+    `FileManager._on_menu_item` runs them unchanged against `nodes`."""
+    many = len(nodes) > 1
+    items = [
+        {"id": "copy", "label": _styled_text(f"Copy {len(nodes)} Items" if many else "Copy")},
+        {
+            "id": "copy_as_pathname",
+            "label": _styled_text(f"Copy {len(nodes)} Items as Pathnames" if many else "Copy as Pathname"),
+        },
+    ]
+    if not many:
+        items.append({"id": "reveal", "label": _styled_text("Reveal")})
+        if not nodes[0].is_dir:
+            open_with_items = open_with_menu_items(fm, nodes[0])
+            if open_with_items:
+                items.append({"id": "open_with", "label": _styled_text("Open With"), "submenu": open_with_items})
+    return items
+
+
 def view_menu_items(fm) -> list[dict]:
     """The background context menu's own "View" submenu: the same five
     modes the View menu bar offers, `checked` on `fm.view_mode` -- picking

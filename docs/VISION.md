@@ -39,11 +39,28 @@ Commander or ranger. This holds even in the terminal.
 - **Right pane: browses like Explorer, with tabs.**
   - Each tab has its own Back/Forward history.
   - Opening a folder navigates in place; it doesn't open a new tab.
-  - An address bar of clickable breadcrumbs sits above a details grid
-    (Name / Size / Modified / Kind).
+  - A Finder-style **toolbar** sits above the listing: Back/Forward, the
+    current folder's *name* as the title (no ancestor breadcrumbs), then
+    View, Sort By, Tag, Share and "..." dropdowns and the search field.
+    Sort By checks the active column and can sort by columns that aren't
+    shown; "..." is the selection's context menu. The full path is opt-in,
+    as in Finder: **View > Show Path Bar** adds a clickable breadcrumb row
+    along the bottom, and Go to Folder (`Cmd+Shift+G`/`Ctrl+L`) still takes
+    a typed path. (`address_style = "crumbs"` in the settings file brings
+    back the old breadcrumb address bar instead.)
+  - Below it, a details grid (Name / Size / Modified / Kind).
   - Up selects the folder you came from. `t` opens a new tab and `w` closes
     one; the last tab stays open.
 - **Preview pane** on the right for the selected file. `p` toggles it.
+- **Gallery view** (View > as Gallery): a large preview of the selected item
+  over a filmstrip of tiles -- per-type icon (the file's real thumbnail or OS
+  icon on a native backend), name wrapped over two rows so the extension
+  survives, the selected tile highlighted -- with Finder's **inspector** on
+  the right: picture, name, "Kind - Size", an Information section (Show More
+  adds Date Added, Where, Permissions), Tags, and Markup / More... actions.
+  Entering Gallery selects the first item, as Finder does. `p` hides and shows
+  the inspector. There is deliberately no Rotate Left: it would rewrite the
+  user's file, against this app's safe-operations rule.
 - **Startup location.** With no PATH argument it opens on the home folder. With
   one (including `.`), it opens there, and the sidebar highlights the matching
   place if there is one.
@@ -85,6 +102,16 @@ slightly off.
 7. **Color tags/labels** (Finder's colored dots). Lowest priority --
    macOS-specific metadata (extended attributes), no Explorer/Nautilus
    equivalent to anchor a cross-platform design on.
+
+### Known gaps against Finder (filed upstream)
+
+The toolbar, inspector and tiles above work around engine gaps with fallbacks
+that should be replaced when they land: toolbar-popup anchor rect
+(JDonaghy/quadraui#3647) and field events in the toolbar strip (#3648), a
+container fill (#3649), Row/Column cross-axis alignment (#1866), images inside
+rows (#3650), a Share sheet (#3651), a toolbar icon vocabulary (#2309) and
+sidebar section headings/row heights (#2451). Not built: Group By, a Date Last
+Opened column (no data source) and Rotate Left.
 
 ## How to work on it
 

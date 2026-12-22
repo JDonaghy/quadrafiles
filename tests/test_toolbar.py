@@ -1,0 +1,272 @@
+"""Finder-style toolbar (`chrome.toolbar_bar`), the default address row: a
+Back/Forward pair, the folder's *name* as a title (no ancestor crumbs -- the
+path is the opt-in Path Bar's job), View/Sort/Tag/Share/"..." dropdowns and
+the search field. Black-box: the painted row, real clicks, the menus they
+open and what picking an item does."""
+
+from pathlib import Path
+
+import pytest
+from conftest import activate_child, click, find_row
+
+from quadrafiles import FileManager
+from quadrafiles.app import _key_event, _NullTagReader
+from quadrafiles.views import chrome, overlays
+from quadrafiles.views.chrome import MENU_VIEW_GALLERY_ID
+
+
+def _toolbar_line(fm: FileManager) -> str:
+    return fm.app.screen().splitlines()[1]
+
+
+def _hover(fm: FileManager, x: float, y: float) -> None:
+    fm.step({"MouseMoved": {"position": {"x": x, "y": y}, "buttons": {}}})
+
+
+def _press_toolbar_button(fm: FileManager, label: str) -> None:
+    """A real mouse click on the toolbar button painted with `label`, with
+    the pointer moved over it first like a real mouse does (the dropdown's
+    anchor follows the last pointer position)."""
+    x, y = find_row(fm, label)
+    _hover(fm, x, y)
+    click(fm, x, y)
+
+
+@pytest.fixture
+def fm(sample_tree: Path) -> FileManager:
+    return FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
+
+
+def test_the_default_toolbar_shows_the_folder_name_and_no_ancestor_crumbs(sample_tree):
+    deep = sample_tree / "alpha"
+    fm = FileManager(deep, width=140, height=30, tag_reader=_NullTagReader())
+
+    line = _toolbar_line(fm)
+    assert "alpha" in line
+    after_nav = line.split("]", 1)[1]  # past the Back/Forward pill, whose own "\u203a" is the Forward arrow
+    assert "\u203a" not in after_nav, f"no breadcrumb separators in the title:\n{line}"
+    assert sample_tree.name not in line, "the parent folder's crumb must not be in the toolbar"
+    assert fm.address_style == "finder"
+    for button in ("Sort", "Share", "\u2026", "Search"):
+        assert button in line, f"{button!r} missing from the toolbar:\n{line}"
+
+
+def test_back_and_forward_buttons_navigate(fm):
+    activate_child(fm, "alpha")
+    assert fm.cursor.name == "alpha"
+
+    x, y = find_row(fm, "\u2039")
+    click(fm, x, y)
+    assert fm.cursor.name != "alpha", "Back must return to the previous folder"
+
+    x, y = find_row(fm, "\u203a")
+    click(fm, x, y)
+    assert fm.cursor.name == "alpha", "Forward must redo it"
+
+
+def test_the_view_dropdown_lists_the_modes_with_a_check_and_picking_one_switches(fm):
+    assert fm.view_mode == "list"
+    line = _toolbar_line(fm)
+    assert "List" in line, f"the dropdown is labelled with the current view:\n{line}"
+
+    _press_toolbar_button(fm, "List")
+
+    screen = fm.app.screen()
+    assert "as Gallery" in screen and "as Columns" in screen and "as Icons" in screen
+    checked = [l for l in screen.splitlines() if "\u2713" in l and "as List" in l]
+    assert checked, f"the active view must carry the check:\n{screen}"
+
+    x, y = find_row(fm, "as Gallery")
+    click(fm, x, y)
+
+    assert fm.view_mode == "gallery"
+    assert "Gallery" in _toolbar_line(fm), "the button now names the new view"
+
+
+def test_the_toolbar_renders_in_list_columns_and_gallery(fm):
+    for mode in ("columns", "gallery", "icons", "list"):
+        fm._set_view_mode(mode)
+        fm.step({"MouseMoved": {"position": {"x": 1.0, "y": 1.0}, "buttons": {}}})
+        assert "Sort" in _toolbar_line(fm), f"toolbar missing in {mode} view"
+
+
+def test_the_sort_dropdown_checks_the_active_sort_and_picking_size_resorts(fm, sample_tree):
+    (sample_tree / "big.txt").write_text("x" * 500)
+    fm._refresh()
+    fm.step({"MouseMoved": {"position": {"x": 1.0, "y": 1.0}, "buttons": {}}})
+    _press_toolbar_button(fm, "Sort")
+
+    screen = fm.app.screen()
+    for title in ("Name", "Size", "Modified", "Kind", "Date Created", "Tags"):
+        assert title in screen, f"{title!r} missing from the Sort menu:\n{screen}"
+    assert any("\u2713" in line and "Name" in line for line in screen.splitlines()), "Name is the active sort"
+
+    # The first "Size" on screen is the grid's column header; the menu's own
+    # entry is the one with the check column's two spaces in front of it.
+    lines = fm.app.screen().splitlines()
+    menu_y = next(i for i, line in enumerate(lines) if "\u2502  Size" in line)
+    click(fm, float(lines[menu_y].index("\u2502  Size") + 4), float(menu_y))
+
+    assert fm._active_sort_column_id() == "size"
+
+
+def test_picking_a_hidden_sort_column_turns_it_on_and_sorts_by_it(fm):
+    assert "created" in fm._settings.hidden_columns
+    fm._menu_target = fm._search_root()  # what the toolbar's Sort button sets before showing its menu
+
+    fm._on_menu_item("sort_by_col:created")
+
+    assert "created" not in fm._settings.hidden_columns
+    assert fm._active_sort_column_id() == "created"
+
+
+def test_the_toolbar_sort_menu_shares_its_ids_with_the_background_menu(fm):
+    background = [i["id"] for i in overlays.sort_by_menu_items(fm)]
+    toolbar = [i["id"] for i in overlays.toolbar_sort_menu_items(fm)]
+    assert toolbar[: len(background)] == background, "one shared builder: the toolbar menu extends, never forks"
+    assert {"sort_by_col:created", "sort_by_col:date_added", "sort_by_col:tags"} <= set(toolbar)
+
+
+def test_the_more_button_opens_exactly_the_selections_context_menu(fm):
+    x, y = find_row(fm, "readme.txt")
+    click(fm, x, y)
+    node = fm.selected_file
+    assert node is not None and node.name == "readme.txt"
+
+    _press_toolbar_button(fm, "\u2026")
+
+    screen = fm.app.screen()
+    assert "Duplicate" in screen and "Rename" in screen, f"the right-click menu must be up:\n{screen}"
+    assert fm._menu_target is node
+
+
+def test_the_share_menu_offers_copy_and_reveal(fm):
+    x, y = find_row(fm, "readme.txt")
+    click(fm, x, y)
+    assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
+
+    _press_toolbar_button(fm, "Share")
+
+    screen = fm.app.screen()
+    assert "Copy as Pathname" in screen and "Reveal" in screen, screen
+    x, y = find_row(fm, "Reveal")
+    click(fm, x, y)
+    assert fm.actions.revealed == [str(fm.selected_file.path)]
+
+
+def test_a_keyboard_activation_opens_the_menu_at_the_strips_left_edge(fm):
+    """No pointer at all (Enter/Space on a focused button): the engine's
+    `MenuRequested` still arrives, and the dropdown anchors deterministically
+    at the toolbar's own left edge instead of a stale pointer position."""
+    fm.step({"Toolbar": [f"fm:addr:{fm.active_tab}:toolbar", {"MenuRequested": {"id": chrome.TOOLBAR_SORT_ID}}]})
+
+    screen = fm.app.screen()
+    assert "Date Created" in screen, f"the Sort menu must open without a MouseUp:\n{screen}"
+    line = next(l for l in screen.splitlines() if "Date Created" in l)
+    assert line.index("Date Created") < 12, "anchored at the strip's left edge"
+
+
+def test_a_stale_pointer_off_the_toolbar_does_not_anchor_the_menu(fm):
+    _hover(fm, 90.0, 20.0)  # somewhere in the file grid
+    fm.step({"Toolbar": [f"fm:addr:{fm.active_tab}:toolbar", {"MenuRequested": {"id": chrome.TOOLBAR_SORT_ID}}]})
+
+    line = next(l for l in fm.app.screen().splitlines() if "Date Created" in l)
+    assert line.index("Date Created") < 12
+
+
+def test_the_tag_button_needs_a_tag_reader_and_a_selection(sample_tree):
+    class Reader:
+        def get(self, path):
+            return None
+
+        def set(self, path, color):
+            self.last = (path, color)
+
+    reader = Reader()
+    fm = FileManager(sample_tree, width=200, height=30, tag_reader=reader)
+    assert "Tag" in _toolbar_line(fm)
+    x, y = find_row(fm, "readme.txt")
+    click(fm, x, y)
+
+    _press_toolbar_button(fm, "Tag")
+
+    assert "Red" in fm.app.screen(), "the tag colours must be offered for the selected file"
+
+    plain = FileManager(sample_tree, width=200, height=30, tag_reader=_NullTagReader())
+    assert "Tag \u25be" not in _toolbar_line(plain), "no tag button on a platform without tags"
+
+
+def test_a_narrow_pane_drops_the_optional_buttons_but_keeps_navigation(sample_tree):
+    fm = FileManager(sample_tree, width=80, height=24, tag_reader=_NullTagReader())
+
+    line = _toolbar_line(fm)
+    assert "\u2039" in line and "Sort" in line and "Search" in line
+    assert "Share" not in line, "Share only shows in a wide pane"
+
+
+def test_search_field_still_starts_a_search_and_goto_still_swaps_the_row(fm):
+    x, y = find_row(fm, "Search")
+    click(fm, x, y)
+    assert fm.edit_mode == "search"
+    fm.step(_key_event({"Named": "Escape"}))
+
+    fm.step({"Accelerator": ["fm:accel:goto_folder", {"shift": False, "ctrl": True, "alt": False, "cmd": False}]})
+    assert fm.edit_mode == "goto", "Go to Folder must still open its path field"
+
+
+def test_show_path_bar_puts_the_crumbs_on_the_bottom_row_and_a_crumb_navigates(sample_tree):
+    deep = sample_tree / "alpha"
+    fm = FileManager(deep, width=160, height=30, tag_reader=_NullTagReader())
+    assert not fm.show_path_bar
+    assert sample_tree.name not in fm.app.screen().splitlines()[1]
+
+    fm.step({"MenuActivated": chrome.MENU_VIEW_PATH_BAR_ID})
+
+    assert fm.show_path_bar
+    lines = fm.app.screen().splitlines()
+    path_row = lines[-2]
+    assert sample_tree.name in path_row and "alpha" in path_row, f"crumbs expected above the status line:\n{path_row}"
+
+    depth = len(sample_tree.parts) - 1
+    fm.step({"Breadcrumbs": ["fm:addr:0", {"CrumbClicked": {"index": depth}}]})
+    assert fm.cursor.path == sample_tree
+
+    fm.step({"MenuActivated": chrome.MENU_VIEW_PATH_BAR_ID})
+    assert not fm.show_path_bar
+    assert sample_tree.name not in fm.app.screen().splitlines()[-2]
+
+
+def test_the_view_menu_labels_the_path_bar_toggle(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    node = chrome._menu_bar(
+        sidebar_visible=True, preview_visible=False, has_clipboard=False, show_path_bar=False, fm=fm
+    )
+    labels = [i["label"]["spans"][0]["text"] for m in node.build(node.id, {})["menu_bar"]["items"] for i in m["submenu"] if i.get("label")]
+    assert "Show Path Bar" in labels
+
+
+def test_the_path_bar_choice_and_address_style_persist(sample_tree):
+    fm = FileManager(sample_tree, width=120, height=30)
+    fm.show_path_bar = True
+    fm.address_style = "crumbs"
+    fm._flush_settings()
+
+    again = FileManager(sample_tree, width=120, height=30, settings_path=fm._settings_path)
+    assert again.show_path_bar is True and again.address_style == "crumbs"
+
+
+def test_a_crumb_style_still_gets_the_old_breadcrumb_row(sample_tree):
+    from conftest import crumb_address_bar
+
+    fm = crumb_address_bar(FileManager(sample_tree / "alpha", width=140, height=30))
+    line = _toolbar_line(fm)
+    assert "\u203a" in line and "alpha" in line and "Sort" not in line
+
+
+def test_the_toolbar_does_not_cost_the_grid_a_row(tmp_path):
+    for i in range(30):
+        (tmp_path / f"file{i:02d}.txt").touch()
+    fm = FileManager(tmp_path, width=100, height=24, sections=[], tag_reader=_NullTagReader())
+    screen = fm.app.screen()
+    shown = sum(1 for i in range(30) if f"file{i:02d}.txt" in screen)
+    assert shown >= 15, f"only {shown} rows fit:\n{screen}"

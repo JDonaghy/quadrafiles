@@ -40,7 +40,18 @@ from __future__ import annotations
 import dataclasses
 import shutil
 
-from quadraui.app import Breadcrumbs, Menu, MenuBar, MenuItem, MenuSeparator, Node, Row, StatusBar, TextField
+from quadraui.app import (
+    Breadcrumbs,
+    Menu,
+    MenuBar,
+    MenuItem,
+    MenuSeparator,
+    Node,
+    Row,
+    StatusBar,
+    TextField,
+    ToolbarStrip,
+)
 
 from .. import keymap, ops
 from ..fmt import human_size
@@ -85,6 +96,7 @@ MENU_EDIT_COPY_AS_PATHNAME_ID = "edit:copy_as_pathname"
 MENU_VIEW_ID = "menu:view"
 MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
+MENU_VIEW_PATH_BAR_ID = "view:path_bar"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
 MENU_VIEW_SHOW_VIEW_OPTIONS_ID = "view:show_view_options"
@@ -128,6 +140,7 @@ def _menu_bar(
     sidebar_visible: bool,
     preview_visible: bool,
     has_clipboard: bool,
+    show_path_bar: bool = False,
     undo_label: str | None = None,
     redo_label: str | None = None,
     show_hidden: bool = False,
@@ -301,6 +314,12 @@ def _menu_bar(
             MenuItem(
                 _styled_text("Hide Preview" if preview_visible else "Show Preview"),
                 id=MENU_VIEW_PREVIEW_ID,
+            ),
+            # Finder's own name for the bottom breadcrumb bar -- the folder
+            # path is no longer in the toolbar by default (`toolbar_bar`).
+            MenuItem(
+                _styled_text("Hide Path Bar" if show_path_bar else "Show Path Bar"),
+                id=MENU_VIEW_PATH_BAR_ID,
             ),
             # No "Show/Hide Status Bar" row: the status bar has no
             # visibility toggle of its own yet (same "absent, not a made-up
@@ -885,6 +904,154 @@ def _on_nav_click(fm, clicked_id: str) -> bool:
     return False
 
 
+def path_bar(fm, index: int, folder, *, size="1fr") -> Node:
+    """The typed `Breadcrumbs` path for `folder` -- the old default address
+    bar's centre, and now Finder's opt-in bottom "Path Bar" (View > Show
+    Path Bar, `fm.show_path_bar`). `on_click` (a `CrumbClicked`) navigates;
+    `on_edit_request` (a click on the crumbs' own empty trailing space)
+    opens the same "Go to Folder" field; `on_crumb_menu` (a crumb
+    right-click) opens its sibling-folder dropdown. Each callback runs the
+    post-dispatch work `_after_event` does, since `App._dispatch` claims the
+    click ahead of `fm._handle`."""
+
+    def on_crumb_click(crumb_index: int) -> None:
+        fm._on_crumb(crumb_index)
+        fm._after_event()
+
+    def on_edit_request() -> None:
+        if fm.edit_mode is None:
+            fm._start_goto()
+        fm._after_event()
+
+    def on_crumb_menu(crumb_index: int, position: dict) -> None:
+        if fm.edit_mode is None:
+            fm._on_crumb_menu(crumb_index, position)
+        fm._after_event()
+
+    return Breadcrumbs(
+        _breadcrumb_crumbs(fm, folder),
+        id=f"fm:addr:{index}",
+        on_click=on_crumb_click,
+        on_edit_request=on_edit_request,
+        on_crumb_menu=on_crumb_menu,
+        size=size,
+    )
+
+
+# --- chrome: Finder-style toolbar ------------------------------------------------
+#
+# Button ids of `toolbar_bar`'s `ToolbarStrip`. Back/Forward reuse
+# `ADDR_BACK_ACTION`/`ADDR_FORWARD_ACTION` so `_on_nav_click` stays the one
+# dispatch for both address styles.
+TOOLBAR_NAV_GROUP_ID = "fm:tb:nav"
+TOOLBAR_VIEW_ID = "fm:tb:view"
+TOOLBAR_SORT_ID = "fm:tb:sort"
+TOOLBAR_TAG_ID = "fm:tb:tag"
+TOOLBAR_SHARE_ID = "fm:tb:share"
+TOOLBAR_MORE_ID = "fm:tb:more"
+# Listing-pane widths (character cells) at which the optional buttons appear:
+# the View dropdown from `TOOLBAR_VIEW_CELLS`, Tag + Share from
+# `TOOLBAR_FULL_CELLS`. Below that they are dropped app-side so the strip keeps
+# room for Back/Forward and the folder title.
+TOOLBAR_VIEW_CELLS = 64
+TOOLBAR_FULL_CELLS = 80
+
+# Blank space between adjacent toolbar buttons, in nominal wire pixels (the
+# gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
+# imports this module).
+_TOOLBAR_ITEM_GAP_PX = 8.0
+_VIEW_MODE_TITLES = {"icons": "Icons", "list": "List", "columns": "Columns", "gallery": "Gallery"}
+
+
+def toolbar_bar(fm, index: int, folder) -> Node:
+    """Tab `index`'s Finder-style toolbar row (the default `address_style`):
+    a Back/Forward pair, the folder's own name as a title (no ancestor crumbs
+    -- the path is the opt-in Path Bar's job), then right-aligned View, Sort,
+    Tag, Share and "..." dropdown buttons, and the search field.
+
+    A `ToolbarStrip` (quadraui 0.23): `on_menu(id)` fires when a
+    `MenuButton` is clicked but the engine pops nothing up, so each id is
+    handed to `fm._on_toolbar_menu`, which builds the menu and anchors it
+    just below the strip at the last pointer position (the upstream
+    anchor-rect gap is JDonaghy/quadraui#3647; this ships today without it).
+    The search field stays the existing one-segment `StatusBar` because the
+    strip's embedded `Field` has no Python callbacks yet
+    (JDonaghy/quadraui#3648); its id `fm:addr:{index}:search` and its
+    omission under `fm.native_titlebar_search` are unchanged. The strip's
+    icon vocabulary is still plain glyph strings (quadraui#2309), so buttons
+    carry text labels."""
+    can_back = bool(fm.back[index])
+    can_forward = bool(fm.forward[index])
+
+    def on_click(button_id: str, _active: bool) -> None:
+        _on_nav_click(fm, button_id)
+        fm._after_event()
+
+    def on_menu(menu_id: str) -> None:
+        fm._on_toolbar_menu(menu_id)
+        fm._after_event()
+
+    def on_search_click(clicked_id: str) -> None:
+        if clicked_id == SEARCH_FIELD_ACTION and fm.edit_mode is None:
+            fm._start_search()
+        fm._after_event()
+
+    def menu_button(button_id: str, label: str) -> dict:
+        return {"MenuButton": {"id": button_id, "label": label, "menu": []}}
+
+    from . import details  # lazily: `details` imports this module
+
+    # Width budget, in cells, of the pane this toolbar sits in (the listing
+    # pane -- narrower than the window once the sidebar/inspector take their
+    # share): the strip is `overflow="Clip"` and would cut the *leading*
+    # Back/Forward + title off first, so the optional buttons are dropped
+    # app-side in order Tag/Share, then View, as the pane narrows.
+    pane_cells = details._grid_pane_width_cells(fm) / max(1.0, fm._char_width)
+    buttons: list = [
+        {
+            "Group": {
+                "id": TOOLBAR_NAV_GROUP_ID,
+                "exclusive": False,
+                "items": [
+                    {"Action": {"id": ADDR_BACK_ACTION, "label": "‹", "enabled": can_back, "tooltip": "Back"}},
+                    {"Action": {"id": ADDR_FORWARD_ACTION, "label": "›", "enabled": can_forward, "tooltip": "Forward"}},
+                ],
+            }
+        },
+        {"Label": {"text": f" {fm._folder_label(folder)}", "fg": fm._status_fg}},
+        "Spacer",
+    ]
+    if pane_cells >= TOOLBAR_VIEW_CELLS:
+        buttons.append(menu_button(TOOLBAR_VIEW_ID, _VIEW_MODE_TITLES.get(fm.view_mode, "View")))
+    buttons.append(menu_button(TOOLBAR_SORT_ID, "Sort"))
+    if pane_cells >= TOOLBAR_FULL_CELLS:
+        if fm._tags_supported:
+            buttons.append(menu_button(TOOLBAR_TAG_ID, "Tag"))
+        buttons.append(menu_button(TOOLBAR_SHARE_ID, "Share"))
+    buttons.append(menu_button(TOOLBAR_MORE_ID, "…"))
+    strip = ToolbarStrip(
+        buttons,
+        id=f"fm:addr:{index}:toolbar",
+        overflow="Clip",
+        item_gap=1.0 if fm._char_width <= 1.0 else _TOOLBAR_ITEM_GAP_PX,  # surface-native: a cell on the TUI
+        on_click=on_click,
+        on_menu=on_menu,
+        size="1fr",
+    )
+    children = [strip]
+    if not fm.native_titlebar_search:
+        children.append(
+            StatusBar(
+                [],
+                [_search_field_segment(fm, folder)],
+                id=f"fm:addr:{index}:search",
+                on_segment_click=on_search_click,
+                size="content",
+            )
+        )
+    return Row(*children)
+
+
 def address_bar(fm, index: int, folder) -> Node:
     """Tab `index`'s own address bar, `‹`/`›` Back/Forward buttons always
     leading it (`ADDR_BACK_ACTION`/`ADDR_FORWARD_ACTION`'s own doc) --
@@ -956,19 +1123,8 @@ def address_bar(fm, index: int, folder) -> Node:
             on_segment_click=on_segment_click,
         )
 
-    def on_crumb_click(crumb_index: int) -> None:
-        fm._on_crumb(crumb_index)
-        fm._after_event()
-
-    def on_edit_request() -> None:
-        if fm.edit_mode is None:
-            fm._start_goto()
-        fm._after_event()
-
-    def on_crumb_menu(crumb_index: int, position: dict) -> None:
-        if fm.edit_mode is None:
-            fm._on_crumb_menu(crumb_index, position)
-        fm._after_event()
+    if fm.address_style == "finder":
+        return toolbar_bar(fm, index, folder)
 
     def on_search_click(clicked_id: str) -> None:
         if clicked_id == SEARCH_FIELD_ACTION and fm.edit_mode is None:
@@ -987,14 +1143,7 @@ def address_bar(fm, index: int, folder) -> Node:
             on_segment_click=on_nav_click,
             size="content",
         ),
-        Breadcrumbs(
-            _breadcrumb_crumbs(fm, folder),
-            id=f"fm:addr:{index}",
-            on_click=on_crumb_click,
-            on_edit_request=on_edit_request,
-            on_crumb_menu=on_crumb_menu,
-            size="1fr",
-        ),
+        path_bar(fm, index, folder, size="1fr"),
     ]
     if not fm.native_titlebar_search:
         children.append(

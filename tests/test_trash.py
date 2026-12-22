@@ -64,6 +64,8 @@ def test_windows_wording_says_delete_and_recycle_bin(monkeypatch, sample_tree):
     words, distinct from Finder/Nautilus's."""
     monkeypatch.setattr(ops, "DELETE_VERB", "Delete")
     monkeypatch.setattr(ops, "TRASH_NOUN", "Recycle Bin")
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", True)  # Windows trusts the Undo toast; macOS (the dev host) asks first
+    monkeypatch.setattr(ops, "UNDO_SUPPORTED", True)
     fm = FileManager(sample_tree)
     fm.step(_key_event({"Named": "Down"}))  # cursor onto the first row (alpha)
 
@@ -76,7 +78,7 @@ def test_windows_wording_says_delete_and_recycle_bin(monkeypatch, sample_tree):
     fm2 = FileManager(sample_tree)
     _open_root_tab(fm2)
     _activate_child(fm2, "readme.txt")
-    fm2.step(_key_event(DELETE_KEY))  # `SKIP_DELETE_CONFIRM` is untouched -> no dialog
+    fm2.step(_key_event(DELETE_KEY))  # `SKIP_DELETE_CONFIRM` pinned on above -> no dialog
 
     toast_screen = fm2.app.screen()
     assert "Moved to Recycle Bin" in toast_screen

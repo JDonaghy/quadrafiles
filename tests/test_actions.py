@@ -48,10 +48,14 @@ def test_selecting_and_opening_a_file_queues_open_path_without_raising(sample_tr
     assert fm.actions.opened == [str(sample_tree / "readme.txt")]
 
 
-def test_delete_trashes_immediately_and_shows_undo_toast(sample_tree):
-    """`SKIP_DELETE_CONFIRM` (#91): on this suite's own host (Linux/Windows,
-    `UNDO_SUPPORTED`) Delete trusts the Undo toast instead of asking first
-    -- one keypress, no dialog at all."""
+def test_delete_trashes_immediately_and_shows_undo_toast(monkeypatch, sample_tree):
+    """`SKIP_DELETE_CONFIRM` (#91): on a Linux/Windows host (`UNDO_SUPPORTED`)
+    Delete trusts the Undo toast instead of asking first -- one keypress, no
+    dialog at all. Pinned explicitly (not read from the host) so the suite
+    asserts the same thing on a macOS dev machine, where the real values are
+    both off until quadraui#3096."""
+    monkeypatch.setattr(ops, "SKIP_DELETE_CONFIRM", True)
+    monkeypatch.setattr(ops, "UNDO_SUPPORTED", True)
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
     _activate_child(fm, "readme.txt")
@@ -66,7 +70,7 @@ def test_delete_trashes_immediately_and_shows_undo_toast(sample_tree):
     assert "Move to Trash" not in toast_screen, "no confirm dialog should ever have shown"
     assert "Moved to Trash" in toast_screen
     # The Undo affordance is offered exactly where a restore can work.
-    assert ("Undo" in toast_screen) == UNDO_SUPPORTED
+    assert "Undo" in toast_screen
 
 
 def test_delete_confirm_flow_removes_file_and_shows_undo_toast(monkeypatch, sample_tree):

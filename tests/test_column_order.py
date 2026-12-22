@@ -286,6 +286,9 @@ class _FakeFm:
         self.sidebar_visible = False
         self.ratio = 0.25
         self.preview_visible = False
+        self.info_panel_open = False  # `details.second_pane_open` reads these three
+        self.view_mode = "list"
+        self.gallery_inspector_visible = True
         self.preview_ratio = 0.4
 
 

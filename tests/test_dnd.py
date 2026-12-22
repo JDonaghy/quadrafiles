@@ -379,8 +379,14 @@ def test_drop_is_no_op_refuses_a_folder_dropped_onto_its_own_descendant(sample_t
     fm = FileManager(sample_tree)
     deep = sample_tree / "alpha" / "deep"
     deep.mkdir()
-    alpha = fm._node_for(sample_tree / "alpha")
     deep_node = fm._node_for(deep)
+    # Take `alpha` from `deep`'s own parent chain, not a second `_node_for`
+    # lookup: walking down to `deep` re-reads any ancestor directory whose
+    # mtime moved (the system temp dir on macOS is constantly rewritten by
+    # other processes), replacing its child nodes, and `_drop_is_no_op`
+    # compares ancestors by identity.
+    alpha = deep_node.parent
+    assert alpha is not None and alpha.name == "alpha"
 
     assert _drop_is_no_op([alpha], deep_node), "deep is inside alpha; this would feed copytree its own output"
     assert _drop_is_no_op([alpha], alpha), "a folder dropped onto itself"

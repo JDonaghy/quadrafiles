@@ -221,7 +221,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
-from quadraui.app import App, Column, Row, Split
+from quadraui.app import App, Column, Row, Split, Text
 
 # Unused directly in this module's own code since hot reload moved onto
 # `self.app` (`quadraui.app.App` claims the wake itself -- `_handle`'s own
@@ -395,6 +395,8 @@ from .ops import (
 # as it already does for the handful of `_OpsMixin` methods that read
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
 from .tasks import TASK_WAKE, Task, TaskEngine
+
+ICON_WAKE = "quadrafiles.icons"  # `icons.IconCache.request_async`'s own batch-landed wake
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
@@ -434,7 +436,7 @@ from .keymap import _NATIVE_BACKEND
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
 # `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
 # below; the explicit names are the backward-compat re-export.
-from .views import chrome, columns, details, gallery, info, overlays, preview, sidebar
+from .views import chrome, columns, details, gallery, info, inspector, overlays, preview, sidebar
 from .views.chrome import (
     CRUMB_ACTION_PREFIX,
     MENU_BAR_ID,
@@ -529,6 +531,9 @@ from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_fits, si
 # row above and below the whole body on the TUI, and there is no divider
 # or border edge there that needs daylight from the menu bar/status bar
 # sitting right above/below it.
+# The sidebar never gets narrower than this many columns (see `ratio`): wide
+# enough for "Macintosh HD" plus its icon and the tree's own border/padding.
+MIN_SIDEBAR_CELLS = 22.0
 _BODY_PADDING = {"x": _PANE_PADDING_PX, "y": 0.0}
 
 # --- chrome: global keybindings -----------------------------------------------
@@ -922,6 +927,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             ratio=self._settings.ratio,
             preview_ratio=self._settings.preview_ratio,
             preview_visible=self._settings.preview_visible,
+            gallery_inspector_visible=self._settings.gallery_inspector_visible,
+            show_path_bar=self._settings.show_path_bar,
+            address_style=self._settings.address_style,
             show_hidden=self._settings.show_hidden,
             show_extensions=self._settings.show_extensions,
         )
@@ -1156,7 +1164,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `_dispatch`'s own `Scroll`/`ScrollOffsetChanged` handling and by
         # `filmstrip_leaf` itself the one render it forces a jump --
         # `views.gallery`'s own module doc covers why, and both in full.
-        self._gallery_scroll_anchor: Node | None = None
+        self._last_pointer: tuple[float, float] | None = None  # last mouse position seen, for `_toolbar_menu_anchor`
+        self._gallery_scroll_anchor: tuple | None = None  # `views.gallery._strip_key` of the last snap
+        # Finder-parity gallery inspector (`views.inspector`): the "Show More"
+        # toggle and the divider's own drag ratio -- session-only view state,
+        # not persisted (the on/off switch is `gallery_inspector_visible`).
+        self._inspector_show_more = False
+        self._gallery_inspector_ratio = inspector.INSPECTOR_SPLIT_RATIO
         self._gallery_scroll_offset: float = 0.0
         # Filesystem-watch state (off by default -- `enable_fs_watch` turns it
         # on; see that method's own doc for why this app doesn't start it
@@ -1274,6 +1288,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `live_title`). `start_live_title` sends this initial value and
         # `_sync_window_title` (called from `_handle`) keeps it current.
         self._title_cache = _window_title(self.cursor.path)
+        # A session restored into Gallery starts with an item selected. Done
+        # here, not earlier: selecting runs a folder-size task through
+        # `self.waker` -- and the first frame (already rendered inside `App(...)`
+        # above) is repainted by the next event, as for any other late state.
+        self._ensure_gallery_selection()
         # Tray icon + menu, and the represented-filename proxy icon for the
         # start folder (C13): unlike the calls above, neither is safe to
         # attempt here -- `self.app` only ever talks to the dormant headless
@@ -1435,7 +1454,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     @property
     def ratio(self) -> float:
-        return self.model.ratio
+        """The sidebar's share of the body, never narrower than
+        `MIN_SIDEBAR_CELLS` columns: at a modest window the stored ratio
+        (default 0.2) would clip "Macintosh HD". Only the *effective* value
+        is floored -- the stored ratio (and what is saved) stays whatever
+        the user last dragged to, so a wider window gets it back."""
+        floor = MIN_SIDEBAR_CELLS * self._char_width / max(1.0, self._viewport_width)
+        return min(0.5, max(self.model.ratio, floor))
 
     @ratio.setter
     def ratio(self, value: float) -> None:
@@ -1449,6 +1474,33 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @preview_ratio.setter
     def preview_ratio(self, value: float) -> None:
         self.model.preview_ratio = value
+        self._mark_settings_dirty()
+
+    @property
+    def gallery_inspector_visible(self) -> bool:
+        return self.model.gallery_inspector_visible
+
+    @gallery_inspector_visible.setter
+    def gallery_inspector_visible(self, value: bool) -> None:
+        self.model.gallery_inspector_visible = value
+        self._mark_settings_dirty()
+
+    @property
+    def show_path_bar(self) -> bool:
+        return self.model.show_path_bar
+
+    @show_path_bar.setter
+    def show_path_bar(self, value: bool) -> None:
+        self.model.show_path_bar = value
+        self._mark_settings_dirty()
+
+    @property
+    def address_style(self) -> str:
+        return self.model.address_style
+
+    @address_style.setter
+    def address_style(self, value: str) -> None:
+        self.model.address_style = value
         self._mark_settings_dirty()
 
     @property
@@ -1803,9 +1855,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         this same way the moment it was *this* session's active tab."""
         self._settings.tabs = [str(node.path) for node in self.open]
         self._settings.active_tab = self.active_tab
-        self._settings.ratio = self.ratio
+        self._settings.ratio = self.model.ratio
         self._settings.preview_ratio = self.preview_ratio
         self._settings.preview_visible = self.preview_visible
+        self._settings.gallery_inspector_visible = self.gallery_inspector_visible
+        self._settings.show_path_bar = self.show_path_bar
+        self._settings.address_style = self.address_style
         self._settings.sidebar_visible = self._sidebar_override
         self._settings.show_hidden = self.show_hidden
         self._settings.show_extensions = self.show_extensions
@@ -2008,7 +2063,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         doubles as their row capacity too -- `_preview_content_capacity`
         derives the preview's own (smaller, for its header and that
         split's own divider) line cap from it."""
-        chrome_rows = 2 * self._chrome_line_height / self._line_height
+        chrome_rows = (3 if self.show_path_bar else 2) * self._chrome_line_height / self._line_height
         return max(1, int(self._viewport_height / self._line_height - chrome_rows))
 
     def _tree_painted_capacity(self) -> int:
@@ -2321,7 +2376,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             _x, y = self._hover_pointer or (0.0, default_y)
             second_split_width = self._viewport_width - tree_width
             details_width = (
-                second_split_width * self.preview_ratio if self.preview_visible else second_split_width
+                second_split_width * details.second_pane_ratio(self)
+                if details.second_pane_open(self)
+                else second_split_width
             )
             width = max(1.0, details_width)
             return (x, y, width, self._line_height), tooltip_payload("fm:tooltip:details", node)
@@ -2618,6 +2675,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         (its header and content both). `preview_ratio` is left untouched
         either way, so re-showing it restores the same divider position it
         had before."""
+        if self.view_mode == "gallery":
+            # Gallery's second pane is the inspector (`views.inspector`),
+            # not the side preview -- the large preview already is the
+            # picture -- so the same View menu item/`p` key toggles that.
+            self.gallery_inspector_visible = not self.gallery_inspector_visible
+            return
         self.preview_visible = not self.preview_visible
 
     def _toggle_sidebar(self) -> None:
@@ -2784,6 +2847,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if mode == self.view_mode:
             return
         self.view_mode = mode
+        self._gallery_scroll_anchor = None  # re-reveal the selection on the first gallery frame
+        if mode == "gallery":
+            self._ensure_gallery_selection()
         if mode == "columns":
             self.column_focus_depth = _DEEPEST_COLUMN_DEPTH
             for node in columns._column_chain(self):
@@ -2794,6 +2860,21 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 if node.load_error:
                     break
         self._focus_grid()
+
+    def _ensure_gallery_selection(self) -> None:
+        """Gallery view always has something selected (Finder's own
+        behaviour -- otherwise the large preview/inspector would sit on a "No
+        file selected" placeholder over a huge empty area): with nothing
+        selected in the active tab's own browsed folder, select its first
+        item. A no-op outside Gallery, with an empty/unreadable folder, or
+        while a rename/filter edit is in progress."""
+        if self.view_mode != "gallery" or self.selected_file is not None or self.edit_mode is not None:
+            return
+        if not self.open or self.cursor.load_error:
+            return
+        children = self._visible_children(self.cursor)
+        if children:
+            self._set_selected_file(children[0])
 
     def _move_gallery_selection(self, delta: int) -> None:
         """Left (`delta=-1`)/Right (`delta=1`) while the gallery's own
@@ -2983,6 +3064,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_sidebar()
         elif item_id == MENU_VIEW_PREVIEW_ID:
             self._toggle_preview()
+        elif item_id == chrome.MENU_VIEW_PATH_BAR_ID:
+            self.show_path_bar = not self.show_path_bar
         elif item_id == MENU_VIEW_HIDDEN_ID:
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
@@ -4423,6 +4506,53 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             pending.skip()
         self._focus_grid()
 
+    def _toolbar_menu_anchor(self) -> tuple[float, float, float, float]:
+        """Where a toolbar dropdown (`chrome.toolbar_bar`) opens: just below
+        the toolbar row, at the pointer's own x when the last pointer position
+        seen was on that row (a click on the button), else at the strip's left
+        edge (a keyboard activation, where there is no pointer to read). The
+        engine hands a `MenuButton` request no anchor rect of its own
+        (JDonaghy/quadraui#3647), so this stands in for it."""
+        rows = 2 + (1 if len(self.open) > 1 else 0)  # menu bar, [tab bar,] toolbar
+        top = (rows - 1) * self._chrome_line_height
+        bottom = rows * self._chrome_line_height
+        pointer = self._last_pointer
+        if pointer is not None and top <= pointer[1] < bottom:
+            return (pointer[0], bottom, 0.0, 0.0)
+        return (2.0, bottom, 0.0, 0.0)
+
+    def _on_toolbar_menu(self, menu_id: str) -> None:
+        """A `chrome.toolbar_bar` `MenuButton` was clicked (or activated from
+        the keyboard): put up its dropdown through the ordinary context-menu
+        overlay, so a pick arrives as the same `ContextMenuItemActivated`
+        `_on_menu_item` already handles. View/Sort act on the folder being
+        browsed, Tag/Share on the selection (the folder itself when nothing
+        is selected, for Share), and "..." is exactly the selection's
+        right-click menu."""
+        anchor = self._toolbar_menu_anchor()
+        nodes = self._selection_candidates()
+        if menu_id == chrome.TOOLBAR_MORE_ID:
+            self._request_context_menu(nodes, anchor)
+            return
+        if menu_id == chrome.TOOLBAR_VIEW_ID:
+            self._menu_target = self._search_root()
+            items = overlays.view_menu_items(self)
+        elif menu_id == chrome.TOOLBAR_SORT_ID:
+            self._menu_target = self._search_root()
+            items = overlays.toolbar_sort_menu_items(self)
+        elif menu_id == chrome.TOOLBAR_TAG_ID:
+            if len(nodes) != 1 or not self._tags_supported:
+                return  # nothing (or too much) to tag
+            self._menu_target = nodes[0]
+            items = overlays.tag_menu_items(self, nodes[0])
+        elif menu_id == chrome.TOOLBAR_SHARE_ID:
+            targets = nodes or [self._search_root()]
+            self._menu_target = targets
+            items = overlays.share_menu_items(self, targets)
+        else:
+            return
+        self.actions.show_overlay("context_menu", {"items": items}, anchor)
+
     def _request_context_menu(
         self, nodes: list[Node], anchor: tuple[float, float, float, float] = (2.0, 2.0, 0.0, 0.0)
     ) -> None:
@@ -4671,6 +4801,16 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # clicked` already runs, reached from a menu pick instead of a
             # real header click.
             self._on_header_clicked(int(item_id[len("sort_by:") :]))
+        elif item_id.startswith("sort_by_col:"):
+            # `overlays.toolbar_sort_menu_items`'s own extra choices (Date
+            # Created/Date Added/Tags): turn the column on for this folder
+            # if it is hidden, then sort by it like a header click would.
+            col_id = item_id[len("sort_by_col:") :]
+            if col_id in self._settings.hidden_columns:
+                self._toggle_column_visibility(col_id)
+            ids = self._active_sort_column_ids()
+            if col_id in ids:
+                self._on_header_clicked(ids.index(col_id))
         elif item_id.startswith("view_as:"):
             self._set_view_mode(item_id[len("view_as:") :])
         elif item_id.startswith("column:"):
@@ -5197,6 +5337,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # preview out rather than stacking a second column of its own.
         if self.info_panel_open:
             second_pane = info.info_pane(self)
+        elif inspector.shown(self):
+            second_pane = inspector.inspector_pane(self)
         elif self.preview_visible:
             second_pane = details.preview_pane(self)
         else:
@@ -5207,7 +5349,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 second_pane,
                 id="fm:detail_split",
                 orientation="horizontal",  # details beside its preview, vertical divider
-                ratio=self.preview_ratio,
+                ratio=details.second_pane_ratio(self),
             )
             # `Split` has no `gap` parameter -- a `Node`'s own `layout` dict
             # is merged onto its built wire dict as sibling keys by
@@ -5269,11 +5411,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             else chrome.status_leaf(self, on_segment_click=self._on_status_segment_click)
         )
         _set_fixed_size(bottom_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
-        outer = Column(body, bottom_leaf, gap=0.0)
+        if self.show_path_bar and self.open:
+            # Finder's opt-in Path Bar (View > Show Path Bar): the folder's
+            # breadcrumbs on a row of their own above the status line --
+            # the toolbar itself carries only the folder's name by default.
+            path_leaf = chrome.path_bar(self, self.active_tab, self.cursor)
+            _set_fixed_size(path_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+            outer = Column(body, path_leaf, bottom_leaf, gap=0.0)
+        else:
+            outer = Column(body, bottom_leaf, gap=0.0)
         menu_leaf = _menu_bar(
             sidebar_visible=self.sidebar_visible,
-            preview_visible=self.preview_visible,
+            preview_visible=self.preview_visible if self.view_mode != "gallery" else inspector.shown(self),
             has_clipboard=bool(self._clipboard),
+            show_path_bar=self.show_path_bar,
             undo_label=self._undo_label(),
             redo_label=self._redo_label(),
             show_hidden=self.show_hidden,
@@ -5309,11 +5460,28 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # row's trailing edge instead of leaving a gap between the two.
         if self.native_titlebar_search:
             menu_leaf.layout["size"] = {"Weight": 1.0}
-            top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self))
+            # A trailing gutter so the field is not flush with the window's
+            # right edge (Finder insets its own search field the same way).
+            gutter = Text(" ", id="fm:titlebar:gutter")
+            gutter.layout["size"] = {"Fixed": int(details._SPACE_MD)}
+            top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
         else:
             top_leaf = menu_leaf
         _set_fixed_size(top_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+        self._request_icons()
         return Column(top_leaf, outer, gap=0.0)
+
+    def _request_icons(self) -> None:
+        """Hand the real-OS-icon/thumbnail misses this frame just queued
+        (`icons.IconCache.icon_for`/`thumbnail_for`, read while building the
+        tiles) to the cache's worker pool; `ICON_WAKE` -- posted from a worker
+        once its batch lands -- re-renders so the images appear. Only on a
+        native backend (`native_icons`; the TUI keeps `views.file_icon`'s
+        badges). Safe to call from `_render`: this only submits to a thread
+        pool and the wake goes through the waker's own thread-safe channel --
+        it never calls back into `QuiApp`."""
+        if self.native_icons and self.icon_cache.has_pending():
+            self.icon_cache.request_async(lambda: self.waker.post(ICON_WAKE))
 
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
@@ -5359,6 +5527,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if self._fw_watcher is not None:
                 self.fs_watch_if_changed()
             return
+        if isinstance(event, dict) and event.get("User") == ICON_WAKE:
+            return  # nothing to apply: the wake itself re-renders, reading the now-filled `IconCache`
         if isinstance(event, dict) and event.get("User") == TASK_WAKE:
             self._drain_tasks()  # #196: apply whatever background copy/move/duplicate/trash job just finished
             return
@@ -5412,19 +5582,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_dispatch` navigation would have), and the quit check `_wrap_quit`
         needs since a terminal has no window-manager close event.
 
-        `icon_cache.resolve_pending` is deliberately *not* called from
-        here, even though this method runs on every event: this is still
-        handler context (`QuiApp` holds its dispatch borrow the whole way
-        through, the module doc's reentrancy note above), and
-        `resolve_pending` calls into `qui` (through the installed
-        `IconService`). The deferred-action handle this method's other two
-        calls use to stay safe (`_prime_native_chrome` queues through
-        `self.actions`) has no `icon_for_path`/`thumbnail_for_path` of its
-        own to queue onto -- see `icons.py`'s own module doc. Until
-        upstream exposes one, there is no call site anywhere in this app
-        where resolving a queued icon/thumbnail miss is actually safe."""
+        `icon_cache.resolve_pending` (the synchronous seam) is deliberately
+        not called from here: `icon_for_path`/`thumbnail_for_path` may shell
+        out, so the real wiring is `_request_icons`, which hands the misses
+        to `IconCache.request_async`'s worker pool and lets `ICON_WAKE`
+        re-render once they land -- see `icons.py`'s own module doc."""
         self._prime_native_chrome()
         self._sync_window_title()
+        self._ensure_gallery_selection()
         if self._real_run and self._quit_requested:
             raise _Quit
 
@@ -5460,6 +5625,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
             self._muted_fg = _muted_fg_color(dark)
             return
+
+        for pointer_event in ("MouseMoved", "MouseDown", "MouseUp"):
+            payload = event.get(pointer_event)
+            if isinstance(payload, dict) and isinstance(payload.get("position"), dict):
+                position = payload["position"]
+                self._last_pointer = (float(position.get("x", 0.0)), float(position.get("y", 0.0)))
 
         if self._dragging and "SplitDividerDragged" not in event:
             # The divider drag that set the resize cursor, below, has ended
@@ -5795,7 +5966,10 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if tree == "fm:split":
                 self.ratio = drag["new_ratio"]
             elif tree == "fm:detail_split":
-                self.preview_ratio = drag["new_ratio"]
+                if inspector.shown(self):
+                    self._gallery_inspector_ratio = drag["new_ratio"]
+                else:
+                    self.preview_ratio = drag["new_ratio"]
             if tree in ("fm:split", "fm:detail_split"):
                 # Pointer cursor (C13): both dividers are vertical (panes
                 # side by side -- see `_render`'s own comment), so

@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import crumb_address_bar
+
 from quadrafiles import FileManager
 from quadrafiles.app import (
     TRAY_MENU_OPEN_HOME_ID,
@@ -141,7 +143,7 @@ def test_window_title_syncs_after_an_address_bar_crumb_click(sample_tree):
     only from `_handle`'s own fallback path, or the title would stay on
     the folder the cursor left until some unrelated later event happened
     to reach `_handle` and catch it up."""
-    fm = FileManager(sample_tree / "alpha", width=160, height=30)
+    fm = crumb_address_bar(FileManager(sample_tree / "alpha", width=160, height=30))  # the crumbs' own style
     fm.live_title = True  # what `cli.py` sets before `run_tui`/`run_native`
     spy = _ActionSpy(fm.actions)
     fm.actions = spy

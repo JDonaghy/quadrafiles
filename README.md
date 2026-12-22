@@ -89,6 +89,7 @@ bootstrap. `git` then reports `.venv/bin/activate` as modified until
 | **Hover tooltips** | Delayed show/auto-dismiss pointer-hover tooltips on the sidebar and details rows | ✅ all backends; native manual verification pending |
 | **T4** | Window title + dirty-dot + tray + cursor shapes (native) | ✅ landed; native manual verification pending |
 | **Search** | Always-visible search field in the address bar (`⌘F`/click); live search tab over subfolders, or This Mac via Spotlight on macOS, with a Where column (#56) | ✅ TUI; native + Spotlight manual verification pending |
+| **Finder parity** | Finder-style toolbar (folder title, View/Sort By/Tag/Share/"..." dropdowns; opt-in Path Bar), Gallery view with per-type tiles and an inspector pane, async OS icons on native, first-item auto-selection, global spacing | ✅ TUI; native manual verification pending |
 | **Menu bar** | A real menu bar (`Alt+<letter>`/click, arrow nav, Esc) -- File > New Folder/New Tab/Find…, View > Hide/Show Sidebar, Hide/Show Preview | ✅ TUI; native macOS fixed upstream, awaiting a quadraui release (JDonaghy/quadraui#2560, see [known limits](#known-limits)) |
 
 Hover tooltips work on every backend, TUI, headless and native alike. They're driven by
@@ -155,7 +156,7 @@ The left pane is the host OS's own sidebar (Finder's Favorites/iCloud/Locations 
 macOS, Explorer's Quick access/This PC on Windows, Nautilus's places on Linux), even in
 the TUI. Picking a place shows it in the current tab. The tabs browse like Explorer's:
 opening a folder navigates in place, each tab keeps its own Back/Forward history
-(Backspace/`[` and `]`), the address bar's breadcrumbs jump to any
+(Backspace/`[` and `]`), the opt-in Path Bar's (View > Show Path Bar) breadcrumbs jump to any
 ancestor, `t` opens a new tab and `w` closes one. Arrow keys act on whichever pane has
 key focus (the list by default; Tab switches). In the list, Right opens the selected
 folder and Left goes up, selecting the folder you came from. With no PATH the app opens

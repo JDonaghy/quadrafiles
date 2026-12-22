@@ -150,7 +150,10 @@ def test_a_truly_empty_folder_paints_the_placeholder_with_no_chevron(tmp_path):
 
     screen = fm.app.screen()
     assert "(empty folder)" in screen
-    assert "▸" not in screen and "▾" not in screen
+    # Only the grid's own rows: the toolbar's dropdown buttons ("Sort ▾")
+    # paint a chevron of their own on the row above it.
+    grid = "\n".join(line for line in screen.splitlines() if "▾ ]" not in line)
+    assert "▸" not in grid and "▾" not in grid
 
 
 def test_list_view_has_chevrons_from_the_start_no_mode_switch_needed(tmp_path):
