@@ -20,6 +20,14 @@ quadrafiles ~/some/dir --tui --reload  # hot-reload edits to the app's own sourc
 quadrafiles ~/some/dir --dump # descriptor dump
 ```
 
+### Running native on macOS
+
+From the repo root, `.venv/bin/quadrafiles ~/Downloads --native` opens the native window
+(`--tui` gives the terminal version of the same app). Several things only exist natively
+(OS file icons/thumbnails, the title-bar search field, window chrome), so judge visual
+changes in both. A Linux wheel may be TUI-only; from a terminal the app menu reads "Python"
+(see below).
+
 ### As a macOS app
 
 `--native` from a terminal runs as an unbundled script: the app menu reads "Python"
