@@ -108,55 +108,40 @@ def test_icon_grid_tile_carries_the_stub_services_icon_with_native_icons_on(samp
     assert readme["icon"] == {"codicon": "file", "fallback": " ", "color": None}
 
 
-def test_icon_grid_render_pass_never_blocks_on_the_icon_service(sample_tree):
-    """The render pass never waits on `IconService`, even with a real icon
-    available and `native_icons` on: a cache miss is queued, answered with
-    the codicon-only fallback, and fetched by a worker thread -- a service
-    call made from inside a render would stall the one thread painting this
-    frame for however long the real backend's lookup takes. Proved here by a
-    service that blocks until released: the frame still renders, without the
-    image, while the lookup is in flight."""
-    import threading
-
-    gate = threading.Event()
-
-    class GatedService(_StubIconService):
-        def icon_for_path(self, path, *, is_dir):
-            assert gate.wait(5), "the test never released the lookup"
-            return super().icon_for_path(path, is_dir=is_dir)
-
+def test_icon_grid_render_pass_never_calls_the_icon_service(sample_tree):
+    """The render pass never calls `IconService`, even with a real icon
+    available and `native_icons` on: a cache miss is queued and answered
+    with the codicon-only fallback; the lookup happens later, in the
+    `ICON_WAKE` handler (a service call from inside a render would stall
+    the frame, and quadraui's icon calls are thread-affine, so no worker
+    thread either)."""
     fm = FileManager(sample_tree, width=120, height=30)
-    stub = GatedService()
+    stub = _StubIconService()
     fm.icon_cache = IconCache(stub)
     fm.native_icons = True
 
-    items = _icons_grid_items(fm, resolve=False)  # returns although the lookup is still blocked
+    items = _icons_grid_items(fm, resolve=False)
 
     readme = _item_for(items, "readme.txt")
     assert "image" not in readme
-    assert stub.icon_calls == []  # the worker is parked on the gate
+    assert stub.icon_calls == []  # rendering alone fetched nothing
 
-    gate.set()
     _wait_for_icons(fm)
-    assert stub.icon_calls  # now actually fetched, off the UI thread
-    assert "image" in _item_for(_icons_grid_items(fm, resolve=False), "readme.txt")
+    assert stub.icon_calls
 
 
 def _wait_for_icons(fm: FileManager) -> None:
-    """Wait for `IconCache.request_async`'s worker batch to land, then
-    deliver its `ICON_WAKE` and let one step apply it -- the same dance
+    """Deliver `ICON_WAKE`s (each resolves one small batch on the UI
+    thread) until nothing is pending -- the same dance
     `conftest.settle_tasks` does for a background job's `TASK_WAKE`."""
-    import time
-
     from quadrafiles.app import ICON_WAKE
 
-    deadline = time.time() + 5
-    while fm.icon_cache.in_flight() or fm.icon_cache.has_pending():
-        assert time.time() < deadline, "icon batch never finished"
-        time.sleep(0.01)
-    time.sleep(0.05)  # let the worker's own `notify()` post land
-    fm.app.qui.waker().post(ICON_WAKE)
-    fm.app.step()
+    for _ in range(200):
+        if not fm.icon_cache.has_pending():
+            break
+        fm.app.qui.waker().post(ICON_WAKE)
+        fm.app.step()
+    assert not fm.icon_cache.has_pending(), "icon queue never drained"
 
 
 class _ThreadRecordingService(_StubIconService):
@@ -171,11 +156,12 @@ class _ThreadRecordingService(_StubIconService):
         return super().icon_for_path(path, is_dir=is_dir)
 
 
-def test_a_queued_icon_is_resolved_off_the_ui_thread_and_a_wake_repaints_it(sample_tree):
-    """The real wiring (`FileManager._request_icons` -> `IconCache.
-    request_async`): rendering the Icons view queues the misses, a worker
-    thread -- never the one painting frames -- calls the service, and the
-    posted `ICON_WAKE` makes the next render carry the arrived image."""
+def test_a_queued_icon_is_resolved_on_the_ui_thread_by_the_wake_and_repainted(sample_tree):
+    """The real wiring (`FileManager._request_icons` -> `ICON_WAKE` ->
+    `_resolve_icons`): rendering the Icons view queues the misses, the wake
+    handler calls the service on the UI thread (quadraui's icon calls are
+    thread-affine: "RenderCtx is unsendable"), and the next render carries
+    the arrived image."""
     import threading
 
     fm = FileManager(sample_tree, width=120, height=30)
@@ -186,8 +172,8 @@ def test_a_queued_icon_is_resolved_off_the_ui_thread_and_a_wake_repaints_it(samp
     fm.step({"MenuActivated": MENU_VIEW_ICONS_ID})  # the render queues + dispatches the misses
     _wait_for_icons(fm)
 
-    assert stub.icon_calls, "the worker must have fetched the queued icons"
-    assert all(t is not threading.main_thread() for t in stub.threads), "never on the UI thread"
+    assert stub.icon_calls, "the wake must have fetched the queued icons"
+    assert all(t is threading.main_thread() for t in stub.threads), "never on a worker thread"
     items = _icons_grid_items(fm, resolve=False)
     readme = _item_for(items, "readme.txt")
     assert readme["image"]["source"] == {"Path": "/icons/file.png"}
@@ -305,3 +291,15 @@ def test_icon_cache_installs_the_real_backend_service_by_default(sample_tree):
 
     fm.native_icons = True  # even with the native caps flag on
     _icons_grid_items(fm)  # a full render + resolve cycle; must not raise
+
+
+def test_live_os_icon_lookup_is_opt_in(monkeypatch):
+    """quadraui's icon calls are thread-affine and can block ~10s on the UI
+    thread, so a native run paints the per-type badges unless
+    `QUADRAFILES_OS_ICONS=1` asks for the real lookup."""
+    from quadrafiles.icons import os_icons_enabled
+
+    monkeypatch.delenv("QUADRAFILES_OS_ICONS", raising=False)
+    assert os_icons_enabled() is False
+    monkeypatch.setenv("QUADRAFILES_OS_ICONS", "1")
+    assert os_icons_enabled() is True

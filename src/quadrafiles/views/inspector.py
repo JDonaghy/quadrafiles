@@ -82,7 +82,10 @@ def _width_chars(fm) -> int:
     """Characters of text that fit across the inspector, less its own
     horizontal padding."""
     cells = details.preview_column_width_cells(fm) / max(1.0, fm._char_width)
-    return max(12, int(cells) - 2)
+    # Native adds the pane's own padding plus a sub-cell of rounding, and the
+    # engine re-wraps (`↳`) a line that exactly fills the width, which hid the
+    # Modified value: leave three cells of slack, not two.
+    return max(12, int(cells) - 3)
 
 
 def _span(text: str, *, fg: dict | None = None, bold: bool = False) -> dict:

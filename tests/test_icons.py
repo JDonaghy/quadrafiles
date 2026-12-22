@@ -18,6 +18,8 @@ backend reports `UnsupportedError`."""
 import struct
 
 import quadraui
+import sys
+
 import pytest
 
 from quadrafiles import FileManager
@@ -196,6 +198,10 @@ def _icon_grid_tile(fm: FileManager, name: str) -> dict:
     return item
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="quadraui#3652: on macOS a second main-thread icon_for_path call blocks ~10s and returns nothing",
+)
 def test_backend_icon_service_gets_real_image_bytes_for_a_common_file_type(sample_tree):
     """#250/#217: `_BackendIconService` calls quadraui's real
     `icon_for_path` (quadraui#3103/#3568, shipped 0.22.0) with no stub.
@@ -216,6 +222,7 @@ def test_backend_icon_service_gets_real_image_bytes_for_a_common_file_type(sampl
 
     fm = FileManager(sample_tree, width=120, height=30)
     fm.native_icons = True  # the opt-in flag a real run_native() session sets
+    fm._request_icons = lambda: None  # this test drives `resolve_pending` itself (the manual seam)
 
     item = _icon_grid_tile(fm, "readme.txt")
 

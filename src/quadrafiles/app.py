@@ -272,6 +272,7 @@ from .fs import (
     load_children,
 )
 from .icons import (
+    os_icons_enabled,
     IconCache,
     IconService,
     _BackendIconService,
@@ -396,7 +397,8 @@ from .ops import (
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
 from .tasks import TASK_WAKE, Task, TaskEngine
 
-ICON_WAKE = "quadrafiles.icons"  # `icons.IconCache.request_async`'s own batch-landed wake
+ICON_WAKE = "quadrafiles.icons"  # resolve the next few queued OS icons on the UI thread
+_ICON_BATCH = 4  # icons/thumbnails fetched per ICON_WAKE
 from .theme import (
     LEGACY_NERD_FONTS_ENV,
     NERD_FONTS_ENV,
@@ -1233,6 +1235,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `thumbnail_for_path` are module-level quadraui functions, not
         # `QuiApp` methods.
         self.icon_cache = IconCache(_BackendIconService())
+        self._icon_wake_posted = False
         self._line_height = self.app.qui.line_height()
         self._chrome_line_height = self.app.qui.chrome_line_height()
         self._char_width = self.app.qui.char_width()
@@ -5472,16 +5475,26 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return Column(top_leaf, outer, gap=0.0)
 
     def _request_icons(self) -> None:
-        """Hand the real-OS-icon/thumbnail misses this frame just queued
-        (`icons.IconCache.icon_for`/`thumbnail_for`, read while building the
-        tiles) to the cache's worker pool; `ICON_WAKE` -- posted from a worker
-        once its batch lands -- re-renders so the images appear. Only on a
-        native backend (`native_icons`; the TUI keeps `views.file_icon`'s
-        badges). Safe to call from `_render`: this only submits to a thread
-        pool and the wake goes through the waker's own thread-safe channel --
-        it never calls back into `QuiApp`."""
-        if self.native_icons and self.icon_cache.has_pending():
-            self.icon_cache.request_async(lambda: self.waker.post(ICON_WAKE))
+        """Ask for an `ICON_WAKE` when this frame's tile reads queued real-OS
+        icon/thumbnail misses (`icons.IconCache.icon_for`/`thumbnail_for`).
+        The wake handler resolves them on the UI thread in small batches
+        (`_resolve_icons`): quadraui's icon calls are thread-affine
+        ("RenderCtx is unsendable"), so no worker pool. Only on a native
+        backend (`native_icons`; the TUI keeps `views.file_icon`'s badges).
+        Posting through the waker never calls back into `QuiApp`."""
+        if self.native_icons and not self._icon_wake_posted and self.icon_cache.has_pending():
+            self._icon_wake_posted = True
+            self.waker.post(ICON_WAKE)
+
+    def _resolve_icons(self) -> None:
+        """`ICON_WAKE`'s handler: fetch a few pending icons/thumbnails now
+        (the wake's own re-render then paints them) and wake again if more
+        remain, so the UI never blocks on a whole folder at once."""
+        self._icon_wake_posted = False
+        self.icon_cache.resolve_pending(limit=_ICON_BATCH)
+        if self.icon_cache.has_pending():
+            self._icon_wake_posted = True
+            self.waker.post(ICON_WAKE)
 
     def _handle(self, event) -> None:
         """The `on_event` callback given to `App(...)`: the fallback for
@@ -5528,7 +5541,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 self.fs_watch_if_changed()
             return
         if isinstance(event, dict) and event.get("User") == ICON_WAKE:
-            return  # nothing to apply: the wake itself re-renders, reading the now-filled `IconCache`
+            self._resolve_icons()  # fills the cache; the wake's own re-render then paints it
+            return
         if isinstance(event, dict) and event.get("User") == TASK_WAKE:
             self._drain_tasks()  # #196: apply whatever background copy/move/duplicate/trash job just finished
             return
@@ -5585,7 +5599,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `icon_cache.resolve_pending` (the synchronous seam) is deliberately
         not called from here: `icon_for_path`/`thumbnail_for_path` may shell
         out, so the real wiring is `_request_icons`, which hands the misses
-        to `IconCache.request_async`'s worker pool and lets `ICON_WAKE`
+        to `ICON_WAKE`'s UI-thread batch resolver and lets it
         re-render once they land -- see `icons.py`'s own module doc."""
         self._prime_native_chrome()
         self._sync_window_title()
@@ -6320,7 +6334,7 @@ if __name__ == "__main__":
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
             _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
         )  # #265: keep in sync with cli.py's own entry
-        fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm.native_icons = os_icons_enabled()
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:
             fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)

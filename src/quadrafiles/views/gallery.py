@@ -129,7 +129,9 @@ import math
 
 from quadraui.app import Column, Node, Row, Scroll, Text
 
+from .. import preview_content
 from ..fs import Node as FsNode
+from ..icons import is_raster_image
 from ..theme import _STATUS_DARK_BG
 from . import chrome, details, file_icon
 from .columns import _fixed_col_width_px
@@ -207,12 +209,21 @@ def selection_colors(fm) -> tuple[dict, dict]:
     return {"r": 20, "g": 20, "b": 20, "a": 255}, {"r": 173, "g": 214, "b": 255, "a": 255}
 
 
-def _label_lines(name: str) -> list[str]:
+def _label_chars(fm, width_px: float) -> int:
+    """Characters of a tile label that fit `width_px` (minus a one-cell
+    margin each side). Native reports `char_width` in pixels (wider than the
+    nominal 8px TUI cell), so a fixed budget overflows there and the engine
+    re-wraps the tail with `↳`."""
+    unit = fm._char_width if fm._char_width > 1.0 else details._NOMINAL_CELL_PX_WIDTH
+    return max(4, min(_THUMB_LABEL_CHARS, int(width_px / unit) - 2))
+
+
+def _label_lines(name: str, chars: int = _THUMB_LABEL_CHARS) -> list[str]:
     """`name` wrapped onto `_THUMB_LABEL_ROWS` centred rows, each at most
     `_THUMB_LABEL_CHARS` wide; padded with empty rows so every tile is the
     same height."""
     rows = int(_THUMB_LABEL_ROWS)
-    lines = details._wrap_name(name, _THUMB_LABEL_CHARS, rows)
+    lines = details._wrap_name(name, chars, rows)
     return lines + [""] * (rows - len(lines))
 
 
@@ -274,7 +285,7 @@ def _thumb_tile(
     name = details._display_name(node, show_extensions=fm.show_extensions, collisions=collisions)
     label_rows = []
     fg, bg = selection_colors(fm)
-    for n, line in enumerate(_label_lines(name)):
+    for n, line in enumerate(_label_lines(name, _label_chars(fm, width_px))):
         label_id = f"{widget_id}:label" if n == 0 else f"{widget_id}:label{n + 1}"
         # A selected label gets one space of bar either side of the name; an
         # empty second row stays empty (no stray bar under a one-row name).
@@ -526,6 +537,44 @@ def _gallery_name_header(fm) -> Node:
     return Text(text, id=GALLERY_PREVIEW_HEADER_ID, size={"Fixed": header_px})
 
 
+def _wants_big_icon(node: "FsNode | None") -> bool:
+    """Whether the large preview should be a big file icon (Finder's
+    Gallery for a folder/app/archive/disk image) rather than text: a
+    folder, an archive, or a file whose head looks binary. A raster image
+    keeps its picture, a text file its content, no selection its hint."""
+    if node is None:
+        return False
+    if node.is_dir:
+        return True
+    if not node.path.is_file() or is_raster_image(node):
+        return False
+    if preview_content.archive_kind(node.name) is not None:
+        return True
+    try:
+        with node.path.open("rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return details._looks_binary(head)
+
+
+def _big_icon(fm, node: FsNode, rows: int) -> Node:
+    """The large centred icon for `_wants_big_icon`: `file_icon.thumb_media`
+    (an OS icon on native once resolved, else the per-type badge), centred in
+    the preview band."""
+    icon_rows = max(3, min(int(rows), 12))
+    media = file_icon.thumb_media(
+        fm,
+        node,
+        rows=icon_rows,
+        image_px=details._fixed_size_px(icon_rows, fm._line_height),
+        widget_id=GALLERY_PREVIEW_ID,
+    )
+    box = Column(media, size={"Fixed": details._fixed_size_px(rows, fm._line_height)})
+    box.layout["align"] = "center"
+    return box
+
+
 def _gallery_body(fm) -> list:
     """The (optional) name header over the padded large preview
     (`details.preview_leaf`, the exact same renderer the side preview pane
@@ -542,7 +591,11 @@ def _gallery_body(fm) -> list:
     show_header = not inspector.shown(fm)
     header_rows = fm._chrome_line_height / fm._line_height if show_header else 0.0
     preview_rows = max(1, int(fm._tree_capacity() - _FILMSTRIP_ROWS - _PREVIEW_GAP_ROWS - header_rows))
-    preview = details.preview_leaf(fm.selected_file, capacity=preview_rows, id=GALLERY_PREVIEW_ID)
+    node = fm.selected_file
+    if _wants_big_icon(node):
+        preview = _big_icon(fm, node, preview_rows)
+    else:
+        preview = details.preview_leaf(node, capacity=preview_rows, id=GALLERY_PREVIEW_ID)
     padded = Column(preview, padding={"x": details._SPACE_LG, "y": 0.0})
     gap_px = details._fixed_size_px(_PREVIEW_GAP_ROWS, fm._line_height)
     spacer = Column(size={"Fixed": gap_px})

@@ -15,6 +15,7 @@ from pathlib import Path
 from quadraui import UnsupportedError
 
 from .app import (
+    os_icons_enabled,
     FileManager,
     _NATIVE_BACKEND,
     _gtk_tray_watcher_reachable,
@@ -197,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
             _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
         )
-        fm.native_icons = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
+        fm.native_icons = os_icons_enabled()  # #94: real OS file icons
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
         fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
         try:

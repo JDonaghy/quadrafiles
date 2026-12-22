@@ -116,15 +116,13 @@ def test_native_icons_use_an_image_once_the_cache_has_one(tmp_path):
     # The first frame has no icon yet: the badge stands in while a worker
     # (never the UI thread) fetches it...
     assert "PDF" in fm.app.screen()
-    deadline = time.time() + 5
-    while fm.icon_cache.in_flight() or fm.icon_cache.has_pending():
-        assert time.time() < deadline
-        time.sleep(0.01)
+    for _ in range(200):
+        if not fm.icon_cache.has_pending():
+            break
+        fm.app.qui.waker().post(ICON_WAKE)
+        fm.app.step()
     assert service.calls >= 1
     # ...and once it has landed, the tile is an Image.
-    time.sleep(0.05)
-    fm.app.qui.waker().post(ICON_WAKE)
-    fm.app.step()
     media = file_icon.thumb_media(
         fm, node, rows=4, image_px=64, widget_id="fm:gallery:thumb:0:0"
     )
@@ -145,3 +143,37 @@ def test_without_native_icons_the_badge_is_always_used_and_the_service_untouched
 
     assert "PDF" in fm.app.screen()
     assert service.calls == 0
+
+
+def test_a_binary_file_gets_a_big_centred_icon_in_the_large_preview_not_placeholder_text(tmp_path):
+    """The gallery's large preview for a file with no readable content (a
+    disk image here) is Finder's big icon, not the one-line "N bytes ·
+    mime/type" placeholder text in the top-left corner."""
+    (tmp_path / "app.dmg").write_bytes(b"\x00\x01\x02binary" * 50)
+    fm = FileManager(tmp_path, width=120, height=34)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    screen = fm.app.screen()
+    assert "application/x-apple-diskimage" not in screen
+    assert "DMG" in screen  # the badge, drawn large in the preview band and in the tile
+
+
+def test_a_text_file_keeps_its_content_preview_in_the_large_preview(tmp_path):
+    (tmp_path / "notes.txt").write_text("hello gallery preview\n")
+    fm = FileManager(tmp_path, width=120, height=34)
+    fm.step({"MenuActivated": MENU_VIEW_GALLERY_ID})
+    assert "hello gallery preview" in fm.app.screen()
+
+
+def test_tile_label_budget_shrinks_with_a_wider_native_character():
+    """Native reports `char_width` in pixels: a fixed 14-char label overflows
+    a 128px tile at ~9px per character, and the engine re-wraps the tail."""
+    from quadrafiles.views import gallery
+
+    class Fake:
+        _char_width = 1.0
+
+    tui = gallery._label_chars(Fake, 128)
+    Fake._char_width = 9.6
+    native = gallery._label_chars(Fake, 128)
+    assert native < tui
+    assert native * 9.6 <= 128
