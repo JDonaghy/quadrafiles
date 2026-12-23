@@ -2298,8 +2298,13 @@ def native_text_fit(fm) -> float:
     line really gets on a pixel backend. Measured on a real native macOS
     window: such text re-wraps (`↳`) at roughly 55-65% of
     `width_px / char_width` (a 16-character wrap in a ~29-character pane),
-    so budgets scale by this. 1.0 on the TUI, where a cell is exact."""
-    return 0.6 if fm._char_width > 1.0 else 1.0
+    so budgets scale by this. 1.0 on the TUI, where a cell is exact. Keyed on
+    `fm.pixel_badges` (set only for a real native GUI run) and NOT on
+    `_char_width`: the app reads that once at startup from the headless
+    engine, so it stays 1.0 inside a native window too -- the app never learns
+    the live window's pixel metrics (quadraui hands them only to `view(ctx)`,
+    and not the window size at all)."""
+    return 0.6 if fm.pixel_badges else 1.0
 
 
 def preview_column_width_cells(fm) -> float:

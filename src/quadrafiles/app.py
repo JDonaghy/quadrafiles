@@ -4528,7 +4528,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # toolbar sits a row higher and a range check would miss.)
             if top <= pointer[1] < bottom:
                 return (pointer[0], bottom, 0.0, 0.0)
-            if self._char_width > 1.0:  # pixel backend: the row maths above does not hold
+            if self.pixel_badges:  # real native window: the TUI row maths above does not hold
                 return (pointer[0], pointer[1] + 0.5 * self._chrome_line_height, 0.0, 0.0)
         return (2.0, bottom, 0.0, 0.0)
 

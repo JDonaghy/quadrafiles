@@ -1033,7 +1033,7 @@ def toolbar_bar(fm, index: int, folder) -> Node:
         buttons,
         id=f"fm:addr:{index}:toolbar",
         overflow="Clip",
-        item_gap=1.0 if fm._char_width <= 1.0 else _TOOLBAR_ITEM_GAP_PX,  # surface-native: a cell on the TUI
+        item_gap=_TOOLBAR_ITEM_GAP_PX if fm.pixel_badges else 1.0,  # surface-native: a cell on the TUI, pixels on a real native window (`_char_width` stays 1.0 there, see `details.native_text_fit`)
         on_click=on_click,
         on_menu=on_menu,
         size="1fr",

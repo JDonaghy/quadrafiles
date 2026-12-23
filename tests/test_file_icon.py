@@ -171,12 +171,12 @@ def test_tile_label_budget_shrinks_with_a_wider_native_character():
 
     class Fake:
         _char_width = 1.0
+        pixel_badges = False
 
     tui = gallery._label_chars(Fake, 128)
-    Fake._char_width = 9.6
+    Fake.pixel_badges = True  # a real native GUI run
     native = gallery._label_chars(Fake, 128)
     assert native < tui
-    assert native * 9.6 <= 128
 
 
 def test_pixel_badges_are_distinct_valid_pngs_per_type():

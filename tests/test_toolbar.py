@@ -276,7 +276,7 @@ def test_a_native_toolbar_menu_opens_where_the_pointer_clicked(fm):
     """On a pixel backend the TUI's "which row is the toolbar" maths does not
     hold (the menu bar is the OS's), so the dropdown must open at the click
     itself rather than the window's top-left corner."""
-    fm._char_width = 8.0  # pretend a pixel backend
+    fm.pixel_badges = True  # a real native GUI run (see `native_text_fit`'s doc on why not `_char_width`)
     fm._pointer_driven = True
     fm._last_pointer = (300.0, 90.0)
     x, y, _w, _h = fm._toolbar_menu_anchor()
