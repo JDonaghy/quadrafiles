@@ -1050,6 +1050,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `icon_cache.icon_for` and `icon_cache.thumbnail_for` -- see
         # `icons.py`'s own module doc. `FileManager` never sets this itself.
         self.native_icons = False
+        self.pixel_badges = False  # native GUI: paint per-type badges as generated PNGs (views/badge_png.py)
         # Opt-in, same story again (#219): `True` only where
         # `_NATIVE_BACKEND == "macos"` -- the only backend whose own
         # `titlebar_control_inset()` is ever non-empty, and only once
@@ -5479,7 +5480,31 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             top_leaf = menu_leaf
         _set_fixed_size(top_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
         self._request_icons()
+        self._debug_metrics()
         return Column(top_leaf, outer, gap=0.0)
+
+    def _debug_metrics(self) -> None:
+        """`QUADRAFILES_DEBUG_METRICS=1`: print the backend's text/pane
+        metrics to stderr whenever they change (for tuning native widths
+        against a real window; paste the lines into a bug report)."""
+        import os
+
+        if os.environ.get("QUADRAFILES_DEBUG_METRICS") != "1":
+            return
+        from .views import details as _d
+
+        key = (self._char_width, self._line_height, self._chrome_line_height, self._viewport_width, self._viewport_height)
+        if key == getattr(self, "_debug_metrics_last", None):
+            return
+        self._debug_metrics_last = key
+        print(
+            f"[metrics] char_width={self._char_width} line_height={self._line_height} "
+            f"chrome_line_height={self._chrome_line_height} viewport={self._viewport_width}x{self._viewport_height} "
+            f"grid_pane={_d._grid_pane_width_cells(self)} preview_col={_d.preview_column_width_cells(self)} "
+            f"ratio={self.ratio} inspector_chars={__import__('quadrafiles.views.inspector', fromlist=['x'])._width_chars(self)}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _request_icons(self) -> None:
         """Ask for an `ICON_WAKE` when this frame's tile reads queued real-OS
@@ -6345,6 +6370,7 @@ if __name__ == "__main__":
             _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
         )  # #265: keep in sync with cli.py's own entry
         fm.native_icons = os_icons_enabled()
+        fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:
             fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)

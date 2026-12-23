@@ -29,7 +29,7 @@ from quadraui.app import Image
 
 from ..fs import Node as FsNode
 from ..icons import is_raster_image, raster_image_dimensions
-from . import details
+from . import badge_png, details
 
 # (shape, label, color_key). `shape` picks the border style/outline,
 # `label` the short text in the badge's middle, `color_key` the accent.
@@ -217,6 +217,17 @@ def thumb_media(
                 fallback_text=fallback,
                 size={"Fixed": image_px},
             )
+    if fm.pixel_badges:
+        # A generated PNG: the text badge re-wraps into pieces on a pixel
+        # backend (see `views/badge_png.py`).
+        accent = _ACCENTS[badge_kind(node)[2]]
+        return Image(
+            badge_png.badge_png(shape, label, (accent["r"], accent["g"], accent["b"])),
+            id=widget_id,
+            fit="Contain",
+            fallback_text=fallback,
+            size={"Fixed": image_px},
+        )
     return badge_leaf(
         fm,
         node,

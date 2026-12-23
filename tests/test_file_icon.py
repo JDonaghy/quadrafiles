@@ -177,3 +177,36 @@ def test_tile_label_budget_shrinks_with_a_wider_native_character():
     native = gallery._label_chars(Fake, 128)
     assert native < tui
     assert native * 9.6 <= 128
+
+
+def test_pixel_badges_are_distinct_valid_pngs_per_type():
+    """A native window paints each badge as a generated PNG (the text badge
+    re-wraps into pieces there): valid PNG bytes, different per type/label,
+    cached."""
+    import struct
+
+    from quadrafiles.views import badge_png
+
+    pdf = badge_png.badge_png("doc", "PDF", (235, 110, 100))
+    zipf = badge_png.badge_png("archive", "ZIP", (225, 160, 70))
+    folder = badge_png.badge_png("folder", "", (90, 160, 235))
+    for data in (pdf, zipf, folder):
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = struct.unpack(">II", data[16:24])
+        assert (width, height) == (badge_png.W, badge_png.H)
+    assert len({pdf, zipf, folder}) == 3
+    assert badge_png.badge_png("doc", "PDF", (235, 110, 100)) is pdf  # lru_cache
+
+
+def test_thumb_media_uses_a_png_image_when_pixel_badges_are_on(tmp_path):
+    (tmp_path / "a.pdf").write_text("x")
+    fm = FileManager(tmp_path, width=120, height=34)
+    node = fm._visible_children(fm.cursor)[0]
+    assert fm.pixel_badges is False  # TUI/headless default: the text badge
+    text = file_icon.thumb_media(fm, node, rows=4, image_px=64, widget_id="w")
+    assert isinstance(text, dict) and "text_display" in text
+    fm.pixel_badges = True
+    image = file_icon.thumb_media(fm, node, rows=4, image_px=64, widget_id="w")
+    assert not isinstance(image, dict) or "text_display" not in image
+    wire = image.build("w", {}) if hasattr(image, "build") else image
+    assert "image" in str(wire)[:200].lower() or "Bytes" in str(wire)
