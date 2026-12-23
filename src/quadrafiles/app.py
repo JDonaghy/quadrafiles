@@ -5495,6 +5495,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                     chrome.title_bar_search_leaf(self),
                     gutter,
                 )
+                top_leaf.layout["align"] = "center"  # one cross-axis rule: every child centred on the traffic lights
             else:
                 top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
         else:
@@ -6392,6 +6393,7 @@ if __name__ == "__main__":
         )  # #265: keep in sync with cli.py's own entry
         fm.native_icons = os_icons_enabled()
         fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:
             fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)

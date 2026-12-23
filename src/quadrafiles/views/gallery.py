@@ -127,12 +127,12 @@ from __future__ import annotations
 
 import math
 
-from quadraui.app import Column, Node, Row, Scroll, Text
+from quadraui.app import Column, Node, Row, Scroll, StatusBar, Text
 
 from .. import preview_content
 from ..fs import Node as FsNode
 from ..icons import is_raster_image
-from ..theme import _STATUS_DARK_BG
+from ..theme import _CONTENT_DARK, _CONTENT_LIGHT, _STATUS_DARK_BG
 from . import chrome, details, file_icon
 from .columns import _fixed_col_width_px
 
@@ -207,6 +207,31 @@ def selection_colors(fm) -> tuple[dict, dict]:
     if fm._status_bg == _STATUS_DARK_BG:
         return {"r": 255, "g": 255, "b": 255, "a": 255}, {"r": 38, "g": 79, "b": 120, "a": 255}
     return {"r": 20, "g": 20, "b": 20, "a": 255}, {"r": 173, "g": 214, "b": 255, "a": 255}
+
+
+def content_color(fm) -> dict:
+    """The panes' own background colour, as the RGBA dict a `StatusBarSegment`
+    needs (it has no "transparent"): a label painted with it is invisible
+    against the pane, so only the selected bar shows."""
+    r, g, b = _CONTENT_DARK if fm._status_bg == _STATUS_DARK_BG else _CONTENT_LIGHT
+    return {"r": r, "g": g, "b": b, "a": 255}
+
+
+def _native_label_row(fm, node: FsNode, label_id: str, text: str, *, selected: bool, sel_fg: dict, sel_bg: dict) -> Node:
+    """One tile label row on a native window as a typed one-row `StatusBar`:
+    unlike a content-sized text leaf it is never re-wrapped (the engine
+    measures those narrower than it paints them and auto-scroll then shows
+    only the last fragment), and a click selects the tile."""
+    segment = chrome._segment(fm, text)
+    segment["fg"], segment["bg"] = (sel_fg, sel_bg) if selected else (fm._status_fg, content_color(fm))
+
+    def on_click(_clicked: str) -> None:
+        fm._select_detail(fm._row_id(node))
+        fm._after_event()
+
+    row = StatusBar([segment], [], id=label_id, on_segment_click=on_click)
+    row.layout["size"] = {"Fixed": details._fixed_size_px(1.0, fm._line_height)}
+    return row
 
 
 def _label_chars(fm, width_px: float) -> int:
@@ -290,11 +315,25 @@ def _thumb_tile(
     name = details._display_name(node, show_extensions=fm.show_extensions, collisions=collisions)
     label_rows = []
     fg, bg = selection_colors(fm)
-    for n, line in enumerate(_label_lines(name, _label_chars(fm, width_px))):
+    chars = _label_chars(fm, width_px)
+    native = fm.pixel_badges
+    for n, line in enumerate(_label_lines(name, chars)):
         label_id = f"{widget_id}:label" if n == 0 else f"{widget_id}:label{n + 1}"
-        # A selected label gets one space of bar either side of the name; an
-        # empty second row stays empty (no stray bar under a one-row name).
-        text = f" {line} " if selected and line else line
+        if native:
+            # A content-sized text leaf is measured narrower than it paints on
+            # a native window, so it wraps and auto-scroll shows only its last
+            # fragment (a lone "e", or a blank bar). The tile stretches its
+            # children to its full width instead, and the label is centred by
+            # padding to that width -- it cannot wrap, and a selected bar spans
+            # the whole tile.
+            text = line.center(chars + 2) if line else " " * (chars + 2)
+        else:
+            # A selected label gets one space of bar either side of the name;
+            # an empty second row stays empty (no stray bar under a one-row name).
+            text = f" {line} " if selected and line else line
+        if native:
+            label_rows.append(_native_label_row(fm, node, label_id, text, selected=selected, sel_fg=fg, sel_bg=bg))
+            continue
         leaf = Text(text[:visible_chars] or " ", id=label_id)
         if selected and line:
             leaf.layout["style"] = {"fg": fg, "bg": bg}
@@ -302,7 +341,7 @@ def _thumb_tile(
     tile = Column(media, *label_rows, size={"Fixed": width_px})
     # Row/Column cross-axis alignment is quadraui#1866; the raw `align` layout
     # key is what the engine reads today. Images inside list rows: #3650.
-    tile.layout["align"] = "center"
+    tile.layout["align"] = "stretch" if native else "center"
     return tile
 
 
@@ -556,6 +595,11 @@ def _wants_big_icon(node: "FsNode | None") -> bool:
     if preview_content.archive_kind(node.name) is not None:
         return True
     try:
+        if node.path.stat().st_size == 0:
+            return True  # nothing to show as text: Finder shows the icon
+    except OSError:
+        return False
+    try:
         with node.path.open("rb") as f:
             head = f.read(4096)
     except OSError:
@@ -567,7 +611,7 @@ def _big_icon(fm, node: FsNode, rows: int) -> Node:
     """The large centred icon for `_wants_big_icon`: `file_icon.thumb_media`
     (an OS icon on native once resolved, else the per-type badge), centred in
     the preview band."""
-    icon_rows = max(3, min(int(rows), 9))
+    icon_rows = max(3, min(int(rows) - 2, 7))
     media = file_icon.thumb_media(
         fm,
         node,
@@ -577,6 +621,7 @@ def _big_icon(fm, node: FsNode, rows: int) -> Node:
     )
     box = Column(media, size={"Fixed": details._fixed_size_px(rows, fm._line_height)})
     box.layout["align"] = "center"
+    box.layout["justify"] = "center"  # vertically centred in the preview band, Finder-style
     return box
 
 

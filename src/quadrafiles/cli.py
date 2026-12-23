@@ -200,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         fm.native_icons = os_icons_enabled()
         fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
+        fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
         fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
         try:

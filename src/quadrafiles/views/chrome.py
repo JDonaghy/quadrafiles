@@ -679,6 +679,13 @@ def _nav_segments(fm, index: int) -> list[dict]:
     ]
 
 
+def _title_band_rgba(fm) -> dict:
+    from ..theme import _CONTENT_DARK, _CONTENT_LIGHT, _STATUS_DARK_BG
+
+    r, g, b = _CONTENT_DARK if fm._status_bg == _STATUS_DARK_BG else _CONTENT_LIGHT
+    return {"r": r, "g": g, "b": b, "a": 255}
+
+
 def _segment(
     fm,
     text: str,
@@ -1021,7 +1028,14 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     # Back/Forward + title off first, so the optional buttons are dropped
     # app-side in order Tag/Share, then View, as the pane narrows.
     pane_cells = details._grid_pane_width_cells(fm) / max(1.0, fm._char_width)
+    if title_bar:
+        # The unified strip spans the window (less the search field), not
+        # the listing pane.
+        pane_cells = fm._viewport_width / max(1.0, fm._char_width) - 24
     buttons: list = [
+        # Clear of the traffic lights: the engine's carve ends exactly at
+        # them, and a leaf's own padding is not applied inside it.
+        *([{"Label": {"text": "   "}}] if title_bar else []),
         {
             "Group": {
                 "id": TOOLBAR_NAV_GROUP_ID,
@@ -1051,6 +1065,9 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         on_click=on_click,
         on_menu=on_menu,
         size="1fr",
+        # The title band's own colour (the content colour, as in Finder); the
+        # search field stays the slightly lighter chrome shade, like Finder's.
+        bg=_title_band_rgba(fm) if title_bar else None,
     )
     if title_bar:
         # The strip alone, as title-bar content (the leaf-only `title_bar`
@@ -1058,6 +1075,8 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # padding of its own): `FileManager._render` puts it in the title row.
         leaf = _as_title_bar_content(strip)
         leaf.layout["size"] = {"Weight": 1.0}
+        leaf.layout["align_self"] = "stretch"  # fill the row's full height so the band is painted edge to edge...
+        leaf.layout["padding"] = {"top": 5.0}  # ...and sit the buttons on its centre line
         return leaf
     children = [strip]
     if not fm.native_titlebar_search:

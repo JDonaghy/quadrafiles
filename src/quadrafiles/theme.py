@@ -73,11 +73,25 @@ def detect_nerd_fonts(env: dict[str, str] | None = None) -> bool:
 # band stayed dark navy regardless of the OS's light/dark preference. The
 # accent foreground highlights the cursored folder's name.
 _STATUS_DARK_FG = {"r": 220, "g": 220, "b": 230, "a": 255}
-_STATUS_DARK_BG = {"r": 30, "g": 32, "b": 48, "a": 255}
+# One chrome colour for every non-content surface (title row, toolbar, status
+# bar, headers, tab bar) and one content colour for the panes -- see
+# `_VSCODE_DARK_THEME`: the palette tokens below all derive from these two, so
+# a surface can't drift to its own shade.
+_CHROME_DARK = (38, 38, 40)
+_CONTENT_DARK = (30, 30, 30)
+_CHROME_LIGHT = (243, 243, 243)
+_CONTENT_LIGHT = (255, 255, 255)
+
+
+def _hex(rgb: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+_STATUS_DARK_BG = {"r": _CHROME_DARK[0], "g": _CHROME_DARK[1], "b": _CHROME_DARK[2], "a": 255}
 _STATUS_DARK_ACCENT = {"r": 245, "g": 224, "b": 138, "a": 255}
 
 _STATUS_LIGHT_FG = {"r": 40, "g": 40, "b": 40, "a": 255}
-_STATUS_LIGHT_BG = {"r": 225, "g": 225, "b": 225, "a": 255}
+_STATUS_LIGHT_BG = {"r": _CHROME_LIGHT[0], "g": _CHROME_LIGHT[1], "b": _CHROME_LIGHT[2], "a": 255}
 _STATUS_LIGHT_ACCENT = {"r": 0, "g": 95, "b": 184, "a": 255}
 
 # `TreeTableControllerNode` (the list view's own grid widget, #175) has no
@@ -114,9 +128,15 @@ _MUTED_LIGHT_FG = {"r": 110, "g": 110, "b": 110, "a": 255}
 # explicit fg/bg, so it is picked separately in `_apply_system_theme` from
 # the `_STATUS_DARK_*`/`_STATUS_LIGHT_*` pair, right above.
 _VSCODE_DARK_THEME = {
-    "background": "#1e1e1e",
+    "background": _hex(_CONTENT_DARK),
+    # The engine paints panes/sidebar with `editor_active_background`, the
+    # toolbar strip with `board_col_header_bg`: tie both to the two shared
+    # colours instead of leaving the engine's own navy defaults.
+    "editor_active_background": _hex(_CONTENT_DARK),
+    "command_line_bg": _hex(_CONTENT_DARK),
+    "board_col_header_bg": _hex(_CHROME_DARK),
     "foreground": "#d4d4d4",
-    "surface_bg": "#252526",
+    "surface_bg": _hex(_CHROME_DARK),
     "surface_fg": "#cccccc",
     "accent_bg": "#007acc",
     # Lighter than `accent_bg`, not pure white -- `Theme::focus_ring_color()`
@@ -128,24 +148,27 @@ _VSCODE_DARK_THEME = {
     "selection_bg": "#264f78",
     "hover_bg": "#2a2d2e",
     "hover_fg": "#d4d4d4",
-    "header_bg": "#2d2d2d",
+    "header_bg": _hex(_CHROME_DARK),
     "header_fg": "#cccccc",
     "border_fg": "#3c3c3c",
     "separator": "#3c3c3c",
     "muted_fg": "#9d9d9d",
-    "tab_bar_bg": "#252526",
-    "tab_active_bg": "#1e1e1e",
+    "tab_bar_bg": _hex(_CHROME_DARK),
+    "tab_active_bg": _hex(_CONTENT_DARK),
     "tab_active_fg": "#ffffff",
     "tab_inactive_fg": "#969696",
     "input_bg": "#3c3c3c",
     "scrollbar_thumb": "#424242",
-    "scrollbar_track": "#1e1e1e",
+    "scrollbar_track": _hex(_CONTENT_DARK),
 }
 
 _VSCODE_LIGHT_THEME = {
-    "background": "#ffffff",
+    "background": _hex(_CONTENT_LIGHT),
+    "editor_active_background": _hex(_CONTENT_LIGHT),
+    "command_line_bg": _hex(_CONTENT_LIGHT),
+    "board_col_header_bg": _hex(_CHROME_LIGHT),
     "foreground": "#1e1e1e",
-    "surface_bg": "#f3f3f3",
+    "surface_bg": _hex(_CHROME_LIGHT),
     "surface_fg": "#424242",
     "accent_bg": "#005fb8",
     # Darker than `accent_bg`, not pure white -- see the dark theme's own
@@ -155,13 +178,13 @@ _VSCODE_LIGHT_THEME = {
     "selection_bg": "#add6ff",
     "hover_bg": "#e8e8e8",
     "hover_fg": "#1e1e1e",
-    "header_bg": "#f3f3f3",
+    "header_bg": _hex(_CHROME_LIGHT),
     "header_fg": "#424242",
     "border_fg": "#c8c8c8",
     "separator": "#c8c8c8",
     "muted_fg": "#6e6e6e",
-    "tab_bar_bg": "#f3f3f3",
-    "tab_active_bg": "#ffffff",
+    "tab_bar_bg": _hex(_CHROME_LIGHT),
+    "tab_active_bg": _hex(_CONTENT_LIGHT),
     "tab_active_fg": "#1e1e1e",
     "tab_inactive_fg": "#6e6e6e",
     "input_bg": "#ffffff",
@@ -186,7 +209,31 @@ def _theme_overrides(dark: bool) -> dict:
     `_set_theme`'s direct `self.app.set_theme` call and `_dispatch`'s
     deferred `self.actions.set_theme` one, so both apply the exact same
     palette for the same flag."""
-    return _VSCODE_DARK_THEME if dark else _VSCODE_LIGHT_THEME
+    theme = _VSCODE_DARK_THEME if dark else _VSCODE_LIGHT_THEME
+    probe = os.environ.get("QUADRAFILES_THEME_PROBE")
+    if probe:  # debugging aid: "token=#rrggbb,token=#rrggbb" merged over the palette
+        theme = dict(theme)
+        for pair in probe.split(","):
+            token, _, value = pair.partition("=")
+            if token.strip() and value.strip():
+                theme[token.strip()] = value.strip()
+    return theme
+
+
+def os_prefers_dark() -> bool:
+    """macOS: `AppleInterfaceStyle` is "Dark" in dark mode and absent in light.
+    Elsewhere (no cheap portable read) dark, the app's own default."""
+    import sys
+
+    if sys.platform != "darwin":
+        return True
+    try:
+        out = subprocess.run(
+            ["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, timeout=2
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return out.strip().lower() == "dark"
 
 
 def _status_colors(dark: bool) -> tuple[dict, dict, dict]:
@@ -236,6 +283,20 @@ class _ThemeMixin:
         except InternalError:
             return
         self._set_theme(info["dark"])
+
+    def _apply_native_theme(self) -> None:
+        """A real native window: apply the app's own palette at startup from
+        the OS light/dark setting. Without this the engine's default theme
+        (a navy palette) shows through wherever the app paints no colour of
+        its own, because no `SystemThemeChanged` ever arrives to apply it
+        (the headless `system_theme()` read in `_apply_system_theme` raises).
+        Top-level only, like `_set_theme`; a later live OS switch still comes
+        through `_dispatch`'s `SystemThemeChanged` branch."""
+        dark = os_prefers_dark()
+        self._set_theme(dark)  # headless engine + the app's own status/muted colours
+        # ...and the live window's engine, which a top-level `set_theme` does not
+        # reach: the deferred action is applied on its first dispatch.
+        self.actions.set_theme(_theme_overrides(dark))
 
     def _set_theme(self, dark: bool) -> None:
         """Merge in the VS Code light/dark palette and pick the matching

@@ -76,8 +76,8 @@ def test_light_theme_status_bar_colors_differ_from_dark(sample_tree, monkeypatch
     _fg_light, bg_light = light.app.qui.cell_colors(0, 19)
 
     assert bg_dark != bg_light, f"status bar background didn't change: {bg_dark}"
-    assert light._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
-    assert dark._status_bg == {"r": 30, "g": 32, "b": 48, "a": 255}
+    assert light._status_bg == {"r": 243, "g": 243, "b": 243, "a": 255}
+    assert dark._status_bg == {"r": 38, "g": 38, "b": 40, "a": 255}
 
 
 SYSTEM_THEME_CHANGED_TO_LIGHT = {
@@ -106,7 +106,7 @@ def test_system_theme_changed_event_repaints_the_body_and_status_bar(sample_tree
     fm.step(SYSTEM_THEME_CHANGED_TO_LIGHT)
 
     assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
-    assert fm._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
+    assert fm._status_bg == {"r": 243, "g": 243, "b": 243, "a": 255}
     _fg, body_bg_after = fm.app.qui.cell_colors(12, 1)
     _fg, status_bg_after = fm.app.qui.cell_colors(0, 19)
     assert body_bg_after != body_bg_before, "body didn't repaint light"
@@ -137,7 +137,7 @@ def test_system_theme_changed_applies_live_through_the_real_run_loop(sample_tree
 
     assert still_running
     assert fm.app.qui.theme()["background"] == {"r": 255, "g": 255, "b": 255, "a": 255}
-    assert fm._status_bg == {"r": 225, "g": 225, "b": 225, "a": 255}
+    assert fm._status_bg == {"r": 243, "g": 243, "b": 243, "a": 255}
     _fg, body_bg_after = fm.app.qui.cell_colors(12, 1)
     _fg, status_bg_after = fm.app.qui.cell_colors(0, 19)
     assert body_bg_after != body_bg_before, "body didn't repaint light"

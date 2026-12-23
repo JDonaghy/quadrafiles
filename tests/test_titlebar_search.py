@@ -62,8 +62,11 @@ def test_native_profile_moves_the_search_field_to_the_title_bar_row(sample_tree)
     fm = FileManager(sample_tree, width=60, height=20)
     fm.native_titlebar_search = True
     fm.app.step()
-    assert SEARCH_GLYPH in _menu_bar_row(fm)
-    assert SEARCH_GLYPH not in _address_bar_row(fm)
+    # The unified title row is two cells tall and centres its content, so the
+    # field lands on its second line; either way it is above the pane.
+    title_rows = "\n".join(fm.app.screen().splitlines()[:2])
+    assert SEARCH_GLYPH in title_rows
+    assert SEARCH_GLYPH not in fm.app.screen().splitlines()[2]
 
 
 def test_native_profile_search_field_still_opens_the_search_box_on_click(sample_tree, h):
