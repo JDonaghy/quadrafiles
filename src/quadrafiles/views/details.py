@@ -1158,8 +1158,22 @@ def toolbar_px(fm) -> int:
     TUI; on a real native window half again as tall, so the buttons and title
     get Finder-style vertical breathing room instead of sitting edge to edge
     with the content below."""
+    from . import chrome
+
+    if chrome.unified_toolbar(fm):
+        return 0  # the toolbar moved up into the title-bar row
     base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
     return int(base * 1.5) if fm.pixel_badges else base
+
+
+def title_row_px(fm) -> int:
+    """Height of the window's top row: one chrome row, or on a native window
+    with the unified title-bar toolbar twice that (traffic lights, buttons and
+    search all sit on it, Finder-style)."""
+    from . import chrome
+
+    base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
+    return base * 2 if chrome.unified_toolbar(fm) else base
 
 
 def _fixed_size_px(value: float, line_height: float) -> int:

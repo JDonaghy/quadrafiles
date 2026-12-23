@@ -963,7 +963,21 @@ _TOOLBAR_ITEM_GAP_PX = 8.0
 _VIEW_MODE_TITLES = {"icons": "Icons", "list": "List", "columns": "Columns", "gallery": "Gallery"}
 
 
-def toolbar_bar(fm, index: int, folder) -> Node:
+def unified_toolbar(fm) -> bool:
+    """Whether the toolbar (Back/Forward, title, dropdowns) lives in the
+    native title-bar row beside the traffic lights and the search field,
+    Finder-style, instead of in its own row under it. Only on a macOS native
+    window (`native_titlebar_search`), for a plain folder tab: a search tab or
+    the Go to Folder field still need their own in-pane row."""
+    return (
+        fm.native_titlebar_search
+        and fm.address_style == "finder"
+        and fm.edit_mode != "goto"
+        and _search_of(fm.cursor) is None
+    )
+
+
+def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     """Tab `index`'s Finder-style toolbar row (the default `address_style`):
     a Back/Forward pair, the folder's own name as a title (no ancestor crumbs
     -- the path is the opt-in Path Bar's job), then right-aligned View, Sort,
@@ -1038,6 +1052,13 @@ def toolbar_bar(fm, index: int, folder) -> Node:
         on_menu=on_menu,
         size="1fr",
     )
+    if title_bar:
+        # The strip alone, as title-bar content (the leaf-only `title_bar`
+        # marker carves the traffic lights out of its leading edge, so no
+        # padding of its own): `FileManager._render` puts it in the title row.
+        leaf = _as_title_bar_content(strip)
+        leaf.layout["size"] = {"Weight": 1.0}
+        return leaf
     children = [strip]
     if not fm.native_titlebar_search:
         children.append(
@@ -1127,6 +1148,8 @@ def address_bar(fm, index: int, folder) -> Node:
         )
 
     if fm.address_style == "finder":
+        if unified_toolbar(fm):
+            return Row()  # the toolbar is in the title-bar row (`unified_toolbar`)
         return toolbar_bar(fm, index, folder)
 
     def on_search_click(clicked_id: str) -> None:

@@ -109,9 +109,13 @@ def test_render_wraps_the_leading_row_child_in_title_bar_true(sample_tree):
     fm.app.step()
 
     top_leaf = fm._render().children["items"][0]
-    leading, trailing, gutter = top_leaf.children["items"]
+    # Finder-style unified title row: toolbar strip, (zero-width) menu bar,
+    # search, gutter -- every leaf `title_bar`-marked, the toolbar leading.
+    leading, menu, trailing, gutter = top_leaf.children["items"]
 
+    assert leading.id == f"fm:addr:{fm.active_tab}:toolbar"
     assert leading.build(leading.id, {})["title_bar"] is True
+    assert menu.build(menu.id, {})["title_bar"] is True
     assert trailing.build(trailing.id, {})["title_bar"] is True
     # The trailing gutter keeps the field off the window's right edge.
     assert gutter.layout["size"] == {"Fixed": int(_SPACE_MD)}
@@ -137,6 +141,11 @@ def test_address_bar_row_drops_the_search_leaf_entirely_when_native_titlebar_sea
 
         fm.native_titlebar_search = True
         with_flag = chrome.address_bar(fm, index, folder)
+        if style == "finder":
+            # The whole toolbar moved up into the title-bar row
+            # (`chrome.unified_toolbar`): nothing is left in the pane row.
+            assert with_flag.children["items"] == [], style
+            continue
         assert len(with_flag.children["items"]) == with_search - 1, style
         assert not any(child.id == f"fm:addr:{index}:search" for child in with_flag.children["items"]), style
 
@@ -156,3 +165,25 @@ def test_address_bar_segments_drops_the_search_field_from_right_segments(sample_
     with_flag = chrome.address_bar_segments(fm, folder)
     assert with_flag["right_segments"] == []
     assert with_flag["left_segments"] == without_flag["left_segments"]
+
+
+def test_unified_toolbar_moves_the_buttons_into_the_title_row_and_frees_the_pane_row(sample_tree):
+    """Finder's layout on a native macOS window: Back/Forward, the title and
+    the dropdowns share the title-bar row with the search field, and the
+    in-pane toolbar row collapses to nothing -- but a search tab / Go to
+    Folder still get their own in-pane row."""
+    from quadrafiles.views import details
+
+    fm = FileManager(sample_tree, width=120, height=24)
+    assert chrome.unified_toolbar(fm) is False
+    row_before = details.toolbar_px(fm)
+    assert row_before > 0
+
+    fm.native_titlebar_search = True
+    assert chrome.unified_toolbar(fm) is True
+    assert details.toolbar_px(fm) == 0
+    assert details.title_row_px(fm) == 2 * details._fixed_size_px(fm._chrome_line_height, fm._line_height)
+
+    fm.edit_mode = "goto"
+    assert chrome.unified_toolbar(fm) is False
+    assert details.toolbar_px(fm) > 0

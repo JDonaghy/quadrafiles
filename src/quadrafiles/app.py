@@ -5484,10 +5484,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # right edge (Finder insets its own search field the same way).
             gutter = Text(" ", id="fm:titlebar:gutter")
             gutter.layout["size"] = {"Fixed": int(details._SPACE_MD)}
-            top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
+            if chrome.unified_toolbar(self):
+                # Finder-style: Back/Forward, title and dropdowns share the
+                # title-bar row with the traffic lights and the search field
+                # (the in-window menu bar leaf is the OS menu's, zero-width).
+                menu_leaf.layout["size"] = {"Fixed": 0}
+                top_leaf = Row(
+                    chrome.toolbar_bar(self, self.active_tab, self.cursor, title_bar=True),
+                    _as_title_bar_content(menu_leaf),
+                    chrome.title_bar_search_leaf(self),
+                    gutter,
+                )
+            else:
+                top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
         else:
             top_leaf = menu_leaf
-        _set_fixed_size(top_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+        _set_fixed_size(top_leaf, details.title_row_px(self))
         self._request_icons()
         self._debug_metrics()
         return Column(top_leaf, outer, gap=0.0)
