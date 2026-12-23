@@ -1166,6 +1166,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `_dispatch`'s own `Scroll`/`ScrollOffsetChanged` handling and by
         # `filmstrip_leaf` itself the one render it forces a jump --
         # `views.gallery`'s own module doc covers why, and both in full.
+        self._pointer_driven = False  # the last input was the pointer, not a key
         self._last_pointer: tuple[float, float] | None = None  # last mouse position seen, for `_toolbar_menu_anchor`
         self._gallery_scroll_anchor: tuple | None = None  # `views.gallery._strip_key` of the last snap
         # Finder-parity gallery inspector (`views.inspector`): the "Show More"
@@ -4520,8 +4521,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         top = (rows - 1) * self._chrome_line_height
         bottom = rows * self._chrome_line_height
         pointer = self._last_pointer
-        if pointer is not None and top <= pointer[1] < bottom:
-            return (pointer[0], bottom, 0.0, 0.0)
+        if pointer is not None and self._pointer_driven:
+            # A click: open where the pointer is. (The row maths above only
+            # holds on the TUI -- natively the menu bar is the OS's, so the
+            # toolbar sits a row higher and a range check would miss.)
+            if top <= pointer[1] < bottom:
+                return (pointer[0], bottom, 0.0, 0.0)
+            if self._char_width > 1.0:  # pixel backend: the row maths above does not hold
+                return (pointer[0], pointer[1] + 0.5 * self._chrome_line_height, 0.0, 0.0)
         return (2.0, bottom, 0.0, 0.0)
 
     def _on_toolbar_menu(self, menu_id: str) -> None:
@@ -5645,6 +5652,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if isinstance(payload, dict) and isinstance(payload.get("position"), dict):
                 position = payload["position"]
                 self._last_pointer = (float(position.get("x", 0.0)), float(position.get("y", 0.0)))
+                self._pointer_driven = True
+        if "KeyPressed" in event:
+            self._pointer_driven = False  # a keyboard activation has no pointer to anchor on
 
         if self._dragging and "SplitDividerDragged" not in event:
             # The divider drag that set the resize cursor, below, has ended

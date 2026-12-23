@@ -953,8 +953,8 @@ TOOLBAR_MORE_ID = "fm:tb:more"
 # the View dropdown from `TOOLBAR_VIEW_CELLS`, Tag + Share from
 # `TOOLBAR_FULL_CELLS`. Below that they are dropped app-side so the strip keeps
 # room for Back/Forward and the folder title.
-TOOLBAR_VIEW_CELLS = 64
-TOOLBAR_FULL_CELLS = 80
+TOOLBAR_VIEW_CELLS = 52
+TOOLBAR_FULL_CELLS = 64
 
 # Blank space between adjacent toolbar buttons, in nominal wire pixels (the
 # gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
@@ -1049,7 +1049,10 @@ def toolbar_bar(fm, index: int, folder) -> Node:
                 size="content",
             )
         )
-    return Row(*children)
+    # Breathing room: side padding and a gap between the strip and the search
+    # field (nominal wire pixels, so a few px natively and rounded away on the
+    # TUI's cell grid -- the same spacing scale as the rest of the gallery).
+    return Row(*children, padding={"x": details._SPACE_SM, "y": 0.0}, gap=details._SPACE_SM)
 
 
 def address_bar(fm, index: int, folder) -> Node:

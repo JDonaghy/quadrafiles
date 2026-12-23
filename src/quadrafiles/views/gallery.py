@@ -215,7 +215,7 @@ def _label_chars(fm, width_px: float) -> int:
     nominal 8px TUI cell), so a fixed budget overflows there and the engine
     re-wraps the tail with `↳`."""
     unit = fm._char_width if fm._char_width > 1.0 else details._NOMINAL_CELL_PX_WIDTH
-    return max(4, min(_THUMB_LABEL_CHARS, int(width_px / unit) - 2))
+    return max(4, min(_THUMB_LABEL_CHARS, int(width_px / unit * details.native_text_fit(fm)) - 2))
 
 
 def _label_lines(name: str, chars: int = _THUMB_LABEL_CHARS) -> list[str]:

@@ -197,7 +197,7 @@ def test_the_tag_button_needs_a_tag_reader_and_a_selection(sample_tree):
 
 
 def test_a_narrow_pane_drops_the_optional_buttons_but_keeps_navigation(sample_tree):
-    fm = FileManager(sample_tree, width=80, height=24, tag_reader=_NullTagReader())
+    fm = FileManager(sample_tree, width=60, height=24, tag_reader=_NullTagReader())
 
     line = _toolbar_line(fm)
     assert "\u2039" in line and "Sort" in line and "Search" in line
@@ -270,3 +270,16 @@ def test_the_toolbar_does_not_cost_the_grid_a_row(tmp_path):
     screen = fm.app.screen()
     shown = sum(1 for i in range(30) if f"file{i:02d}.txt" in screen)
     assert shown >= 15, f"only {shown} rows fit:\n{screen}"
+
+
+def test_a_native_toolbar_menu_opens_where_the_pointer_clicked(fm):
+    """On a pixel backend the TUI's "which row is the toolbar" maths does not
+    hold (the menu bar is the OS's), so the dropdown must open at the click
+    itself rather than the window's top-left corner."""
+    fm._char_width = 8.0  # pretend a pixel backend
+    fm._pointer_driven = True
+    fm._last_pointer = (300.0, 90.0)
+    x, y, _w, _h = fm._toolbar_menu_anchor()
+    assert x == 300.0 and y >= 90.0
+    fm._pointer_driven = False  # a keyboard activation has no pointer
+    assert fm._toolbar_menu_anchor()[0] == 2.0

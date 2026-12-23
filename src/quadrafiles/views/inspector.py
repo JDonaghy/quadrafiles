@@ -83,9 +83,10 @@ def _width_chars(fm) -> int:
     horizontal padding."""
     cells = details.preview_column_width_cells(fm) / max(1.0, fm._char_width)
     # Native adds the pane's own padding plus a sub-cell of rounding, and the
-    # engine re-wraps (`↳`) a line that exactly fills the width, which hid the
-    # Modified value: leave three cells of slack, not two.
-    return max(12, int(cells) - 3)
+    # engine re-wraps (`↳`) a line that exactly fills the width: leave three
+    # cells of slack, and shrink by `details.native_text_fit` (raw text wraps
+    # far earlier than the nominal width on a pixel backend).
+    return max(12, int(cells * details.native_text_fit(fm)) - 3)
 
 
 def _span(text: str, *, fg: dict | None = None, bold: bool = False) -> dict:
@@ -270,13 +271,26 @@ def inspector_pane(fm) -> Node:
     info_row.layout["size"] = {"Fixed": row_px}
     children.append(info_row)
     if len(nodes) != 1:
-        lines = [[_span(f"Kind".ljust(_LABEL_CELLS), fg=muted), _span(f"{len(nodes)} items")]]
-        children.append(_text_display(lines, widget_id=INSPECTOR_FIELDS_ID, rows=1, fm=fm))
-    else:
-        rows = _fields(fm, nodes, width)
-        children.append(
-            _text_display(_field_lines(fm, rows, width), widget_id=INSPECTOR_FIELDS_ID, rows=max(1, len(rows)), fm=fm)
+        kind_row = StatusBar(
+            [_segment(fm, "Kind".ljust(_LABEL_CELLS), fg=muted), _segment(fm, f"{len(nodes)} items")],
+            [],
+            id=f"{INSPECTOR_FIELDS_ID}:0",
         )
+        kind_row.layout["size"] = {"Fixed": row_px}
+        children.append(kind_row)
+    else:
+        for n, (label, value) in enumerate(_fields(fm, nodes, width)):
+            # One typed `StatusBar` per row (label, then value, both left
+            # segments the engine clips rather than re-wraps): a raw
+            # `text_display` re-wrapped a long value onto the next row on
+            # native, hiding it.
+            field_row = StatusBar(
+                [_segment(fm, label.ljust(_LABEL_CELLS), fg=muted), _segment(fm, value)],
+                [],
+                id=f"{INSPECTOR_FIELDS_ID}:{n}",
+            )
+            field_row.layout["size"] = {"Fixed": row_px}
+            children.append(field_row)
 
     # -- Tags -------------------------------------------------------------
     if node is not None and fm._tags_supported:

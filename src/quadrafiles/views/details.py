@@ -2293,6 +2293,15 @@ def details_pane(fm) -> dict:
     return Column(tab_bar, address_bar, grid, gap=0.0)
 
 
+def native_text_fit(fm) -> float:
+    """Fraction of the nominal character budget a raw `Text`/`text_display`
+    line really gets on a pixel backend. Measured on a real native macOS
+    window: such text re-wraps (`↳`) at roughly 55-65% of
+    `width_px / char_width` (a 16-character wrap in a ~29-character pane),
+    so budgets scale by this. 1.0 on the TUI, where a cell is exact."""
+    return 0.6 if fm._char_width > 1.0 else 1.0
+
+
 def preview_column_width_cells(fm) -> float:
     """Cell width of the preview column (header + content): the
     viewport's share left after the tree pane (`ratio`, only taken out
