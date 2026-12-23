@@ -1153,6 +1153,15 @@ def _quantise_cols(px: float, char_width: float) -> float:
     return math.ceil(px / _NOMINAL_CELL_PX_WIDTH)
 
 
+def toolbar_px(fm) -> int:
+    """Fixed height of the toolbar (address bar) row: one chrome row on the
+    TUI; on a real native window half again as tall, so the buttons and title
+    get Finder-style vertical breathing room instead of sitting edge to edge
+    with the content below."""
+    base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
+    return int(base * 1.5) if fm.pixel_badges else base
+
+
 def _fixed_size_px(value: float, line_height: float) -> int:
     """A `Column`/`Row` child's `size={"Fixed": px}` is typed `u16` and
     read by the engine as a nominal *wire pixel* count, quantised the
@@ -2284,7 +2293,7 @@ def details_pane(fm) -> dict:
     i = fm.active_tab
     folder = fm.cursor
     address_bar = chrome.address_bar(fm, i, folder)
-    address_bar.layout["size"] = {"Fixed": header_px}
+    address_bar.layout["size"] = {"Fixed": toolbar_px(fm)}
     grid = grid_leaf(fm, i, folder)
     if len(fm.open) <= 1:
         return Column(address_bar, grid, gap=0.0)

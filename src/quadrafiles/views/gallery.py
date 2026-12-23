@@ -214,6 +214,11 @@ def _label_chars(fm, width_px: float) -> int:
     margin each side). Native reports `char_width` in pixels (wider than the
     nominal 8px TUI cell), so a fixed budget overflows there and the engine
     re-wraps the tail with `↳`."""
+    live = getattr(fm, "_live_char_width", 0.0)
+    if live > 0.0:
+        # The real per-frame advance the backend gave `view(ctx)` (the tile's
+        # `Fixed` width is in that same unit): exact, no guessing.
+        return max(4, min(_THUMB_LABEL_CHARS, int(width_px / live) - 2))
     unit = fm._char_width if fm._char_width > 1.0 else details._NOMINAL_CELL_PX_WIDTH
     return max(4, min(_THUMB_LABEL_CHARS, int(width_px / unit * details.native_text_fit(fm)) - 2))
 
@@ -562,7 +567,7 @@ def _big_icon(fm, node: FsNode, rows: int) -> Node:
     """The large centred icon for `_wants_big_icon`: `file_icon.thumb_media`
     (an OS icon on native once resolved, else the per-type badge), centred in
     the preview band."""
-    icon_rows = max(3, min(int(rows), 12))
+    icon_rows = max(3, min(int(rows), 9))
     media = file_icon.thumb_media(
         fm,
         node,
@@ -615,7 +620,7 @@ def gallery_pane(fm) -> dict:
     i = fm.active_tab
     folder = fm.cursor
     address_bar = chrome.address_bar(fm, i, folder)
-    address_bar.layout["size"] = {"Fixed": header_px}
+    address_bar.layout["size"] = {"Fixed": details.toolbar_px(fm)}
     body = _gallery_body(fm)
     if len(fm.open) <= 1:
         return Column(address_bar, *body, gap=0.0)

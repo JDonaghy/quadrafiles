@@ -283,3 +283,13 @@ def test_a_native_toolbar_menu_opens_where_the_pointer_clicked(fm):
     assert x == 300.0 and y >= 90.0
     fm._pointer_driven = False  # a keyboard activation has no pointer
     assert fm._toolbar_menu_anchor()[0] == 2.0
+
+
+def test_the_toolbar_row_is_taller_on_a_real_native_window(fm):
+    """Finder-style vertical breathing room: 1.5x the chrome row natively,
+    exactly one chrome row on the TUI."""
+    from quadrafiles.views import details
+
+    tui = details.toolbar_px(fm)
+    fm.pixel_badges = True
+    assert details.toolbar_px(fm) == int(tui * 1.5)

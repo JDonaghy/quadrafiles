@@ -210,3 +210,14 @@ def test_thumb_media_uses_a_png_image_when_pixel_badges_are_on(tmp_path):
     assert not isinstance(image, dict) or "text_display" not in image
     wire = image.build("w", {}) if hasattr(image, "build") else image
     assert "image" in str(wire)[:200].lower() or "Bytes" in str(wire)
+
+
+def test_tile_label_budget_uses_the_live_per_frame_char_width_when_known():
+    from quadrafiles.views import gallery
+
+    class Fake:
+        _char_width = 1.0
+        pixel_badges = True
+        _live_char_width = 12.0
+
+    assert gallery._label_chars(Fake, 128) == 128 // 12 - 2  # exact: no guessed scale

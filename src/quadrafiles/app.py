@@ -1050,6 +1050,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `icon_cache.icon_for` and `icon_cache.thumbnail_for` -- see
         # `icons.py`'s own module doc. `FileManager` never sets this itself.
         self.native_icons = False
+        self._live_char_width = 0.0  # real advance from `view(ctx)` on a native window
         self.pixel_badges = False  # native GUI: paint per-type badges as generated PNGs (views/badge_png.py)
         # Opt-in, same story again (#219): `True` only where
         # `_NATIVE_BACKEND == "macos"` -- the only backend whose own
@@ -5278,7 +5279,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             node = node.parent
         return chain[::-1]
 
-    def _render(self) -> dict:
+    def _render(self, ctx=None) -> dict:
         """Per-frame: rebuild the whole frame from state -- `view(model)` in
         the sense `quadraui.app.App` wants it, with `self` standing in for
         both (`FileManager` owns the state `view()` reads, the way the
@@ -5322,6 +5323,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         pure passthrough, read literally), so it would leak an
         unresolved `Node` object into the wire payload instead of the
         dict that `Node.build` would have produced."""
+        if ctx is not None and self.pixel_badges:
+            # The live backend's real character advance for this frame --
+            # the only way the app learns it on a native window (`qui` can't
+            # be called from here; quadraui#3717). Budgets tile text with it.
+            try:
+                self._live_char_width = float(ctx.char_width())
+            except Exception:
+                self._live_char_width = 0.0
         rows, entries = self._sidebar()
         selected_index = self._sidebar_selected_index(entries)
         selected_path = None if selected_index is None else rows[selected_index]["path"]

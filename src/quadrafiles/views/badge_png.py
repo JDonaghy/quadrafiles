@@ -13,7 +13,8 @@ import struct
 import zlib
 from functools import lru_cache
 
-W, H = 96, 120
+S = 2  # supersample: drawn on a 96x120 grid, emitted at 2x so it stays crisp when scaled up
+W, H = 96 * S, 120 * S
 
 # 5x7 glyphs, one string of 7 five-char rows ('#' = ink) per character.
 _FONT: dict[str, tuple[str, ...]] = {
@@ -73,6 +74,7 @@ def _png(pixels: bytearray, w: int, h: int) -> bytes:
 
 
 def _fill(px: bytearray, x0: int, y0: int, x1: int, y1: int, rgb: tuple[int, int, int], a: int = 255) -> None:
+    x0, y0, x1, y1 = x0 * S, y0 * S, x1 * S, y1 * S
     for y in range(max(0, y0), min(H, y1)):
         row = y * W * 4
         for x in range(max(0, x0), min(W, x1)):
@@ -110,7 +112,7 @@ def badge_png(shape: str, label: str, accent: tuple[int, int, int]) -> bytes:
     if shape == "app":
         _fill(px, 8, 14, 88, 106, accent)
         _fill(px, 8, 14, 88, 22, dark)
-        _text(px, label, W // 2, 64, (255, 255, 255))
+        _text(px, label, (W // S) // 2, 64, (255, 255, 255))
         return _png(px, W, H)
     # document: outline + body + folded top-right corner + label
     _fill(px, 12, 6, 84, 114, accent)
@@ -120,5 +122,5 @@ def badge_png(shape: str, label: str, accent: tuple[int, int, int]) -> bytes:
         _fill(px, 84 - cut + k, 6 + 0, 84, 6 + (cut - k), (0, 0, 0), 0)
     for k in range(cut):
         _fill(px, 84 - cut, 6 + k, 84 - cut + (cut - k), 6 + k + 1, dark)
-    _text(px, label, W // 2, 70, dark)
+    _text(px, label, (W // S) // 2, 70, dark)
     return _png(px, W, H)

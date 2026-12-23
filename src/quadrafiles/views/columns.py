@@ -238,7 +238,7 @@ def columns_pane(fm) -> dict:
     i = fm.active_tab
     folder = fm.cursor
     address_bar = chrome.address_bar(fm, i, folder)
-    address_bar.layout["size"] = {"Fixed": header_px}
+    address_bar.layout["size"] = {"Fixed": details.toolbar_px(fm)}
     grid = columns_leaf(fm)
     if len(fm.open) <= 1:
         return Column(address_bar, grid, gap=0.0)
