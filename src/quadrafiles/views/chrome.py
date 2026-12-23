@@ -742,6 +742,10 @@ def _as_title_bar_content(node: Node) -> Node:
     def build(node_id: str, children: dict) -> dict:
         wire = inner_build(node_id, children)
         wire["title_bar"] = True
+        if isinstance(wire.get("toolbar"), dict):
+            # `ToolbarStrip` has no kwarg for it, but the wire `Toolbar` does:
+            # centre button text vertically in a slot taller than one row.
+            wire["toolbar"]["valign"] = "Center"
         return wire
 
     return dataclasses.replace(node, build=build)
@@ -1018,7 +1022,9 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         fm._after_event()
 
     def menu_button(button_id: str, label: str) -> dict:
-        return {"MenuButton": {"id": button_id, "label": label, "menu": []}}
+        # The engine paints a pill exactly as wide as the text; on the unified
+        # title row pad the label so every button has the same breathing room.
+        return {"MenuButton": {"id": button_id, "label": f"  {label}  " if title_bar else label, "menu": []}}
 
     from . import details  # lazily: `details` imports this module
 
@@ -1076,7 +1082,7 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         leaf = _as_title_bar_content(strip)
         leaf.layout["size"] = {"Weight": 1.0}
         leaf.layout["align_self"] = "stretch"  # fill the row's full height so the band is painted edge to edge...
-        leaf.layout["padding"] = {"top": 5.0}  # ...and sit the buttons on its centre line
+        leaf.layout["padding"] = {"top": 2.0, "bottom": 2.0}  # ...with the pills inset top and bottom, so they are taller than the text
         return leaf
     children = [strip]
     if not fm.native_titlebar_search:
