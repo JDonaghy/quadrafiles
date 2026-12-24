@@ -39,13 +39,9 @@ pressed row is already part of it, else just the pressed row" -- but on
 the installed build, a `TreeTableModel` row drag only ever reports the
 single pressed row, even when it's ctrl/cmd-selected alongside others.
 `test_drag_a_multi_selection_onto_a_folder_moves_every_selected_row`
-below asserts the documented (wider) behavior, so it stays
-`xfail(strict=True)` under `_BLOCKED_ON_UPSTREAM_MULTI_SELECT` against
-today's actual (narrower) one -- `TreeTableModelState`'s own
-`selected_rows_in_state` (or
-whatever reads its multi-selection back for `drag_source_indices`)
-appears not to be consulted for this widget kind. Reported upstream on
-JDonaghy/quadraui as its own issue (#258's own follow-up)."""
+below asserts the documented (wider) behavior. It was
+`xfail(strict=True)` against the earlier, narrower behaviour and passes
+for real as of quadraui 0.24, so the mark is gone."""
 
 import sys
 from pathlib import Path
@@ -61,17 +57,6 @@ _BLOCKED_ON_UPSTREAM = pytest.mark.xfail(
     reason=(
         "quadraui_binding_core::hit::widget_row_at has no TabBar branch, "
         "so a drop onto a tab never resolves a drag target_idx"
-    ),
-)
-
-_BLOCKED_ON_UPSTREAM_MULTI_SELECT = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "a TreeTableModel row drag's own DragStarted.indices only ever "
-        "reports the pressed row, not the full multi-selection the wire "
-        "doc promises -- TreeTableModelState's own selected_rows_in_state "
-        "(or whatever feeds drag_source_indices) isn't consulted for this "
-        "widget kind"
     ),
 )
 
@@ -256,7 +241,6 @@ def test_drag_row_inside_a_scrolled_window_resolves_against_the_painted_slice(tm
     assert len(dropped) == 1, "exactly one row should have landed inside folder_94, not a no-op"
 
 
-@_BLOCKED_ON_UPSTREAM_MULTI_SELECT
 def test_drag_a_multi_selection_onto_a_folder_moves_every_selected_row(sample_tree, h):
     """#258: `DragGestureWireEvent::DragStarted`'s own `indices` is
     documented as the pressed leaf's full current multi-selection when

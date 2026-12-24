@@ -89,7 +89,7 @@ classifiers = [
 # `tests/test_treetable_keys.py` already covers that seam by index, not by
 # simulated screen coordinates, so this bump needs no test update either.
 dependencies = [
-    "quadraui==0.23.0",
+    "quadraui==0.24.0",
 ]
 
 [project.optional-dependencies]

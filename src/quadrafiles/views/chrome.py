@@ -742,10 +742,6 @@ def _as_title_bar_content(node: Node) -> Node:
     def build(node_id: str, children: dict) -> dict:
         wire = inner_build(node_id, children)
         wire["title_bar"] = True
-        if isinstance(wire.get("toolbar"), dict):
-            # `ToolbarStrip` has no kwarg for it, but the wire `Toolbar` does:
-            # centre button text vertically in a slot taller than one row.
-            wire["toolbar"]["valign"] = "Center"
         return wire
 
     return dataclasses.replace(node, build=build)
@@ -1022,9 +1018,7 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         fm._after_event()
 
     def menu_button(button_id: str, label: str) -> dict:
-        # The engine paints a pill exactly as wide as the text; on the unified
-        # title row pad the label so every button has the same breathing room.
-        return {"MenuButton": {"id": button_id, "label": f"  {label}  " if title_bar else label, "menu": []}}
+        return {"MenuButton": {"id": button_id, "label": label, "menu": []}}
 
     from . import details  # lazily: `details` imports this module
 
@@ -1074,6 +1068,12 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # The title band's own colour (the content colour, as in Finder); the
         # search field stays the slightly lighter chrome shade, like Finder's.
         bg=_title_band_rgba(fm) if title_bar else None,
+        # quadraui 0.24 (#3729): pill height/padding and centring, set once on
+        # the strip so every button in the bar is consistent. Pixel backends
+        # only; the TUI ignores them.
+        valign="Center" if title_bar else None,
+        button_padding=8.0 if title_bar else None,
+        button_height=24.0 if title_bar else None,
     )
     if title_bar:
         # The strip alone, as title-bar content (the leaf-only `title_bar`
@@ -1082,7 +1082,7 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         leaf = _as_title_bar_content(strip)
         leaf.layout["size"] = {"Weight": 1.0}
         leaf.layout["align_self"] = "stretch"  # fill the row's full height so the band is painted edge to edge...
-        leaf.layout["padding"] = {"top": 2.0, "bottom": 2.0}  # ...with the pills inset top and bottom, so they are taller than the text
+        leaf.layout["padding"] = {"top": 2.0, "bottom": 2.0}
         return leaf
     children = [strip]
     if not fm.native_titlebar_search:
