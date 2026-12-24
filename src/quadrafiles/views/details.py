@@ -1176,6 +1176,14 @@ def title_row_px(fm) -> int:
     return base * 2 if chrome.unified_toolbar(fm) else base
 
 
+def bottom_row_px(fm) -> int:
+    """Height of each bottom bar (path bar, status line): one chrome row on
+    the TUI; on a native window half again as tall, so the two bars don't
+    sit edge to edge against each other and the content above."""
+    base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
+    return int(base * 1.5) if fm.pixel_badges else base
+
+
 def _fixed_size_px(value: float, line_height: float) -> int:
     """A `Column`/`Row` child's `size={"Fixed": px}` is typed `u16` and
     read by the engine as a nominal *wire pixel* count, quantised the

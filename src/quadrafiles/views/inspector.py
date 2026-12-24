@@ -284,7 +284,13 @@ def inspector_pane(fm) -> Node:
             # segments the engine clips rather than re-wraps): a raw
             # `text_display` re-wrapped a long value onto the next row on
             # native, hiding it.
+            # Label left, value right: padding a proportional-font label with
+            # spaces left the value columns ragged on native.
             field_row = StatusBar(
+                [_segment(fm, label, fg=muted)],
+                [_segment(fm, value)],
+                id=f"{INSPECTOR_FIELDS_ID}:{n}",
+            ) if fm.pixel_badges else StatusBar(
                 [_segment(fm, label.ljust(_LABEL_CELLS), fg=muted), _segment(fm, value)],
                 [],
                 id=f"{INSPECTOR_FIELDS_ID}:{n}",

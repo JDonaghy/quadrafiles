@@ -5430,13 +5430,14 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if boxed
             else chrome.status_leaf(self, on_segment_click=self._on_status_segment_click)
         )
-        _set_fixed_size(bottom_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+        bottom_px = details.bottom_row_px(self)
+        _set_fixed_size(bottom_leaf, bottom_px)
         if self.show_path_bar and self.open:
             # Finder's opt-in Path Bar (View > Show Path Bar): the folder's
             # breadcrumbs on a row of their own above the status line --
             # the toolbar itself carries only the folder's name by default.
             path_leaf = chrome.path_bar(self, self.active_tab, self.cursor)
-            _set_fixed_size(path_leaf, _fixed_size_px(self._chrome_line_height, self._line_height))
+            _set_fixed_size(path_leaf, bottom_px)
             outer = Column(body, path_leaf, bottom_leaf, gap=0.0)
         else:
             outer = Column(body, bottom_leaf, gap=0.0)
