@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import sys
 
-from quadraui.app import Column, Node, StatusBar
+from quadraui.app import Column, Node, StatusBar, ToolbarStrip
 
 from ..fmt import human_kind, human_size
 from ..fs import Node as FsNode
@@ -130,6 +130,52 @@ def _selected_nodes(fm) -> list[FsNode]:
     return fm._selection_candidates() or [fm._search_root()]
 
 
+def _native_chars(fm) -> int:
+    """Characters that fit across the inspector on a native window, from the
+    live per-frame advance (`view(ctx)`): the typed rows below clip rather
+    than re-wrap, so the budget has to be right, not conservative."""
+    live = fm._live_char_width if fm._live_char_width > 0.0 else details._NOMINAL_CELL_PX_WIDTH
+    # The viewport is stale on native (quadraui#3717), so the pane's cell
+    # count is in nominal cells, not pixels: convert at the nominal advance.
+    px = details.preview_column_width_cells(fm) * details._NOMINAL_CELL_PX_WIDTH - 2 * details._SPACE_SM
+    return max(10, int(px / live) - 1)
+
+
+def _plain_row(fm, left: list[dict], right: list[dict], row_id: str) -> Node:
+    """A one-row `StatusBar` painted in the pane's own colour, so it reads as
+    plain text (never re-wrapped on native) rather than a band."""
+    band = chrome._title_band_rgba(fm)
+    for segment in (*left, *right):
+        segment["bg"] = band
+    row = StatusBar(left, right, id=row_id)
+    row.layout["size"] = {"Fixed": _row_height(fm)}
+    return row
+
+
+def _native_header_rows(fm, node: FsNode) -> list:
+    """Finder's header text on a native window: the name (bold, wrapped
+    whole-word onto up to `_NAME_LINES` rows) then `Kind` with the size
+    pushed to the right, so a long kind isn't clipped to make room for it."""
+    fields = dict(info.single_node_fields(fm, node))
+    kind = fields.get("Kind", human_kind(node.name, node.is_dir))
+    size = fields.get("Size", "")
+    rows = [
+        _plain_row(fm, [_segment(fm, line, bold=True)], [], f"{INSPECTOR_HEADER_ID}:{n}")
+        for n, line in enumerate(details._wrap_name(node.name, _native_chars(fm), _NAME_LINES))
+    ]
+    chars = _native_chars(fm)
+    muted = fm._muted_fg
+    if size and len(kind) + len(size) + 2 <= chars:
+        # "Kind ........ Size" on one row, size pushed right.
+        rows.append(_plain_row(fm, [_segment(fm, kind, fg=muted)], [_segment(fm, size, fg=muted)], f"{INSPECTOR_HEADER_ID}:kind"))
+    else:
+        # Too long to share a row: never clip the kind to make room for it.
+        rows.append(_plain_row(fm, [_segment(fm, kind, fg=muted)], [], f"{INSPECTOR_HEADER_ID}:kind"))
+        if size:
+            rows.append(_plain_row(fm, [_segment(fm, size, fg=muted)], [], f"{INSPECTOR_HEADER_ID}:size"))
+    return rows
+
+
 def _header(fm, nodes: list[FsNode], width: int) -> list:
     """The picture (single selection) over the wrapped name and a muted
     "Kind - Size" line. Stacked rather than Finder's picture-left layout: the
@@ -158,6 +204,8 @@ def _header(fm, nodes: list[FsNode], width: int) -> list:
         # (content-sized) child and centres it across the pane.
         media = Column(media, size={"Fixed": row_px})
         media.layout["align"] = "center"
+        if fm.pixel_badges:
+            return [media, *_native_header_rows(fm, node)]
         text = _text_display(lines, widget_id=INSPECTOR_HEADER_ID, rows=len(lines), fm=fm)
         return [media, text]
     files = sum(1 for n in nodes if not n.is_dir)
@@ -337,7 +385,31 @@ def inspector_pane(fm) -> Node:
             _markup(fm, node)
         fm._after_event()
 
-    footer = StatusBar(footer_segments, [], id=INSPECTOR_FOOTER_ID, on_segment_click=on_footer_click)
-    footer.layout["size"] = {"Fixed": row_px}
+    if fm.pixel_badges:
+        # Real buttons (pills with padding, centred) like Finder's footer,
+        # not a flat band with a padded label.
+        buttons: list = []
+        if node is not None and is_raster_image(node):
+            buttons.append({"Action": {"id": INSPECTOR_MARKUP_ACTION, "label": "Markup"}})
+        buttons.append({"Action": {"id": INSPECTOR_MORE_ACTION, "label": "More\u2026"}})
+
+        def on_button(clicked: str, _active: bool) -> None:
+            on_footer_click(clicked)
+
+        footer = ToolbarStrip(
+            buttons,
+            id=INSPECTOR_FOOTER_ID,
+            overflow="Clip",
+            item_gap=details._SPACE_SM,
+            bg=chrome._title_band_rgba(fm),
+            valign="Center",
+            button_padding=8.0,
+            button_height=24.0,
+            on_click=on_button,
+        )
+        footer.layout["size"] = {"Fixed": int(row_px * 1.8)}
+    else:
+        footer = StatusBar(footer_segments, [], id=INSPECTOR_FOOTER_ID, on_segment_click=on_footer_click)
+        footer.layout["size"] = {"Fixed": row_px}
     children.append(footer)
     return Column(*children, gap=0.0, padding={"x": details._SPACE_SM, "y": 0.0})
