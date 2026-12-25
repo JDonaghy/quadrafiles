@@ -111,7 +111,7 @@ def _place_icon_color(place: "Place | VirtualPlace") -> dict | None:
 
 
 def sidebar_rows(
-    sections: list[PlaceSection], collapsed: set[str]
+    sections: list[PlaceSection], collapsed: set[str], *, heading_fg: dict | None = None
 ) -> tuple[list[dict], list["PlaceSection | Place | VirtualPlace"]]:
     """Index-aligned `(rows, entries)` for the sidebar tree: each section's
     header row, then -- unless its title is in `collapsed` -- one row per
@@ -128,7 +128,9 @@ def sidebar_rows(
                 "path": [s],
                 "indent": 0,
                 "icon": None,
-                "text": _styled_text(section.title),
+                # Finder's section headings are muted, so they read as
+                # headings rather than as more rows.
+                "text": {"spans": [{"text": section.title, "fg": heading_fg, "bg": None, "bold": heading_fg is not None}]},
                 "badge": None,
                 "is_expanded": expanded,
             }
@@ -227,7 +229,8 @@ def sidebar_leaf(
         selection_mode="Single",
         selected_path=selected_path,
         has_focus=has_focus,
-        style=TREE_STYLE,
+        # Finder's sidebar rows are airier than the TUI-tuned 22px.
+        style={**TREE_STYLE, "row_height": 25} if fm.pixel_badges else TREE_STYLE,
         drop_target="rows",
         on_click=on_click,
         on_toggle_expand=on_toggle_expand,

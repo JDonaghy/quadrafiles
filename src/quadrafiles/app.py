@@ -1912,7 +1912,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         return self.open[self.active_tab]
 
     def _sidebar(self) -> tuple[list[dict], list["PlaceSection | Place | VirtualPlace"]]:
-        return sidebar_rows(self.sections, self.collapsed_sections)
+        return sidebar_rows(
+            self.sections, self.collapsed_sections, heading_fg=self._muted_fg if self.pixel_badges else None
+        )
 
     def _sidebar_selected_index(self, entries: list["PlaceSection | Place | VirtualPlace"]) -> int | None:
         """Row index of the place the active tab is showing, if it is one."""
