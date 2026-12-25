@@ -37,6 +37,7 @@ from quadraui.app import Column, IconGrid, Image, Split, StatusBar, TreeTable
 from .. import preview_content
 from ..fmt import human_folder_size, human_kind, human_mtime, human_size
 from ..fs import Node, _is_under, _natural_key, _sort_key, date_added, ensure_loaded
+from . import badge_png
 from ..icons import image_wire, image_wire_for, raster_image_dimensions, raster_image_mime
 from ..search import _search_of, _virtual_of, _virtual_preserves_order, _where_text
 from ..settings import (
@@ -2271,6 +2272,18 @@ def icon_grid_table(
                 source = fm.icon_cache.icon_for(child)
             if source is not None:
                 image = image_wire(source, widget_id=image_id, fallback_text=codicon["fallback"])
+        if image is None and fm.pixel_badges:
+            # Native: the same per-type badge the gallery/inspector paint,
+            # not the tiny generic codicon glyph.
+            from . import file_icon
+
+            shape, badge_text, color = file_icon.badge_kind(child)
+            accent = file_icon._ACCENTS[color]
+            image = image_wire(
+                badge_png.badge_png(shape, badge_text, (accent["r"], accent["g"], accent["b"])),
+                widget_id=image_id,
+                fallback_text=codicon["fallback"],
+            )
         if image is not None:
             item["image"] = image
         if child.hidden or child.path in cut_paths:
@@ -2299,7 +2312,13 @@ def icon_grid_table(
         on_select=on_select,
         on_activate=on_activate,
         on_context_menu=on_context_menu,
+        # Native: roomier tiles (px), so icons and two-line names don't touch.
+        tile_size=(_ICON_TILE_PX_W, _ICON_TILE_PX_H) if fm.pixel_badges else None,
     )
+
+
+_ICON_TILE_PX_W = 120.0
+_ICON_TILE_PX_H = 132.0
 
 
 def details_pane(fm) -> dict:
