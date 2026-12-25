@@ -255,7 +255,7 @@ _WHERE_FLEX_WEIGHT = 2.0  # search-only Where column's own weight (#56)
 # One space of breathing room a `Right`-aligned header title's own wire
 # text ends in, so it never paints flush against the divider that follows
 # it (#183) -- `_column_defs`'s own doc for why.
-_RIGHT_ALIGN_HEADER_PAD = " "
+_RIGHT_ALIGN_HEADER_PAD = "  "
 
 # Date-valued columns this app also narrows for a tight column, the same
 # way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
@@ -1604,6 +1604,11 @@ def _tree_row_cells(
             text = _column_cell_text(
                 node, col_id, width_chars=width_chars_by_id.get(col_id), tag_color_for=tag_color_for
             )
+            # Same trailing space the header title carries (`_column_defs`):
+            # the table has no cell padding, so a right-aligned value would
+            # otherwise butt against the next column's text ("0 B12/21/26").
+            if _COLUMN_SPECS[col_id].align == "Right" and text:
+                text += _RIGHT_ALIGN_HEADER_PAD
         cells.append(_muted(text))
     return cells
 
