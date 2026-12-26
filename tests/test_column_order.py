@@ -33,6 +33,7 @@ from quadrafiles.app import ENTER_KEY, _key_event
 from quadrafiles.fmt import human_mtime
 from quadrafiles.fs import Node
 from quadrafiles.views import details as _details
+from quadrafiles.views.details import _AFTER_RIGHT_PAD as _GAP
 from quadrafiles.views.details import _RIGHT_ALIGN_HEADER_PAD as _PAD
 from quadrafiles.views.details import (
     _column_cell_text,
@@ -148,7 +149,7 @@ def test_right_aligned_header_title_ends_in_a_padding_space():
     # monospace "│" glyph).
     titles = {d["title"]: d["align"] for d in _column_defs(["size", "modified", "kind"])}
     assert titles["Size" + _PAD] == "Right"
-    assert "Modified" in titles and "Kind" in titles
+    assert _GAP + "Modified" in titles and "Kind" in titles
 
 
 def test_tree_columns_also_pads_the_right_aligned_title():
@@ -157,7 +158,7 @@ def test_tree_columns_also_pads_the_right_aligned_title():
     # gives `details_table`, not just the unused-by-the-live-app flat
     # `data_table` path.
     titles = [c["title"] for c in _tree_columns(["name", "size", "modified", "kind"])]
-    assert titles == ["Name", "Size" + _PAD, "Modified", "Kind"]
+    assert titles == ["Name", "Size" + _PAD, _GAP + "Modified", "Kind"]
 
 
 # --- details_table: the dynamic column list ----------------------------------
@@ -174,7 +175,7 @@ def test_details_table_default_columns_are_unchanged():
     # "Size" + _PAD (#183): a `Right`-aligned header title ends in one padding
     # space of its own, so it never paints flush against the divider that
     # follows it, into "Modified"'s own flush-left title.
-    assert [c["title"] for c in table["columns"]] == ["Name", "Modified", "Size" + _PAD, "Kind"]
+    assert [c["title"] for c in table["columns"]] == ["Name", "Modified", "Size" + _PAD, _GAP + "Kind"]
 
 
 def test_details_table_paints_a_custom_column_order():
