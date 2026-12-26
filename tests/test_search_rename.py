@@ -472,20 +472,24 @@ def test_clicking_a_header_sorts_the_table_and_clicking_again_reverses_it(sample
     (sample_tree / "small.bin").write_bytes(b"x")
     (sample_tree / "big.bin").write_bytes(b"x" * 1000)
 
+    from quadrafiles.views.details import _visible_column_ids
+
+    # Column 0 is Name; Size's index follows the (reorderable) column order.
+    size_col = 1 + _visible_column_ids(None, None).index("size")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
-    fm.step({"TreeTableController": ["fm:grid:0", {"SortChanged": {"col": 1, "ascending": True}}]})
+    fm.step({"TreeTableController": ["fm:grid:0", {"SortChanged": {"col": size_col, "ascending": True}}]})
     ascending = _listing(fm)
     assert ascending.index("small.bin") < ascending.index("big.bin")
     screen = fm.app.screen()
     assert screen.index("small.bin") < screen.index("big.bin")
-    assert fm.sort_col == 1 and fm.sort_reverse is False
+    assert fm.sort_col == size_col and fm.sort_reverse is False
 
-    fm.step({"TreeTableController": ["fm:grid:0", {"SortChanged": {"col": 1, "ascending": True}}]})
+    fm.step({"TreeTableController": ["fm:grid:0", {"SortChanged": {"col": size_col, "ascending": True}}]})
     descending = _listing(fm)
     assert descending.index("big.bin") < descending.index("small.bin")
     assert descending == list(reversed(ascending))
     screen = fm.app.screen()
     assert screen.index("big.bin") < screen.index("small.bin")
-    assert fm.sort_col == 1 and fm.sort_reverse is True
+    assert fm.sort_col == size_col and fm.sort_reverse is True
