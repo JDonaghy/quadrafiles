@@ -83,6 +83,22 @@ _EXT_KIND_OVERRIDES: dict[str, dict[str, str]] = {
     "win32": {"py": "Python File"},
 }
 
+# Office/OpenDocument types whose MIME subtype is a long vendor string
+# ("vnd.openxmlformats-officedocument.wordprocessingml.document"), which the
+# generic rule below would print as nonsense; Finder says "Microsoft Word
+# document" and so on.
+_MIME_LABELS = {
+    "application/msword": "Word Document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word Document",
+    "application/vnd.ms-excel": "Excel Spreadsheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "Excel Spreadsheet",
+    "application/vnd.ms-powerpoint": "PowerPoint Presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PowerPoint Presentation",
+    "application/vnd.oasis.opendocument.text": "OpenDocument Text",
+    "application/vnd.oasis.opendocument.spreadsheet": "OpenDocument Spreadsheet",
+    "application/vnd.oasis.opendocument.presentation": "OpenDocument Presentation",
+}
+
 _MIME_NOUNS = {
     "text": "Text",
     "image": "Image",
@@ -114,6 +130,8 @@ def human_kind(name: str, is_dir: bool, *, platform: str | None = None) -> str:
     mime = mimetypes.guess_type(name)[0]
     if mime is None:
         return "File"
+    if mime in _MIME_LABELS:
+        return _MIME_LABELS[mime]
     main, _, subtype = mime.partition("/")
     noun = _MIME_NOUNS.get(main, main.title())
     label = subtype.removeprefix("x-").replace("-", " ").title()

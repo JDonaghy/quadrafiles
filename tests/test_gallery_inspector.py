@@ -287,3 +287,35 @@ def test_columns_view_ends_in_the_inspector_for_a_selected_file_on_a_native_wind
     fm.pixel_badges = False
     fm.app.step()
     assert not inspector.shown(fm)
+
+
+def test_a_file_selected_in_a_deeper_column_is_what_the_inspector_and_actions_target(sample_tree):
+    """Selecting a file inside a folder opened in a deeper column must make
+    *that file* the target of the inspector, Get Info and Rename -- not the
+    browsed folder (it was missing from the rows the selection looked in)."""
+    fm = FileManager(sample_tree, width=160, height=34)
+    fm.view_mode = "columns"
+    fm.pixel_badges = True
+    folder = next(c for c in fm.cursor.children if c.name == "alpha")
+    from quadrafiles.fs import ensure_loaded
+
+    ensure_loaded(folder)
+    inner = next(c for c in fm._visible_children(folder) if not c.is_dir)
+    fm._set_selected_file(inner)
+    fm.app.step()
+    assert fm._selection_candidates() == [inner]
+    assert fm._delete_candidate() is inner
+    assert inspector._selected_nodes(fm) == [inner]
+
+
+def test_leaving_columns_with_a_deep_selection_selects_the_listed_ancestor(sample_tree):
+    from quadrafiles.fs import ensure_loaded
+
+    fm = FileManager(sample_tree, width=160, height=34)
+    fm.view_mode = "columns"
+    alpha = next(c for c in fm.cursor.children if c.name == "alpha")
+    ensure_loaded(alpha)
+    fm._set_selected_file(alpha.children[0])
+    fm._set_view_mode("gallery")
+    assert fm.selected_file is alpha
+    assert inspector._selected_nodes(fm) == [alpha]

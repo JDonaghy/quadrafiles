@@ -2219,7 +2219,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         pre-#48 single-selection call site -- same "nothing selected means
         nothing to act on" rule, and the same search-result resolution
         through `_resolve_result`."""
-        listed = self.cursor.children or ()
+        listed = self._listed_nodes()
         # Identity set, not `node not in listed` -- that runs `Node.__eq__`
         # (every field, including `parent`/`children`) for each selected
         # node against each listed one, O(selected x listed); a Ctrl/Cmd+A
@@ -2856,6 +2856,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             return
         self.view_mode = mode
         self._gallery_scroll_anchor = None  # re-reveal the selection on the first gallery frame
+        if mode != "columns":
+            self._lift_selection_to_browsed_folder()
         if mode == "gallery":
             self._ensure_gallery_selection()
         if mode == "columns":
@@ -2868,6 +2870,20 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 if node.load_error:
                     break
         self._focus_grid()
+
+    def _lift_selection_to_browsed_folder(self) -> None:
+        """Columns view can select a file several folders below the browsed
+        one; every other view only lists the browsed folder's own children,
+        so a selection left that deep would point at a row nobody can see
+        (the gallery would preview it while its inspector described the
+        folder). Move it up to the ancestor that *is* listed -- Finder keeps
+        the top-level folder selected when you leave Columns."""
+        node = self.selected_file
+        if node is None or node.parent is self.cursor:
+            return
+        while node is not None and node.parent is not self.cursor:
+            node = node.parent
+        self._set_selected_file(node)
 
     def _ensure_gallery_selection(self) -> None:
         """Gallery view always has something selected (Finder's own
@@ -3840,9 +3856,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         `_new_folder`/`_paste`). `_selection_candidates` is the full-
         selection counterpart every other keyboard/menu/context-menu action
         reads instead."""
-        if self.selected_file in (self.cursor.children or ()):
+        if any(self.selected_file is n for n in self._listed_nodes()):
             return self._resolve_result(self.selected_file)
         return None
+
+    def _listed_nodes(self) -> list[Node]:
+        """Every row currently painted for selection: the browsed folder's
+        children and, in Columns view, the children of each folder in the
+        column cascade -- a file selected in a deeper column is listed too,
+        so Get Info, Rename, Trash and the inspector act on it rather than
+        on the browsed folder."""
+        nodes = list(self.cursor.children or ())
+        if self.view_mode == "columns":
+            node = self.selected_file
+            while node is not None and node is not self.cursor:
+                parent = node.parent
+                if parent is not None and parent is not self.cursor:
+                    nodes.extend(parent.children or ())
+                node = parent
+        return nodes
 
     # --- filter box, inline rename -------------------------------------------
     #
