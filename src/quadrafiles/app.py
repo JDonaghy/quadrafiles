@@ -5692,7 +5692,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # straight from the handler -- same as any other state mutation
             # in this method, see its own doc.
             dark = event["SystemThemeChanged"]["dark"]
-            self.actions.set_theme(_theme_overrides(dark))
+            self.actions.set_theme(_theme_overrides(dark, native=self.pixel_badges))
             self._status_fg, self._status_bg, self._status_accent = _status_colors(dark)
             self._muted_fg = _muted_fg_color(dark)
             return

@@ -69,7 +69,8 @@ def settings_path(platform: str | None = None, home: Path | None = None) -> Path
 # header menu/View Options checks one on (#207).
 COLUMN_IDS: tuple[str, ...] = ("size", "modified", "kind", "created", "date_added", "tags", "permissions")
 
-DEFAULT_COLUMN_ORDER: tuple[str, ...] = COLUMN_IDS
+# Finder's own list order: Date Modified, Size, Kind (then the optional ones).
+DEFAULT_COLUMN_ORDER: tuple[str, ...] = ("modified", "size", "kind", "created", "date_added", "tags", "permissions")
 DEFAULT_HIDDEN_COLUMNS: frozenset[str] = frozenset({"created", "date_added", "tags", "permissions"})
 
 

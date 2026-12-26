@@ -204,12 +204,21 @@ _VSCODE_LIGHT_THEME = {
 _FOCUS_RING_WIDTH = 0.0
 
 
-def _theme_overrides(dark: bool) -> dict:
+# Native only: a hairline barely lighter than the content, like Finder's list
+# column dividers (the terminal keeps the stronger `separator` above, which is
+# what reads as a divider on a character grid).
+_NATIVE_SEPARATOR_DARK = "#2c2c2e"
+_NATIVE_SEPARATOR_LIGHT = "#e4e4e4"
+
+
+def _theme_overrides(dark: bool, *, native: bool = False) -> dict:
     """The VS Code-like `set_theme` override dict for `dark` -- shared by
     `_set_theme`'s direct `self.app.set_theme` call and `_dispatch`'s
     deferred `self.actions.set_theme` one, so both apply the exact same
     palette for the same flag."""
     theme = _VSCODE_DARK_THEME if dark else _VSCODE_LIGHT_THEME
+    if native:
+        theme = {**theme, "separator": _NATIVE_SEPARATOR_DARK if dark else _NATIVE_SEPARATOR_LIGHT}
     probe = os.environ.get("QUADRAFILES_THEME_PROBE")
     if probe:  # debugging aid: "token=#rrggbb,token=#rrggbb" merged over the palette
         theme = dict(theme)
@@ -296,7 +305,7 @@ class _ThemeMixin:
         self._set_theme(dark)  # headless engine + the app's own status/muted colours
         # ...and the live window's engine, which a top-level `set_theme` does not
         # reach: the deferred action is applied on its first dispatch.
-        self.actions.set_theme(_theme_overrides(dark))
+        self.actions.set_theme(_theme_overrides(dark, native=True))
 
     def _set_theme(self, dark: bool) -> None:
         """Merge in the VS Code light/dark palette and pick the matching

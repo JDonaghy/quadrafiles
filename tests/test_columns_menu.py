@@ -239,25 +239,25 @@ def test_can_move_column_is_false_past_either_edge_of_the_visible_list(sample_tr
 def test_move_column_right_swaps_with_the_next_visible_column_and_keeps_sort_col_tracking_it(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
-    fm._on_header_clicked(1)  # sort by Size
+    fm._on_header_clicked(1)  # sort by Modified (Finder's default first optional column)
 
     fm._move_column(1)
 
-    assert fm._settings.column_order[:3] == ("modified", "size", "kind")
-    assert fm._active_sort_column_ids()[fm.sort_col] == "size"
+    assert fm._settings.column_order[:3] == ("size", "modified", "kind")
+    assert fm._active_sort_column_ids()[fm.sort_col] == "modified"
     screen = fm.app.screen()
-    assert screen.index("Modified") < screen.index("Size")
+    assert screen.index("Size") < screen.index("Modified")
 
 
 def test_move_column_left_swaps_with_the_previous_visible_column(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
-    fm._on_header_clicked(2)  # sort by Modified
+    fm._on_header_clicked(2)  # sort by Size
 
     fm._move_column(-1)
 
-    assert fm._settings.column_order[:3] == ("modified", "size", "kind")
-    assert fm._active_sort_column_ids()[fm.sort_col] == "modified"
+    assert fm._settings.column_order[:3] == ("size", "modified", "kind")
+    assert fm._active_sort_column_ids()[fm.sort_col] == "size"
 
 
 def test_move_column_steps_over_a_hidden_column_to_the_next_visible_one(sample_tree):
@@ -282,21 +282,21 @@ def test_move_column_steps_over_a_hidden_column_to_the_next_visible_one(sample_t
 def test_move_column_accelerator_fires_the_same_handler(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
-    fm._on_header_clicked(1)  # sort by Size
+    fm._on_header_clicked(1)  # sort by Modified
 
     fm.step(_accel("fm:accel:column_move_right"))
 
-    assert fm._settings.column_order[:3] == ("modified", "size", "kind")
+    assert fm._settings.column_order[:3] == ("size", "modified", "kind")
 
 
 def test_move_column_through_the_view_menus_move_items(sample_tree):
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
-    fm._on_header_clicked(1)  # sort by Size
+    fm._on_header_clicked(1)  # sort by Modified
 
     fm._on_menu_activated(MENU_VIEW_COLUMN_MOVE_RIGHT_ID)
 
-    assert fm._settings.column_order[:3] == ("modified", "size", "kind")
+    assert fm._settings.column_order[:3] == ("size", "modified", "kind")
 
 
 def test_view_menus_move_items_disable_at_the_edge_the_same_way_can_move_column_does(sample_tree):

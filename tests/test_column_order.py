@@ -83,9 +83,9 @@ def test_visible_column_ids_drops_an_id_this_build_does_not_recognize():
 
 
 def test_visible_column_ids_defaults_to_the_historical_three_columns():
-    # Size, Modified, Kind, in that order -- exactly what every grid
-    # painted before #205/#206 existed, for a caller that passes neither.
-    assert _visible_column_ids(None, None) == ["size", "modified", "kind"]
+    # Modified, Size, Kind -- Finder's own list order -- for a caller that
+    # passes neither.
+    assert _visible_column_ids(None, None) == ["modified", "size", "kind"]
 
 
 # --- _column_cell_text: cell rendering for the new column types -------------
@@ -174,7 +174,7 @@ def test_details_table_default_columns_are_unchanged():
     # "Size" + _PAD (#183): a `Right`-aligned header title ends in one padding
     # space of its own, so it never paints flush against the divider that
     # follows it, into "Modified"'s own flush-left title.
-    assert [c["title"] for c in table["columns"]] == ["Name", "Size" + _PAD, "Modified", "Kind"]
+    assert [c["title"] for c in table["columns"]] == ["Name", "Modified", "Size" + _PAD, "Kind"]
 
 
 def test_details_table_paints_a_custom_column_order():

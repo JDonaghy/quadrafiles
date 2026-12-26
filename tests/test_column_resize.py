@@ -104,13 +104,13 @@ def test_a_pinned_width_follows_its_own_column_through_a_hide(sample_tree):
     fm = FileManager(sample_tree, width=140, height=30)
     _open_root_tab(fm)
 
-    fm._on_column_resized(2, [None, None, 42.0, None], tab=0)  # Modified, at its default position
-    assert fm.column_overrides == {"modified": 42.0}
+    fm._on_column_resized(2, [None, None, 42.0, None], tab=0)  # Size, at its default position
+    assert fm.column_overrides == {"size": 42.0}
 
-    fm._settings.hidden_columns = frozenset({"size"})  # Kind shifts to position 2; Created/Date Added/Tags/Permissions (otherwise hidden by default) also become visible
-    fm._on_column_resized(2, [None, 42.0, 99.0, None, None, None, None], tab=0)  # now Kind, not Modified; Modified's own pin carries through unchanged at its new position 1
+    fm._settings.hidden_columns = frozenset({"modified"})  # Kind shifts to position 2; Created/Date Added/Tags/Permissions (otherwise hidden by default) also become visible
+    fm._on_column_resized(2, [None, 42.0, 99.0, None, None, None, None], tab=0)  # now Kind, not Size; Size's own pin carries through unchanged at its new position 1
 
-    assert fm.column_overrides == {"modified": 42.0, "kind": 99.0}
+    assert fm.column_overrides == {"size": 42.0, "kind": 99.0}
 
 
 def test_a_fifth_column_is_not_mistaken_for_the_search_only_where_column(sample_tree):

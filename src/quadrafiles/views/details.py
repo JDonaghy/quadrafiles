@@ -257,7 +257,7 @@ _WHERE_FLEX_WEIGHT = 2.0  # search-only Where column's own weight (#56)
 # One space of breathing room a `Right`-aligned header title's own wire
 # text ends in, so it never paints flush against the divider that follows
 # it (#183) -- `_column_defs`'s own doc for why.
-_RIGHT_ALIGN_HEADER_PAD = "  "
+_RIGHT_ALIGN_HEADER_PAD = "   "
 
 # Date-valued columns this app also narrows for a tight column, the same
 # way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
