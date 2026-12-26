@@ -9,7 +9,10 @@ the test host's own home directory."""
 
 from __future__ import annotations
 
+import sys
 import zipfile
+
+import pytest
 
 from conftest import activate_child as _activate_child
 from conftest import settle_tasks
@@ -137,6 +140,7 @@ def test_compress_twice_before_settling_claims_distinct_archives(sample_tree, h)
 # --- Make Alias ---------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Make Alias is deliberately unsupported on Windows (no .lnk story yet)")
 def test_make_alias_creates_a_symlink_named_name_alias(sample_tree, h):
     fm = FileManager(sample_tree)
     ui = h(fm)

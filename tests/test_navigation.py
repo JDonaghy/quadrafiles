@@ -127,7 +127,7 @@ def test_super_backspace_trashes_on_a_simulated_macos_host(sample_tree, monkeypa
     fm.step(_meta_key({"Named": "Backspace"}))
 
     dialog_screen = fm.app.screen()
-    assert "Move to Trash" in dialog_screen
+    assert ops.DELETE_VERB in dialog_screen
     assert "alpha" in dialog_screen
 
 

@@ -22,7 +22,9 @@ def _run_cli(out_dir: Path) -> subprocess.CompletedProcess:
         [sys.executable, str(SCRIPT), "--out", str(out_dir)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=300,
+        env={**__import__("os").environ, "PYTHONUTF8": "1"},
     )
 
 
@@ -33,7 +35,7 @@ def test_cli_writes_one_svg_per_tour_step(tmp_path):
     for step in cs.TOUR:
         svg_path = tmp_path / f"{step.name}.svg"
         assert svg_path.exists(), f"missing {svg_path} -- stderr:\n{result.stderr}"
-        text = svg_path.read_text()
+        text = svg_path.read_text(encoding="utf-8")
         assert text.startswith("<svg")
         assert text.rstrip().endswith("</svg>")
 
@@ -47,7 +49,7 @@ def test_each_step_svg_shows_real_demo_content(tmp_path):
     _run_cli(tmp_path)
 
     for step in cs.TOUR:
-        svg_text = (tmp_path / f"{step.name}.svg").read_text()
+        svg_text = (tmp_path / f"{step.name}.svg").read_text(encoding="utf-8")
         shown = [name for name in cs.DEMO_NAMES if name in svg_text]
         assert shown, f"{step.name}.svg names none of {cs.DEMO_NAMES}"
 
@@ -57,7 +59,7 @@ def test_browse_step_shows_every_top_level_entry(tmp_path):
     show the whole demo folder at a glance."""
     _run_cli(tmp_path)
 
-    svg_text = (tmp_path / "browse.svg").read_text()
+    svg_text = (tmp_path / "browse.svg").read_text(encoding="utf-8")
     for name in (*cs.DEMO_FOLDER_CHILDREN, *cs.DEMO_FILES):
         assert name in svg_text, f"{name!r} missing from browse.svg"
 
@@ -73,22 +75,29 @@ def test_tour_neither_reads_nor_writes_the_real_settings_file(tmp_path):
     real_settings = config_home / "quadrafiles" / "settings.json"
     real_settings.parent.mkdir(parents=True)
     seeded = '{"preview_visible": true, "ratio": 0.6}'
-    real_settings.write_text(seeded)
+    real_settings.write_text(seeded, encoding="utf-8")
     out_dir = tmp_path / "out"
-    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(config_home)}
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),  # Windows' home
+        "XDG_CONFIG_HOME": str(config_home),
+        "PYTHONUTF8": "1",
+    }
 
     for _ in range(2):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--out", str(out_dir)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=300,
             env=env,
         )
         assert result.returncode == 0, result.stderr
 
-    assert real_settings.read_text() == seeded
-    svg_text = (out_dir / "browse.svg").read_text()
+    assert real_settings.read_text(encoding="utf-8") == seeded
+    svg_text = (out_dir / "browse.svg").read_text(encoding="utf-8")
     assert "No file selected." not in svg_text  # no restored preview pane
     for name in (*cs.DEMO_FOLDER_CHILDREN, *cs.DEMO_FILES):
         assert name in svg_text, f"{name!r} missing from browse.svg"
@@ -99,7 +108,7 @@ def test_quick_look_step_shows_the_previewed_files_content(tmp_path):
     next to the listing, not just its name."""
     _run_cli(tmp_path)
 
-    svg_text = (tmp_path / "quick-look.svg").read_text()
+    svg_text = (tmp_path / "quick-look.svg").read_text(encoding="utf-8")
     assert "remember the milk" in svg_text  # Notes.txt's content
 
 

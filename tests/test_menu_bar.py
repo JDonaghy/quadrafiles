@@ -12,7 +12,7 @@ from conftest import click as _click
 from conftest import find_row as _find_row
 from conftest import settle_tasks
 
-from quadrafiles import FileManager, keymap
+from quadrafiles import FileManager, keymap, ops
 from quadrafiles.app import (
     ENTER_KEY,
     MENU_EDIT_COPY_AS_PATHNAME_ID,
@@ -112,7 +112,7 @@ def test_alt_f_opens_the_file_menu_with_every_item(sample_tree):
         "Get Info",
         "Rename",
         "Duplicate",
-        "Move to Trash",
+        ops.DELETE_VERB,
         "Find…",
     ):
         assert label in screen

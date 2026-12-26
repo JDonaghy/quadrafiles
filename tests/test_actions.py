@@ -67,8 +67,8 @@ def test_delete_trashes_immediately_and_shows_undo_toast(monkeypatch, sample_tre
     assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
 
     toast_screen = fm.app.screen()
-    assert "Move to Trash" not in toast_screen, "no confirm dialog should ever have shown"
-    assert "Moved to Trash" in toast_screen
+    assert f"to the {ops.TRASH_NOUN}?" not in toast_screen, "no confirm dialog should ever have shown"
+    assert f"Moved to {ops.TRASH_NOUN}" in toast_screen
     # The Undo affordance is offered exactly where a restore can work.
     assert "Undo" in toast_screen
 
@@ -84,9 +84,9 @@ def test_delete_confirm_flow_removes_file_and_shows_undo_toast(monkeypatch, samp
 
     fm.step(_key_event(DELETE_KEY))
     dialog_screen = fm.app.screen()
-    assert "Move to Trash" in dialog_screen
+    assert ops.DELETE_VERB in dialog_screen
     assert "readme.txt" in dialog_screen
-    assert "Cancel" in dialog_screen and "Move to Trash" in dialog_screen
+    assert "Cancel" in dialog_screen and ops.DELETE_VERB in dialog_screen
 
     # The dialog's default button is "Delete"; Enter confirms it.
     fm.step(_key_event(ENTER_KEY))
@@ -96,7 +96,7 @@ def test_delete_confirm_flow_removes_file_and_shows_undo_toast(monkeypatch, samp
     assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
 
     toast_screen = fm.app.screen()
-    assert "Moved to Trash" in toast_screen
+    assert f"Moved to {ops.TRASH_NOUN}" in toast_screen
     # The Undo affordance is offered exactly where a restore can work.
     assert ("Undo" in toast_screen) == UNDO_SUPPORTED
 
@@ -137,7 +137,7 @@ def test_delete_cancel_keeps_the_file(monkeypatch, sample_tree):
     _activate_child(fm, "readme.txt")
 
     fm.step(_key_event(DELETE_KEY))
-    assert "Move to Trash" in fm.app.screen()
+    assert ops.DELETE_VERB in fm.app.screen()
 
     # Escape resolves to the dialog's Cancel button.
     fm.step(_key_event(ESCAPE_KEY))
@@ -145,7 +145,7 @@ def test_delete_cancel_keeps_the_file(monkeypatch, sample_tree):
     listing = [c.name for c in fm.open[fm.active_tab].children]
     assert "readme.txt" in listing
     assert (sample_tree / "readme.txt").exists()
-    assert "Move to Trash" not in fm.app.screen(), "dialog should have closed"
+    assert f"to the {ops.TRASH_NOUN}?" not in fm.app.screen(), "dialog should have closed"
 
 
 def test_context_menu_lists_actions_and_dismisses_cleanly(sample_tree):
@@ -156,7 +156,7 @@ def test_context_menu_lists_actions_and_dismisses_cleanly(sample_tree):
     menu_screen = fm.app.screen()
     assert "Open" in menu_screen
     assert "Reveal" in menu_screen
-    assert "Move to Trash" in menu_screen
+    assert ops.DELETE_VERB in menu_screen
 
     # Escape dismisses the menu with no action and no crash.
     fm.step(_key_event(ESCAPE_KEY))
@@ -205,12 +205,12 @@ def test_actions_land_without_python_driving_the_flush(monkeypatch, sample_tree)
 
     pump(_key_event(DELETE_KEY))
     screen = fm.app.screen()
-    assert "Move to Trash" in screen, f"dialog never reached the screen:\n{screen}"
-    assert "Cancel" in screen and "Move to Trash" in screen
+    assert ops.DELETE_VERB in screen, f"dialog never reached the screen:\n{screen}"
+    assert "Cancel" in screen and ops.DELETE_VERB in screen
 
     pump(_key_event(ENTER_KEY))  # confirm
     assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
-    assert "Moved to Trash" in fm.app.screen()
+    assert f"Moved to {ops.TRASH_NOUN}" in fm.app.screen()
 
 
 def _click_toast_undo(fm: FileManager) -> None:

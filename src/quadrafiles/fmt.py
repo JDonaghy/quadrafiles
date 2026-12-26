@@ -99,6 +99,22 @@ _MIME_LABELS = {
     "application/vnd.oasis.opendocument.presentation": "OpenDocument Presentation",
 }
 
+# Extension -> MIME for the Office/OpenDocument types above. Windows'
+# `mimetypes` reads the registry, where these are only registered if Office or
+# LibreOffice is installed -- so look them up here first rather than trust
+# `mimetypes` to know them on every host.
+_OFFICE_EXT_MIME = {
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "odt": "application/vnd.oasis.opendocument.text",
+    "ods": "application/vnd.oasis.opendocument.spreadsheet",
+    "odp": "application/vnd.oasis.opendocument.presentation",
+}
+
 _MIME_NOUNS = {
     "text": "Text",
     "image": "Image",
@@ -127,7 +143,7 @@ def human_kind(name: str, is_dir: bool, *, platform: str | None = None) -> str:
     override = _EXT_KIND_OVERRIDES.get(platform, {}).get(ext)
     if override:
         return override
-    mime = mimetypes.guess_type(name)[0]
+    mime = _OFFICE_EXT_MIME.get(ext) or mimetypes.guess_type(name)[0]
     if mime is None:
         return "File"
     if mime in _MIME_LABELS:

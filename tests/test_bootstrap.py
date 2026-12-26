@@ -17,6 +17,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ACTIVATE = REPO_ROOT / ".venv" / "bin" / "activate"
 
+needs_posix_sh = pytest.mark.skipif(sys.platform == "win32", reason="POSIX /bin/sh bootstrap scripts; not applicable on Windows")
+
 
 def _sh(script: str, cwd: Path, **env_extra: str) -> subprocess.CompletedProcess:
     """Run `script` under /bin/sh -- the shell automated runners use."""
@@ -56,6 +58,7 @@ def test_activate_is_present_in_the_checkout():
     assert tracked.returncode == 0, "`.venv/bin/activate` is not tracked by git"
 
 
+@needs_posix_sh
 def test_sourcing_activate_puts_the_dependencies_on_path():
     """The runner's command shape: source, then run a bare `python`/`pytest`."""
     done = _sh(
@@ -68,6 +71,7 @@ def test_sourcing_activate_puts_the_dependencies_on_path():
     assert "pytest ok" in done.stdout
 
 
+@needs_posix_sh
 def test_sourcing_activate_is_idempotent_and_reversible():
     done = _sh(
         'before=$PATH; . .venv/bin/activate; . .venv/bin/activate;'
@@ -80,6 +84,7 @@ def test_sourcing_activate_is_idempotent_and_reversible():
     assert "restored" in done.stdout
 
 
+@needs_posix_sh
 def test_sourcing_activate_outside_the_checkout_fails_loudly(tmp_path):
     """Sourced where the repo can't be found, it reports why instead of
     silently leaving the caller with no environment."""
@@ -89,6 +94,7 @@ def test_sourcing_activate_outside_the_checkout_fails_loudly(tmp_path):
     assert "QUADRAFILES_ROOT" in done.stderr
 
 
+@needs_posix_sh
 def test_bootstrap_env_prints_a_usable_interpreter():
     """`scripts/bootstrap-env.sh` prints only the interpreter path on stdout,
     so callers can use `$(sh scripts/bootstrap-env.sh)` directly."""
@@ -98,6 +104,7 @@ def test_bootstrap_env_prints_a_usable_interpreter():
     assert printed == sys.executable, f"expected {sys.executable}, got {printed!r}"
 
 
+@needs_posix_sh
 def test_test_sh_runs_the_suite_from_a_bare_checkout():
     """`scripts/test.sh` forwards arguments to pytest in the resolved env."""
     done = _sh("sh scripts/test.sh tests/test_smoke.py -q", cwd=REPO_ROOT)

@@ -50,11 +50,11 @@ def test_delete_on_a_simulated_macos_host_with_undo_available_skips_the_dialog(
     fm.step(_key_event(DELETE_KEY))
 
     screen = fm.app.screen()
-    assert "Move to Trash?" not in screen, "no confirm dialog should have shown"
+    assert f"to the {ops.TRASH_NOUN}?" not in screen, "no confirm dialog should have shown"
     assert not (sample_tree / "readme.txt").exists(), "file wasn't actually trashed"
     trashed_names = [p.name for p in fm.actions._trash._dir.iterdir()]
     assert any(name.endswith("readme.txt") for name in trashed_names), trashed_names
-    assert "Moved to Trash" in screen
+    assert f"Moved to {ops.TRASH_NOUN}" in screen
 
 
 def test_windows_wording_says_delete_and_recycle_bin(monkeypatch, sample_tree):

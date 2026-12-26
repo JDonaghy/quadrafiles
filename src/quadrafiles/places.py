@@ -24,7 +24,8 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from .tags import TAG_COLORS
 
@@ -443,7 +444,12 @@ def _gtk_bookmarks(home: Path) -> list[Place]:
         uri, _, label = line.partition(" ")
         if not uri.startswith("file://"):
             continue
-        folder = Path(unquote(urlparse(uri).path))
+        uri_path = urlparse(uri).path
+        if not uri_path:  # `file://` with nothing after it would otherwise be Path("") == "."
+            continue
+        # `url2pathname` is `unquote` on POSIX and also turns Windows'
+        # `/C:/Users/x` into `C:\Users\x`.
+        folder = Path(url2pathname(uri_path))
         if folder.is_dir():
             places.append(Place(label.strip() or folder.name, folder, "flag", "⚑"))
     return places

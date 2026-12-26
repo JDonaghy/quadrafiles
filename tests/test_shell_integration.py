@@ -45,6 +45,8 @@ unchanged."""
 
 import os
 
+import pytest
+
 from conftest import activate_child as _activate_child
 from conftest import pointer
 
@@ -343,6 +345,7 @@ def test_no_gui_session_open_on_a_binary_file_still_uses_open_path(sample_tree, 
     assert fm.actions.opened == [str(sample_tree / "data.bin")]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform (Windows)")
 def test_no_gui_session_open_on_a_fifo_still_uses_open_path(sample_tree, h):
     """`_looks_like_text_file` must rule out a non-regular-file node (a
     named pipe here) before ever trying to read it -- opening a FIFO for

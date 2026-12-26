@@ -180,7 +180,7 @@ def test_large_non_ascii_text_file_is_not_misreported_as_binary(sample_tree):
     # the (3-bytes-per-character) CJK run: not a multiple of 3, so the cut
     # is guaranteed to land mid-character rather than on a boundary.
     assert (PREVIEW_MAX_BYTES - len(marker.encode())) % 3 != 0
-    (sample_tree / "cjk.txt").write_text(marker + "测" * char_count)
+    (sample_tree / "cjk.txt").write_text(marker + "测" * char_count, encoding="utf-8")
     fm = FileManager(sample_tree)
     _open_root_tab(fm)
 
@@ -190,6 +190,7 @@ def test_large_non_ascii_text_file_is_not_misreported_as_binary(sample_tree):
     assert "zzqMARKERzz" in screen, f"large non-ASCII file misread as binary:\n{screen}"
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform (Windows)")
 def test_a_fifo_shows_a_placeholder_instead_of_blocking_on_open(sample_tree):
     """Only a regular file is safe to `open()` from inside the render path --
     a FIFO blocks until a writer shows up, which would freeze the whole app

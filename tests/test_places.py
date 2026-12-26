@@ -183,7 +183,8 @@ def test_gtk_bookmarks_are_read_and_labeled(tmp_path):
     pinned.mkdir()
     missing = home / "gone"
     (home / ".config" / "gtk-3.0" / "bookmarks").write_text(
-        f"file://{pinned} My Projects\nfile://{missing}\n"
+        f"{pinned.as_uri()} My Projects\n{missing.as_uri()}\n",
+        encoding="utf-8",
     )
     bookmarks = _gtk_bookmarks(home)
     assert [p.label for p in bookmarks] == ["My Projects"]

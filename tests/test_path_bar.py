@@ -122,7 +122,7 @@ def test_a_path_that_resolves_to_a_file_shows_a_not_a_folder_error(tmp_path, h):
 
 def test_clicking_the_crumbs_own_empty_trailing_space_opens_go_to_folder(tmp_path, h):
     (tmp_path / "alpha").mkdir()
-    fm = crumb_address_bar(FileManager(tmp_path, width=120, height=30))
+    fm = crumb_address_bar(FileManager(tmp_path, width=200, height=30))
     ui = h(fm)
     line = ui.screen().splitlines()[1]
     search_x = line.find("⌕")

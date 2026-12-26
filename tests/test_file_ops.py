@@ -8,7 +8,8 @@ from conftest import pointer as _pointer
 from conftest import settle_tasks
 from quadraui.testing import Harness
 
-from quadrafiles import FileManager
+from quadrafiles import FileManager, ops
+from quadrafiles.fmt import human_kind
 from quadrafiles.app import ENTER_KEY, MENU_KEY, _key_event
 
 ESCAPE_KEY = {"Named": "Escape"}
@@ -248,7 +249,7 @@ def test_get_info_on_a_folder_shows_a_recursive_size(sample_tree, h):
     settle_tasks(fm)
 
     screen = fm.app.screen()
-    assert "Kind: Folder" in screen
+    assert f"Kind: {human_kind('alpha', True)}" in screen
     assert "Size: 5 B" in screen
 
 
@@ -298,7 +299,7 @@ def test_context_menu_lists_the_newer_items_too(sample_tree, h):
 
     fm.step(_key_event(MENU_KEY))
     screen = fm.app.screen()
-    for label in ("Open", "Reveal", "Get Info", "Rename", "Duplicate", "Copy", "New Folder", "Move to Trash"):
+    for label in ("Open", "Reveal", "Get Info", "Rename", "Duplicate", "Copy", "New Folder", ops.DELETE_VERB):
         assert label in screen, f"{label!r} missing from the context menu:\n{screen}"
 
 
@@ -355,7 +356,7 @@ def test_right_click_on_a_row_selects_it_and_opens_its_context_menu(sample_tree,
 
     assert fm._menu_target is not None and fm._menu_target.name == "readme.txt"
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
-    assert "Move to Trash" in fm.app.screen()
+    assert ops.DELETE_VERB in fm.app.screen()
 
 
 def test_right_click_on_empty_grid_space_is_suppressed_while_editing(sample_tree, h):

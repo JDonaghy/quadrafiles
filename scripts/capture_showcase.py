@@ -85,9 +85,9 @@ def build_demo_tree(root: Path) -> None:
     for name, children in DEMO_FOLDER_CHILDREN.items():
         (root / name).mkdir()
         for child_name, content in children.items():
-            (root / name / child_name).write_text(content)
+            (root / name / child_name).write_text(content, encoding="utf-8")
     for name, content in DEMO_FILES.items():
-        (root / name).write_text(content)
+        (root / name).write_text(content, encoding="utf-8")
 
 
 DEMO_NAMES = (
@@ -332,7 +332,7 @@ def run_tour(out_dir: Path, *, width: int = 120, height: int = 34) -> list[Path]
                 for _ in range(3):
                     fm.app.step()
                 svg_path = out_dir / f"{step.name}.svg"
-                svg_path.write_text(frame_to_svg(fm.app.qui))
+                svg_path.write_text(frame_to_svg(fm.app.qui), encoding="utf-8")
                 written.append(svg_path)
         finally:
             h.close()

@@ -9,6 +9,7 @@ own doc -- so that test asserts `fm.sort_col`/`sort_reverse` instead."""
 from pathlib import Path
 
 from quadrafiles import FileManager
+from quadrafiles.fmt import human_kind
 from quadrafiles.app import ENTER_KEY, _key_event
 
 
@@ -50,7 +51,7 @@ def test_the_grid_paints_a_kind_column(tmp_path):
     screen = fm.app.screen()
 
     assert "Kind" in screen, "no Kind header on the grid"
-    for text in ("Folder", "PNG Image", "Plain Text"):
+    for text in (human_kind("d", True), "PNG Image", "Plain Text"):
         assert text in screen, f"kind {text!r} never painted"
 
 

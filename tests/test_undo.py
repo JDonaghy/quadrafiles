@@ -306,7 +306,7 @@ def test_undo_move_to_trash_shows_cant_undo_dialog_when_undo_not_supported(sampl
 
     _undo(fm)
 
-    assert "Can't Undo Move to Trash" in fm.app.screen()
+    assert f"Can't Undo {ops.DELETE_VERB}" in fm.app.screen()
     assert "readme.txt" not in _names(fm)
     assert fm.undo_stack == []
 
@@ -347,7 +347,7 @@ def test_undo_move_to_trash_is_dropped_if_the_original_path_is_occupied_again(sa
 
     _undo(fm)
 
-    assert "Can't Undo Move to Trash" in fm.app.screen()
+    assert f"Can't Undo {ops.DELETE_VERB}" in fm.app.screen()
     assert fm.undo_stack == []
     assert (sample_tree / "readme.txt").read_text() == "a different file landed here since"
 
@@ -367,7 +367,7 @@ def test_redo_move_to_trash_is_dropped_if_the_restored_file_vanished_again(sampl
 
     _redo(fm)
 
-    assert "Can't Redo Move to Trash" in fm.app.screen()
+    assert f"Can't Redo {ops.DELETE_VERB}" in fm.app.screen()
     assert fm.redo_stack == []
 
 

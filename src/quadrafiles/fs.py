@@ -338,7 +338,7 @@ def _nautilus_hidden_names(dir_path: Path) -> frozenset[str]:
     unreadable or absent `.hidden` -- the overwhelmingly common case --
     means nothing extra is hidden, not that the whole listing failed."""
     try:
-        text = (dir_path / ".hidden").read_text(errors="replace")
+        text = (dir_path / ".hidden").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return frozenset()
     return frozenset(line.strip() for line in text.splitlines() if line.strip())

@@ -303,7 +303,7 @@ def test_delete_and_f2_accelerators_are_dropped_while_the_confirm_dialog_is_open
     assert fm.rename_target is None
 
     screen = fm.app.screen()
-    assert "Move to Trash" in screen and "readme.txt" in screen
+    assert ops.DELETE_VERB in screen and "readme.txt" in screen
 
 
 # --- notifications ---------------------------------------------------------

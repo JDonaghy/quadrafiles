@@ -173,6 +173,11 @@ def test_copy_then_paste_pastes_every_selected_item(sample_tree, h):
     assert (sample_tree / "beta" / "readme.txt").exists()
 
 
+def _trash_many_label(n: int) -> str:
+    """The multi-row context menu's trash item, in this host's own wording."""
+    return f"Delete {n} Items" if ops.DELETE_VERB == "Delete" else f"Move {n} Items to Trash"
+
+
 def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(monkeypatch, sample_tree, h):
     # `SKIP_DELETE_CONFIRM` (#91): this suite's own host already trusts the
     # Undo toast -- force the still-confirming (real macOS) path back on so
@@ -185,7 +190,7 @@ def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(monkeypatc
 
     fm.step(_key_event(DELETE_KEY))
     dialog_screen = fm.app.screen()
-    assert "Move 2 items to the Trash?" in dialog_screen
+    assert f"Move 2 items to the {ops.TRASH_NOUN}?" in dialog_screen
 
     fm.step(_key_event({"Named": "Enter"}))  # the dialog's default button
     settle_tasks(fm)
@@ -195,7 +200,7 @@ def test_move_to_trash_acts_on_the_full_selection_with_one_undo_toast(monkeypatc
     assert not (sample_tree / "beta").exists()
     assert not (sample_tree / "readme.txt").exists()
     toast_screen = fm.app.screen()
-    assert "Moved 2 items to Trash" in toast_screen
+    assert f"Moved 2 items to {ops.TRASH_NOUN}" in toast_screen
 
 
 @needs_undo
@@ -226,7 +231,7 @@ def test_context_menu_for_a_multi_selection_shows_batch_items(sample_tree, h):
     fm.step(_key_event(MENU_KEY))
 
     menu_screen = fm.app.screen()
-    assert "Move 2 Items to Trash" in menu_screen
+    assert _trash_many_label(2) in menu_screen
     assert "Duplicate 2 Items" in menu_screen
     # Single-row-only actions have no sane multi-row meaning and are left off.
     assert "Open" not in menu_screen
