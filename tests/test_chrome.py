@@ -1,7 +1,6 @@
 """T3b black-box tests: OS-theme match, the global keybindings, notifications,
 and the overlay guard -- driven headlessly through `FileManager.step`, same
-as the other suites (see `app.py`'s module doc). Real pointer-hover
-tooltips (tree/details) have their own suite, `tests/test_tooltips.py`.
+as the other suites (see `app.py`'s module doc).
 """
 
 from conftest import activate_child as _activate_child

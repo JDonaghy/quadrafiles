@@ -282,12 +282,3 @@ class Model:
     # Transient status-bar hint.
     message: str = ""
 
-    # Hover-tooltip state. `hover` is the current pointer target (`None`
-    # when nothing is hovered); `hover_gen` is the generation token every
-    # armed `post_after` timer carries, so a later hover change can
-    # invalidate one still in flight. `tooltip_visible` is `True` only
-    # once a "show" timer has actually fired.
-    hover: dict | None = None
-    hover_pointer: tuple[float, float] | None = None
-    hover_gen: int = 0
-    tooltip_visible: bool = False

@@ -397,6 +397,7 @@ from .ops import (
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
 from .tasks import TASK_WAKE, Task, TaskEngine
 
+STARTUP_FOCUS_WAKE = "quadrafiles.startup_focus"  # re-seed keyboard focus once the live loop is running
 ICON_WAKE = "quadrafiles.icons"  # resolve the next few queued OS icons on the UI thread
 _ICON_BATCH = 4  # icons/thumbnails fetched per ICON_WAKE
 from .theme import (
@@ -431,12 +432,12 @@ from .keymap import _NATIVE_BACKEND
 # The render-side counterpart to the six re-exports above: `views/chrome.py`
 # (menu bar, address bar, tab bar, status bar), `views/details.py` (the
 # details `data_table` + its preview) and `views/overlays.py` (context-menu/
-# tooltip payloads) hold the descriptor builders `_render`/`_handle` used to
+# dialog payloads) hold the descriptor builders `_render`/`_handle` used to
 # build inline -- moved out unchanged, not rewritten, same "tests and
 # `enable_hot_reload`'s module-`__dict__` snapshot keep importing their names
 # from here unchanged" story the six modules above already have. `chrome`/
 # `details`/`overlays` themselves are used by `_render`/`_handle`/
-# `_request_context_menu`/`_open_tag_picker`/`_hover_anchor_and_payload`
+# `_request_context_menu`/`_open_tag_picker`
 # below; the explicit names are the backward-compat re-export.
 from .views import chrome, columns, details, gallery, info, inspector, overlays, preview, sidebar
 from .views.chrome import (
@@ -523,7 +524,7 @@ from .views.details import (
     typeahead_match,
     unreadable_leaf,
 )
-from .views.overlays import context_menu_items, tag_menu_items, tooltip_payload
+from .views.overlays import context_menu_items, tag_menu_items
 from .views.sidebar import SIDEBAR_TREE_ID, _TREE_BORDER_INSET, sidebar_fits, sidebar_leaf, sidebar_rows
 
 # `fm:split`'s own inset, horizontal only: `_PANE_PADDING_PX` on the left/
@@ -568,108 +569,6 @@ _BODY_PADDING = {"x": _PANE_PADDING_PX, "y": 0.0}
 # there.
 
 
-# --- chrome: hover tooltips ---------------------------------------------------
-#
-# A real pointer-hover tooltip on the tree and the details table, with a
-# delay before it appears and an automatic dismiss both on pointer-leave and
-# after it has sat idle a while -- VS Code's own hover card contract.
-# `InteractionEngine::handle` hit-tests every `MouseMoved` against the
-# painted layout and synthesizes a `MouseEntered`/`MouseLeft` pair around a
-# change, each carrying the hit widget's own id and a `"hit"` detail; see
-# `quadraui-binding-core/src/engine.rs`'s own doc on that synthesis.
-#
-# Dead code against the installed quadraui build, currently: `Tree` and
-# `DataTable` becoming widget-contract (`Primitive` + `Interactive`)
-# widgets moved their own sub-region hit-testing inside each widget's own
-# `handle()` (`HitDetail::WidgetBody`'s own doc -- "the widget resolves its
-# own sub-regions ... which `InteractionEngine::handle` routes the event
-# to"), so this binding's `"hit"` detail for either one now always reports
-# the generic `"widget_body"`, never the row-carrying `"tree_row"`/
-# `"data_table_row"` `_hover_target_for` needs. There is no event or query
-# this binding exposes that would recover which row the pointer is over
-# instead, so `_hover_target_for` never resolves a target against either
-# widget and no row/place tooltip ever shows; see
-# `tests/test_tooltips.py`'s own module doc.
-#
-# Neither `Action.tooltip`/`spec.tooltip` nor the host's own
-# `BindingHost::drive_hover_tooltip` cover any of that: the host only ever
-# resolves hover text off a single static `button` slot or a `Button` leaf
-# (quadraui#2217), and this app has neither -- so the app drives its own
-# tooltip, the same `self.actions.show_overlay("tooltip", ...)`/
-# `dismiss_overlay("tooltip")` contract
-# `quadraui-py/tests/test_tooltips.py`'s
-# `test_handler_shows_and_hides_its_own_tooltip_via_actions` exercises for a
-# bare `Button` with no `tooltip` of its own. Not `QuiApp.show_overlay`/
-# `dismiss_overlay` directly -- either raises "already borrowed" called from
-# inside a handler, see the module doc -- and not a deferred `dismiss_overlay`
-# queued eagerly either: the delay before showing, and the window before
-# auto-dismissing, both need to survive past the one dispatch that queues
-# them, which only `QuiAppWaker.post_after` (obtained once, up front, as
-# `self.waker` -- the same "obtained once" story `self.actions` already
-# has) can arrange:
-#
-#   * `_on_hover_entered` resolves the hit into a `_hover` target (one of
-#     "tree"/"details", keyed by row) and arms
-#     `self.waker.post_after(delay_ms, ...)` carrying a generation token
-#     (`_hover_gen`) -- `tooltip_delay_ms` off `QuiApp.style()`, VS Code's
-#     own 500ms if that key is ever absent.
-#   * `_on_hover_left`, or a later `_on_hover_entered` for a different
-#     target, bumps `_hover_gen` and calls
-#     `self.actions.dismiss_overlay("tooltip")` right away -- bumping the
-#     token is what stops a stale timer, already in flight for whatever was
-#     hovered before, from showing a tooltip for a target the pointer has
-#     since left.
-#   * When a timer fires, it arrives back on `_handle` as a `{"User":
-#     {"fm_tooltip": ..., "gen": ...}}` event (`QuiAppWaker.post_after`'s
-#     own delivery contract) -- `_on_hover_timer` only acts if `gen` still
-#     matches `_hover_gen`, i.e. nothing has re-armed or cancelled it
-#     since. A matching "show" calls `self.actions.show_overlay("tooltip",
-#     ...)` from `_hover_anchor_and_payload`, sets `_tooltip_visible`, and
-#     arms a second `post_after` for the auto-dismiss window
-#     (`_TOOLTIP_AUTO_DISMISS_MS`, VS Code-like -- about 5s of no
-#     movement); `_on_hover_moved` re-arms that same window (bumping
-#     `_hover_gen` again so the stale one is a no-op) each time the pointer
-#     moves while `_tooltip_visible`, so holding the pointer inside the same
-#     row and wiggling it does not dismiss on the original schedule. A
-#     matching "hide" is that window elapsing with nothing having re-armed
-#     it, and just calls `self.actions.dismiss_overlay("tooltip")`.
-#
-# The keyboard cursor (`_move`) and a details-table row click/activation no
-# longer show a tooltip at all -- only a real pointer hover does, so the
-# tooltip never follows the keyboard the way the old pseudo-hover did.
-#
-# `QuiAppWaker.post_after` reaches whichever backend `QuiApp`'s own current
-# waker points at. `run_native` swaps that waker onto the live GTK/AppKit/
-# Win32 backend before handing control to its event loop (see
-# `QuiApp.current_waker`'s own doc, `quadraui-py/src/lib.rs`; that swap is
-# quadraui#2278's own doing), so a post made while a native window is open
-# is delivered to that window the same way it is on the TUI/headless
-# backends. `hover_tooltips_enabled` stays `True` on every backend,
-# including native -- no caller in this app flips it off before
-# `run_tui`/`run_native`.
-#
-# `anchor` is a `(x, y, width, height)` rect in this app's own cell grid --
-# the same units `line_height`/`chrome_line_height`/`viewport` already
-# measure for `_tree_capacity`. The tree row case is exact (this app owns
-# the tree's own `scroll` offset); the details row case is now exact too,
-# anchored off the actual pointer position carried on the `MouseMoved` that
-# the engine always dispatches right after a `MouseEntered`
-# (`_on_hover_moved` records it) -- this app still has no way to learn a
-# `DataTable`'s own backend-owned scroll offset, but it no longer needs to,
-# since the pointer's own screen position already says where the row is.
-# `Tooltip::layout` clamps/flips the result to stay inside the viewport
-# regardless, so an off-by-a-cell anchor never overflows or crashes.
-
-_DEFAULT_TOOLTIP_DELAY_MS = 500  # VS Code's own hover-card delay; used if `Style.tooltip_delay_ms` is unset
-# Upstream has a matching `Style.tooltip_auto_dismiss_ms` token
-# (`quadraui/src/style.rs`) for exactly this knob, but it defaults to `0`
-# (disabled) -- hardcoding VS Code's own ~5s here, rather than reading that
-# token, is the right call for what this app asks for (an always-on
-# auto-dismiss), not an oversight of the token's existence.
-_TOOLTIP_AUTO_DISMISS_MS = 5000
-_TOOLTIP_SHOW = "show"
-_TOOLTIP_HIDE = "hide"
-
 # Settings persistence (#83): a rapid run of changes (dragging a split
 # divider, repeated sort-column clicks) coalesces into one disk write
 # instead of one per change -- `FileManager._mark_settings_dirty` only
@@ -685,8 +584,8 @@ _SETTINGS_SAVE_DEBOUNCE_S = 0.5
 # starts a fresh buffer instead of extending the last one -- Finder/
 # Explorer's own "about a second" type-ahead window. Checked against
 # `time.monotonic()` on the next keystroke, not armed as a
-# `self.waker.post_after` timer the way the hover tooltip's delay is: there
-# is nothing to *show* when this expires, only a "was the last keystroke
+# `self.waker.post_after` timer: there is nothing to *show* when this
+# expires, only a "was the last keystroke
 # still recent" question the next keystroke (if one ever comes) needs
 # answered -- see `_type_select`'s own doc.
 _TYPEAHEAD_TIMEOUT_S = 1.0
@@ -1120,21 +1019,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # `set_nerd_fonts` call, were one ever made (this app never makes
         # one), and the TUI backend's permanent default either way.
         self._nerd_fonts_enabled = False
-        # Hover-tooltip state (`_hover`/`_hover_pointer`/`_hover_gen`/
-        # `_tooltip_visible`, see those properties' own doc below) lives on
-        # `self.model` too, already defaulted by the `Model()` call above.
-        # `_tooltip_delay_ms` is placeholder-then-overwrite like the metrics
-        # above -- `QuiApp.style()` can't be read before `self.app` exists
-        # (`self.app.qui.style()`, since `App` itself has no `style`).
-        self._tooltip_delay_ms = _DEFAULT_TOOLTIP_DELAY_MS
-        # `True` on every backend -- the TUI/headless backends `self.app`/
-        # headless tests always talk to, and native too, since `run_native`
-        # swaps `QuiAppWaker`'s delivery onto the live native backend (see
-        # the "chrome: hover tooltips" section's own doc). `FileManager`
-        # never sets this itself, nor does `cli.py`/this module's own
-        # `__main__` -- it is a plain opt-out left for any caller that wants
-        # one, not something this app's own code paths ever flip.
-        self.hover_tooltips_enabled = True
         # Status-bar colors, same placeholder-then-overwrite dance as the
         # metrics above: `_apply_system_theme` (below) picks the real
         # light/dark pair from `system_theme()` right after `self.app`
@@ -1220,10 +1104,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # run loop owns the app. See the module doc.
         self.actions = self.app.actions
         # Obtained here too, same "once, from top-level code, shared with
-        # the handler" story `self.actions` has: `_on_hover_entered` posts
-        # the delayed show/auto-dismiss timers this section's own doc
-        # describes through this handle, and `enable_fs_watch`'s watcher
-        # thread posts its wake through it (hot reload's own watcher thread
+        # the handler" story `self.actions` has: the task/search/icon workers and
+        # `enable_fs_watch`'s watcher thread post their wakes through it (hot reload's own watcher thread
         # is `self.app`'s, with its own waker handle on the same queue).
         # `self.app.qui.waker()`, not `App`'s own (private) `_waker` --
         # `App` exposes no public `waker()` of its own, but `QuiApp.waker()`
@@ -1254,7 +1136,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # plain key -- see `_on_key`'s own doc -- so there is no keyboard
         # session, clicked or not, left needing an app-side fallback.
         self.app.qui.set_focus(f"fm:grid:{self.active_tab}")
-        self.refresh_tooltip_delay()
         self._apply_focus_ring_style()
         self._refresh_preview()  # frame 0 ran with the placeholder capacity above
         self._apply_system_theme()
@@ -1358,6 +1239,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         if self.model.view_modes[tab] == "icons":
             return f"fm:icongrid:{tab}"
         return f"fm:grid:{tab}"
+
+    def request_startup_focus(self) -> None:
+        """Called by the launcher right before `run_tui`/`run_native`: queues a
+        wake that gives the listing real keyboard focus from the first frame
+        of the live session (see `STARTUP_FOCUS_WAKE`)."""
+        self.waker.post_after(150, STARTUP_FOCUS_WAKE)
 
     def _focus_grid(self) -> None:
         """Gives real engine focus to whichever widget conceptually owns
@@ -1700,38 +1587,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
     @message.setter
     def message(self, value: str) -> None:
         self.model.message = value
-
-    @property
-    def _hover(self) -> dict | None:
-        return self.model.hover
-
-    @_hover.setter
-    def _hover(self, value: dict | None) -> None:
-        self.model.hover = value
-
-    @property
-    def _hover_pointer(self) -> tuple[float, float] | None:
-        return self.model.hover_pointer
-
-    @_hover_pointer.setter
-    def _hover_pointer(self, value: tuple[float, float] | None) -> None:
-        self.model.hover_pointer = value
-
-    @property
-    def _hover_gen(self) -> int:
-        return self.model.hover_gen
-
-    @_hover_gen.setter
-    def _hover_gen(self, value: int) -> None:
-        self.model.hover_gen = value
-
-    @property
-    def _tooltip_visible(self) -> bool:
-        return self.model.tooltip_visible
-
-    @_tooltip_visible.setter
-    def _tooltip_visible(self, value: bool) -> None:
-        self.model.tooltip_visible = value
 
     @property
     def _typeahead_buffer(self) -> str:
@@ -2078,8 +1933,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         """Rows the tree itself actually paints, as distinct from the shared
         row band `_tree_capacity` measures. `TreeStyle.bordered` insets the
         tree's own viewport by `_TREE_BORDER_INSET` on *every* edge (top and
-        bottom, not just the left/right `_hover_anchor_and_payload` corrects
-        for), so the tree loses one painted row at each end -- two rows total --
+        bottom, not just the left/right inset), so the tree loses one painted row at each end -- two rows total --
         that `_tree_capacity` doesn't know about because the details and
         preview panes it also serves aren't bordered. Only `_scroll_to_cursor`
         should use this; `_tree_capacity` itself must stay unbordered-sized
@@ -2234,163 +2088,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if resolved is not None:
                 candidates.append(resolved)
         return candidates
-
-    # --- hover tooltips (see that section's own doc) -------------------------
-
-    def refresh_tooltip_delay(self) -> None:
-        """Re-reads `Style.tooltip_delay_ms` off `self.app.qui.style()` into
-        `_tooltip_delay_ms` -- VS Code's own 500ms default if that key is
-        ever absent or non-positive. `__init__` calls this once up front;
-        top-level code that calls `self.app.qui.set_style(...)` afterwards
-        (e.g. a test shortening the delay, same real-short-sleep pattern
-        `quadraui-py/tests/test_tooltips.py` uses) calls this right after
-        to make a later hover observe the new value -- `_on_hover_entered`
-        itself cannot read `self.app.qui.style()` fresh every time it arms
-        a timer, since it runs from inside a handler, where any further
-        call on `self.app.qui` hits the same "already borrowed" wall the
-        module doc describes for every other overlay/OS call."""
-        delay = self.app.qui.style().get("tooltip_delay_ms")
-        self._tooltip_delay_ms = (
-            int(delay) if isinstance(delay, (int, float)) and delay > 0 else _DEFAULT_TOOLTIP_DELAY_MS
-        )
-
-    def _hover_target_for(self, hit: dict) -> dict | None:
-        """The `_hover` target a hit-tested `MouseEntered`'s own `"hit"`
-        resolves to, or `None` for a hit this app has no tooltip for (a
-        header, a scrollbar, ...). `tree_chevron` folds into the same
-        `"tree"` target as `tree_row` -- a pointer crossing a row's own
-        expand/collapse triangle on its way across the row is still, to
-        the user, hovering that row, not leaving it."""
-        kind = hit.get("kind")
-        if kind in ("tree_row", "tree_chevron"):
-            return {"kind": "tree", "row": hit.get("row")}
-        if kind == "data_table_row":
-            return {"kind": "details", "row": hit.get("row")}
-        return None
-
-    def _on_hover_entered(self, event: dict) -> None:
-        """A hit-tested `MouseEntered`. Always bumps `_hover_gen` and hides
-        whatever tooltip was showing before -- harmless when nothing was --
-        so a timer still in flight for the previous hover can never show a
-        stale tooltip once it fires. Arms a fresh delayed `show` only when
-        the new hit is one of the two kinds this app has a tooltip for,
-        and only where `hover_tooltips_enabled` says a tooltip should show at
-        all -- see the "chrome: hover tooltips" section's own doc."""
-        target = self._hover_target_for(event.get("hit") or {})
-        self._hover_gen += 1
-        self._tooltip_visible = False
-        self.actions.dismiss_overlay("tooltip")
-        self._hover = target
-        self._hover_pointer = None
-        if target is None or not self.hover_tooltips_enabled:
-            return
-        self.waker.post_after(
-            self._tooltip_delay_ms, {"fm_tooltip": _TOOLTIP_SHOW, "gen": self._hover_gen}
-        )
-
-    def _on_hover_left(self, _event: dict) -> None:
-        """A hit-tested `MouseLeft`: nothing is hovered anymore, so dismiss
-        immediately and invalidate any timer still in flight."""
-        self._hover = None
-        self._hover_pointer = None
-        self._hover_gen += 1
-        self._tooltip_visible = False
-        self.actions.dismiss_overlay("tooltip")
-
-    def _on_hover_moved(self, event: dict) -> None:
-        """Records the pointer's own on-screen position while something is
-        hovered -- `_hover_anchor_and_payload`'s details-row case anchors
-        off this directly, rather than approximating a `DataTable`'s own
-        (backend-owned) scroll offset. Also re-arms the auto-dismiss window
-        while a tooltip is actually showing (`_tooltip_visible`), so VS
-        Code's "about 5s of no movement" contract is measured from the last
-        move, not from when the tooltip first appeared -- holding the
-        pointer inside the same row and wiggling it must not dismiss on the
-        original schedule. Bumping `_hover_gen` here invalidates whatever
-        dismiss timer was already in flight, the same staleness check
-        `_on_hover_timer` already does for every other re-arm."""
-        if self._hover is None:
-            return
-        position = event["MouseMoved"]["position"]
-        self._hover_pointer = (position["x"], position["y"])
-        if self._tooltip_visible and self.hover_tooltips_enabled:
-            self._hover_gen += 1
-            self.waker.post_after(
-                _TOOLTIP_AUTO_DISMISS_MS, {"fm_tooltip": _TOOLTIP_HIDE, "gen": self._hover_gen}
-            )
-
-    def _on_hover_timer(self, payload) -> None:
-        """A `self.waker.post_after` timer fired, delivered as `{"User":
-        payload}` by `QuiApp.step`'s own drain (see this section's doc).
-        Stale unless `payload["gen"]` still matches `_hover_gen` -- a hover
-        change, or `_on_hover_moved` re-arming the auto-dismiss window,
-        since this timer was armed already bumped that counter."""
-        if not isinstance(payload, dict) or payload.get("gen") != self._hover_gen:
-            return
-        kind = payload.get("fm_tooltip")
-        if kind == _TOOLTIP_SHOW:
-            anchor, tooltip = self._hover_anchor_and_payload()
-            if tooltip is None:
-                return
-            self.actions.show_overlay("tooltip", tooltip, anchor)
-            self._tooltip_visible = True
-            self.waker.post_after(
-                _TOOLTIP_AUTO_DISMISS_MS, {"fm_tooltip": _TOOLTIP_HIDE, "gen": self._hover_gen}
-            )
-        elif kind == _TOOLTIP_HIDE:
-            self._tooltip_visible = False
-            self.actions.dismiss_overlay("tooltip")
-
-    def _hover_anchor_and_payload(self) -> tuple[tuple[float, float, float, float] | None, dict | None]:
-        """The `(anchor, tooltip)` pair `_on_hover_timer`'s "show" branch
-        passes straight to `self.actions.show_overlay("tooltip", ...)` for whatever
-        `_hover` currently names -- `(None, None)` if that target has since
-        stopped existing (closed tab, filtered-out row, ...), which
-        `_on_hover_timer` treats as "nothing to show". See this section's
-        own doc for why each anchor is computed the way it is."""
-        hover = self._hover
-        if hover is None:
-            return None, None
-        # `_BODY_PADDING` is horizontal-only (`y=0.0`), so there's no
-        # top-inset row to add here any more -- only `left_inset`.
-        left_inset = _quantise_cols(_PANE_PADDING_PX, self._char_width)
-        kind = hover["kind"]
-        if kind == "tree":
-            _rows, entries = self._sidebar()
-            row = hover["row"]
-            if row is None or not (0 <= row < len(entries)) or not isinstance(entries[row], Place):
-                return None, None  # section headers explain themselves
-            node = self._node_for(entries[row].path)
-            x = left_inset + _TREE_BORDER_INSET
-            y = (
-                self._chrome_line_height  # the menu bar row -- a `Column` child, no divider of its own
-                + _TREE_BORDER_INSET
-                + (row - self.scroll) * self._line_height
-            )
-            width = max(1.0, self.ratio * self._viewport_width - 2 * _TREE_BORDER_INSET - left_inset)
-            return (x, y, width, self._line_height), tooltip_payload("fm:tooltip:tree", node)
-        if kind == "details":
-            if not self.open:
-                return None, None
-            folder = self.open[self.active_tab]
-            children = self._visible_children(folder)
-            row = hover["row"]
-            if row is None or not (0 <= row < len(children)):
-                return None, None
-            node = children[row]
-            tree_width = self.ratio * self._viewport_width if self.sidebar_visible else 0.0
-            x = left_inset + tree_width
-            default_y = self._chrome_line_height + self._line_height
-            _x, y = self._hover_pointer or (0.0, default_y)
-            second_split_width = self._viewport_width - tree_width
-            details_width = (
-                second_split_width * details.second_pane_ratio(self)
-                if details.second_pane_open(self)
-                else second_split_width
-            )
-            width = max(1.0, details_width)
-            return (x, y, width, self._line_height), tooltip_payload("fm:tooltip:details", node)
-        return None, None
 
     def _scroll_to_cursor(self, cursor_index: int, row_count: int) -> None:
         """Advance `scroll` so the cursor row stays within the painted window,
@@ -5636,6 +5333,12 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             if self._fw_watcher is not None:
                 self.fs_watch_if_changed()
             return
+        if isinstance(event, dict) and event.get("User") == STARTUP_FOCUS_WAKE:
+            # `run_tui`/`run_native` build a fresh backend, so the focus
+            # `__init__` set on the grid (for the headless harness) is gone:
+            # without this the first arrow keys do nothing until a click.
+            self._focus_grid()
+            return
         if isinstance(event, dict) and event.get("User") == ICON_WAKE:
             self._resolve_icons()  # fills the cache; the wake's own re-render then paints it
             return
@@ -5754,22 +5457,6 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # event's own handling (a `MouseUp` itself has none here).
             self._dragging = False
             self.actions.set_cursor("default")
-
-        # Hover tooltips (see that section's own doc): handled ahead of
-        # `edit_mode`/the overlay checks below so a hover never gets
-        # swallowed while the filter/rename box or a dialog is open.
-        if "MouseEntered" in event:
-            self._on_hover_entered(event)
-            return
-        if "MouseLeft" in event:
-            self._on_hover_left(event)
-            return
-        if "MouseMoved" in event:
-            self._on_hover_moved(event)
-            return
-        if "User" in event:
-            self._on_hover_timer(event["User"])
-            return
 
         if "FocusChanged" in event:
             # The engine owns Tab/Shift-Tab focus cycling: it consumes the

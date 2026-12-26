@@ -29,5 +29,8 @@ All notable changes to this project are documented here. The format follows
   source build, Linux glibc and GTK requirements).
 - Declared support for Python 3.13 and 3.14.
 
+### Removed
+- The dead row-hover tooltip subsystem (tree/details pointer-hover timers, `tooltip_payload`, `hover_tooltips_enabled`): the engine no longer reports row hits, so it never showed anything. Toolbar and other widgets' own `tooltip` fields are unaffected.
+
 ### Fixed
 - A back-button colour test no longer depends on `$COLORFGBG`, which failed on CI.

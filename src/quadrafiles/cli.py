@@ -242,6 +242,7 @@ def _run_tui(fm: FileManager, flags: set[str], choosedir: str | None) -> int:
     fm._gui_session = False  # #92: Open in Editor/Open in Terminal's TUI-subshell half
     _wrap_quit(fm)  # real terminal: raw mode, live redraw on key events
     fm.start_live_title()
+    fm.request_startup_focus()  # arrow keys work from frame one, not only after a click
     try:
         fm.app.run_tui()
     except _Quit:

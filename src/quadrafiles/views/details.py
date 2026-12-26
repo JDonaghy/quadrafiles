@@ -257,9 +257,12 @@ _WHERE_FLEX_WEIGHT = 2.0  # search-only Where column's own weight (#56)
 # One space of breathing room a `Right`-aligned header title's own wire
 # text ends in, so it never paints flush against the divider that follows
 # it (#183) -- `_column_defs`'s own doc for why.
-# Non-breaking spaces: the Windows renderer trims ordinary trailing spaces
-# from a right-aligned cell, which put the Size value flush against Kind.
-_RIGHT_ALIGN_HEADER_PAD = "\u00a0\u00a0\u00a0"
+_RIGHT_ALIGN_HEADER_PAD = "   "
+# The Windows renderer trims *any* trailing whitespace (even non-breaking) from
+# a right-aligned cell, so the pad above vanishes there and the Size value sat
+# flush against the next column. A column that follows a right-aligned one
+# therefore also starts with this leading gap, which is not trimmed.
+_AFTER_RIGHT_PAD = "  "
 
 # Date-valued columns this app also narrows for a tight column, the same
 # way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
@@ -305,6 +308,7 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
     aligned title never needs this: it already sits away from its own
     right edge unless the column is sized to exactly fit it."""
     defs = []
+    prev_right = False
     for col_id in column_ids:
         if col_id == "name":
             defs.append({"title": "Name", "width": {"Flex": _NAME_COLUMN_FLEX_WEIGHT}, "align": "Left"})
@@ -313,7 +317,12 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
         else:
             spec = _COLUMN_SPECS[col_id]
             title = spec.title + _RIGHT_ALIGN_HEADER_PAD if spec.align == "Right" else spec.title
+            if spec.align != "Right" and prev_right:
+                title = _AFTER_RIGHT_PAD + title
             defs.append({"title": title, "width": {"Flex": spec.flex}, "align": spec.align})
+            prev_right = spec.align == "Right"
+            continue
+        prev_right = False
     return defs
 
 
@@ -1627,9 +1636,11 @@ def _tree_row_cells(
         return {"spans": [{"text": text, "fg": fg, "bg": None}]}
 
     cells = [{"spans": name_spans}]
+    prev_right = False
     for col_id in column_ids[1:]:
         if col_id == "where":
             text = where_for(node) if where_for is not None else ""
+            prev_right = False
         else:
             text = _column_cell_text(
                 node, col_id, width_chars=width_chars_by_id.get(col_id), tag_color_for=tag_color_for
@@ -1637,8 +1648,12 @@ def _tree_row_cells(
             # Same trailing space the header title carries (`_column_defs`):
             # the table has no cell padding, so a right-aligned value would
             # otherwise butt against the next column's text ("0 B12/21/26").
-            if _COLUMN_SPECS[col_id].align == "Right" and text:
+            is_right = _COLUMN_SPECS[col_id].align == "Right"
+            if is_right and text:
                 text += _RIGHT_ALIGN_HEADER_PAD
+            elif prev_right and text:
+                text = _AFTER_RIGHT_PAD + text  # see `_AFTER_RIGHT_PAD`
+            prev_right = is_right
         cells.append(_muted(text))
     return cells
 

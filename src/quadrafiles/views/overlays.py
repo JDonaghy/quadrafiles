@@ -1,10 +1,9 @@
 """Payload builders behind an overlay: a context menu's items (and its
-"Tags" submenu, reused standalone for Get Info's own tag picker), a
-hover tooltip's text, and the Show Tasks overlay's own job list (#197).
+"Tags" submenu, reused standalone for Get Info's own tag picker) and the Show Tasks overlay's own job list (#197).
 
 None of these decide *when* to show an overlay -- that is still
 `FileManager`'s own job (`_request_context_menu`, `_open_tag_picker`,
-`_on_hover_timer`, ...), reaching `self.actions.show_overlay(...)` the
+...), reaching `self.actions.show_overlay(...)` the
 same way it always has; see `app.py`'s module doc on why that call can
 only ever go through the deferred `actions` handle, never straight at
 `self.app`. These functions are the pure part: given the state, what the
@@ -33,7 +32,6 @@ import os
 from typing import TYPE_CHECKING
 
 from .. import ops
-from ..fmt import human_mtime, human_size
 from ..fs import Node, _is_package_path, _list_templates
 from ..settings import DEFAULT_HIDDEN_COLUMNS, resolved_hidden_columns
 from ..tags import TAG_COLOR_NAMES, _TAG_DOT_GLYPH, _TAG_RGB
@@ -42,16 +40,6 @@ from ..theme import _styled_text
 
 if TYPE_CHECKING:
     from ..ops import ConflictInfo
-
-
-def tooltip_payload(widget_id: str, node: Node) -> dict:
-    """A `Tooltip` descriptor for `node`. A folder's `size_bytes`/`mtime`
-    describe the folder itself, not a meaningful "contents" summary, so
-    only a file gets the second line."""
-    lines = [str(node.path)]
-    if not node.is_dir:
-        lines.append(f"{human_size(node.size_bytes)} · {human_mtime(node.mtime)}")
-    return {"id": widget_id, "text": "\n".join(lines)}
 
 
 def conflict_dialog_payload(info: "ConflictInfo", *, apply_to_all: bool) -> dict:

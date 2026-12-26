@@ -10,7 +10,7 @@ descriptors, moved out of `app.py` unchanged:
   on.
 - `chrome`: the menu bar, each tab's address bar, the tab strip and the
   status bar (including its filter/rename edit-box stand-in).
-- `overlays`: the payload builders behind a context menu, a tooltip and
+- `overlays`: the payload builders behind a context menu and
   Get Info's/the trash confirm's tag-picker submenu -- the pieces of those
   that are pure descriptor construction, as distinct from the handler
   methods (still on `FileManager`) that decide *when* to show one.

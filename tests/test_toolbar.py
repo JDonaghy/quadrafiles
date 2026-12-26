@@ -10,7 +10,7 @@ import pytest
 from conftest import activate_child, click, find_row
 
 from quadrafiles import FileManager
-from quadrafiles.app import _key_event, _NullTagReader
+from quadrafiles.app import STARTUP_FOCUS_WAKE, _key_event, _NullTagReader
 from quadrafiles.views import chrome, overlays
 from quadrafiles.views.chrome import MENU_VIEW_GALLERY_ID
 
@@ -380,3 +380,16 @@ def test_the_hoisted_toolbar_does_not_move_when_the_inspector_opens(sample_tree)
     fm._set_view_mode("gallery")
     fm.app.step()
     assert fm.app.screen().splitlines()[1] == before
+
+
+def test_startup_focus_wake_then_arrow_moves_selection(tmp_path):
+    """The launcher queues STARTUP_FOCUS_WAKE so the real terminal's first
+    arrow key works; handling it must not change the frame."""
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text("x")
+    fm = FileManager(str(tmp_path), width=100, height=24)
+    before = fm.selected_files
+    fm.request_startup_focus()  # posts the wake; headless has no loop to deliver it
+    fm._handle({"User": STARTUP_FOCUS_WAKE})
+    fm.step(_key_event({"Named": "Down"}))
+    assert fm.selected_files and fm.selected_files != before  # the first arrow key moves the selection
