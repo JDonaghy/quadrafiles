@@ -340,3 +340,24 @@ def test_tui_toolbar_degrades_without_cutting_a_button(tmp_path, width, name):
         assert "[ I ]" in line
     if width <= 60:
         assert "[ I ]" not in line
+
+
+def test_a_native_window_without_the_title_row_strip_still_shows_the_view_switcher(sample_tree):
+    """Windows/GTK: pixel backend, in-content toolbar. The stale viewport made
+    the width budget too small, hiding the view icons, Tag and Share."""
+    fm = FileManager(sample_tree, width=100, height=30, tag_reader=_NullTagReader())
+    fm.pixel_badges = True
+    fm._viewport_width = 100.0
+    def strips(node):
+        if not hasattr(node, "kind"):
+            return
+        yield node
+        kids = node.children
+        for child in (kids.values() if isinstance(kids, dict) else kids or ()):
+            for sub in (child if isinstance(child, (list, tuple)) else [child]):
+                yield from strips(sub)
+
+    strip = next(n for n in strips(chrome.toolbar_bar(fm, 0, fm.cursor)) if n.kind == "toolbar")
+    ids = {b["Action"]["id"] for b in strip.build("x", {})["toolbar"]["buttons"] if isinstance(b, dict) and "Action" in b}
+    assert {f"fm:tb:view:{m}" for m in ("icons", "list", "columns", "gallery")} <= ids
+    assert chrome.TOOLBAR_SHARE_ID in ids

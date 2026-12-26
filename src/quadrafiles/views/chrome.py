@@ -1071,6 +1071,13 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # The unified strip spans the window (less the search field), not
         # the listing pane.
         pane_cells = fm._viewport_width / max(1.0, fm._char_width) - 24
+    if fm.pixel_badges and not title_bar:
+        # A native window without the unified title-row strip (Windows, Linux
+        # GTK): the viewport/char-width this budget is measured in is stale
+        # there (quadraui#3717), so it reads far too narrow and hid the view
+        # switcher, Tag and Share on a 1900px window. Native windows are
+        # never narrower than the full set, so show it.
+        pane_cells = max(pane_cells, TOOLBAR_FULL_CELLS)
     # TUI only (the native layouts keep the `pane_cells` thresholds above,
     # unchanged): a cell budget for the strip, spent in priority order --
     # Back/Forward + Sort always, then the (ellipsised) folder title, the

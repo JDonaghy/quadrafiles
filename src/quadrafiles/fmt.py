@@ -115,6 +115,9 @@ _OFFICE_EXT_MIME = {
     "odp": "application/vnd.oasis.opendocument.presentation",
 }
 
+# Extensions Finder/Nautilus name explicitly.
+_EXT_LABELS = {"deb": "Debian Package", "rpm": "RPM Package", "dmg": "Disk Image", "iso": "Disk Image", "pkg": "Installer Package"}
+
 _MIME_NOUNS = {
     "text": "Text",
     "image": "Image",
@@ -143,12 +146,18 @@ def human_kind(name: str, is_dir: bool, *, platform: str | None = None) -> str:
     override = _EXT_KIND_OVERRIDES.get(platform, {}).get(ext)
     if override:
         return override
+    if ext in _EXT_LABELS:
+        return _EXT_LABELS[ext]
     mime = _OFFICE_EXT_MIME.get(ext) or mimetypes.guess_type(name)[0]
     if mime is None:
         return "File"
     if mime in _MIME_LABELS:
         return _MIME_LABELS[mime]
     main, _, subtype = mime.partition("/")
+    if subtype.startswith("vnd."):
+        # Vendor types ("vnd.debian.binary-package") have no readable short
+        # form; honest and tidy beats "Vnd.Debian.Binary Package Document".
+        return "Document" if main == "application" else _MIME_NOUNS.get(main, main.title())
     noun = _MIME_NOUNS.get(main, main.title())
     label = subtype.removeprefix("x-").replace("-", " ").title()
     if len(label) <= 4:  # an acronym-sized subtype prints upper-case
