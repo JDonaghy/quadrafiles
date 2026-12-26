@@ -8,6 +8,7 @@ name: Release
 #
 # The job graph: test (the full suite, via test.yml) -> build (+ a wheel smoke
 # test) -> TestPyPI -> PyPI. A failure anywhere stops everything after it.
+# A pre-release tag (e.g. v1.0.0rc1) stops after TestPyPI -- a dry run.
 # The macOS .app/.dmg job hangs off `build` only, so it never blocks PyPI.
 #
 # One-time setup this workflow depends on (not done by this file itself):
@@ -110,6 +111,10 @@ jobs:
   publish-pypi:
     name: Publish to PyPI
     needs: publish-testpypi
+    # A pre-release tag (v1.0.0rc1, v1.0.0a1, v1.0.0b2, v1.0.0.dev1) stops at
+    # TestPyPI: a safe dry run of the whole pipeline. Only a final version
+    # (v1.0.0) goes on to the real PyPI.
+    if: ${{ !contains(github.ref_name, 'rc') && !contains(github.ref_name, 'a') && !contains(github.ref_name, 'b') && !contains(github.ref_name, 'dev') }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
