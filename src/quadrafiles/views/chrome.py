@@ -1018,6 +1018,24 @@ def unified_toolbar(fm) -> bool:
     )
 
 
+def hoisted_toolbar(fm) -> bool:
+    """Whether the toolbar is lifted out of the listing pane into its own
+    full-width row under the menu bar. Native windows without the macOS
+    title-row strip (Windows, Linux GTK): left inside the listing pane, the
+    toolbar shrank and its right-hand buttons jumped left whenever the
+    inspector pane opened beside the listing (switching to Columns or
+    Gallery) -- the button you just pressed moved. A full-width row never
+    changes size with the panes below it. Same plain-folder-tab conditions as
+    `unified_toolbar`."""
+    return (
+        fm.pixel_badges
+        and not fm.native_titlebar_search
+        and fm.address_style == "finder"
+        and fm.edit_mode != "goto"
+        and _search_of(fm.cursor) is None
+    )
+
+
 def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     """Tab `index`'s Finder-style toolbar row (the default `address_style`):
     a Back/Forward pair, the folder's own name as a title (no ancestor crumbs
@@ -1269,8 +1287,8 @@ def address_bar(fm, index: int, folder) -> Node:
         )
 
     if fm.address_style == "finder":
-        if unified_toolbar(fm):
-            return Row()  # the toolbar is in the title-bar row (`unified_toolbar`)
+        if unified_toolbar(fm) or hoisted_toolbar(fm):
+            return Row()  # the toolbar is in the title-bar row (`unified_toolbar`) or its own full-width row (`hoisted_toolbar`)
         return toolbar_bar(fm, index, folder)
 
     def on_search_click(clicked_id: str) -> None:

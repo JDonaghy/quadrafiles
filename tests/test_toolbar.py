@@ -316,7 +316,10 @@ def test_the_toolbar_row_is_taller_on_a_real_native_window(fm):
 
     tui = details.toolbar_px(fm)
     fm.pixel_badges = True
-    assert details.toolbar_px(fm) == int(tui * 1.5)
+    assert details.hoisted_toolbar_px(fm) == int(tui * 1.5)
+    # ...and on a window without the title-row strip the in-pane row is gone:
+    # the toolbar is hoisted into its own full-width row of that height.
+    assert details.toolbar_px(fm) == 0
 
 
 @pytest.mark.parametrize("width", [60, 80, 100, 120])
@@ -361,3 +364,19 @@ def test_a_native_window_without_the_title_row_strip_still_shows_the_view_switch
     ids = {b["Action"]["id"] for b in strip.build("x", {})["toolbar"]["buttons"] if isinstance(b, dict) and "Action" in b}
     assert {f"fm:tb:view:{m}" for m in ("icons", "list", "columns", "gallery")} <= ids
     assert chrome.TOOLBAR_SHARE_ID in ids
+
+
+def test_the_hoisted_toolbar_does_not_move_when_the_inspector_opens(sample_tree):
+    """Windows/GTK: the toolbar is a full-width row, so switching to Gallery
+    (which opens the inspector pane beside the listing) must not shift any of
+    its buttons -- the button just pressed used to jump left."""
+    fm = FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
+    fm.pixel_badges = True
+    fm.app.step()
+    assert chrome.hoisted_toolbar(fm)
+    before = fm.app.screen().splitlines()[1]
+    assert "Sort" in before and "Search" in before
+
+    fm._set_view_mode("gallery")
+    fm.app.step()
+    assert fm.app.screen().splitlines()[1] == before

@@ -1162,8 +1162,14 @@ def toolbar_px(fm) -> int:
     with the content below."""
     from . import chrome
 
-    if chrome.unified_toolbar(fm):
-        return 0  # the toolbar moved up into the title-bar row
+    if chrome.unified_toolbar(fm) or chrome.hoisted_toolbar(fm):
+        return 0  # the toolbar moved up into the title-bar row / its own full-width row
+    return hoisted_toolbar_px(fm)
+
+
+def hoisted_toolbar_px(fm) -> int:
+    """The toolbar row's own height (see `toolbar_px`): one chrome row on the
+    TUI, half again as tall on a native window."""
     base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
     return int(base * 1.5) if fm.pixel_badges else base
 

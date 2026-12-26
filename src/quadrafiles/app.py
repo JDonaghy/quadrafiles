@@ -5538,6 +5538,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         _set_fixed_size(top_leaf, details.title_row_px(self))
         self._request_icons()
         self._debug_metrics()
+        if chrome.hoisted_toolbar(self):
+            # Windows/GTK: the toolbar spans the whole window in its own row
+            # (see `chrome.hoisted_toolbar`), so it keeps its size when the
+            # inspector opens beside the listing.
+            toolbar_row = chrome.toolbar_bar(self, self.active_tab, self.cursor)
+            _set_fixed_size(toolbar_row, details.hoisted_toolbar_px(self))
+            return Column(top_leaf, toolbar_row, outer, gap=0.0)
         return Column(top_leaf, outer, gap=0.0)
 
     def _debug_metrics(self) -> None:
