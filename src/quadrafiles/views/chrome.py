@@ -966,8 +966,34 @@ TOOLBAR_FULL_CELLS = 64
 # Blank space between adjacent toolbar buttons, in nominal wire pixels (the
 # gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
 # imports this module).
-_TOOLBAR_ITEM_GAP_PX = 8.0
+_TOOLBAR_ITEM_GAP_PX = 2.0
 _VIEW_MODE_TITLES = {"icons": "Icons", "list": "List", "columns": "Columns", "gallery": "Gallery"}
+
+
+# The toolbar's icon-only buttons (Finder-style): `key -> (codicon glyph,
+# fallback letter)`. A `ToolbarStrip` button's `icon` is a plain glyph string
+# (the typed `Icon` is blank in the terminal, quadraui#2309), so the app picks:
+# the codicon codepoint (`quadraui`'s own `codicon_names` table) wherever the
+# codicon font is available -- every native window bundles it, a terminal
+# only with Nerd Fonts (`fm._nerd_fonts_enabled`) -- else a letter, so a
+# plain terminal still gets a usable (if terse) button.
+_TOOLBAR_ICONS = {
+    "icons": ("\ueae6", "I"),  # extensions: a grid of tiles
+    "list": ("\ueb17", "L"),  # list-unordered
+    "columns": ("\uebeb", "C"),  # layout: panes side by side
+    "gallery": ("\uebd2", "G"),  # layers: stacked pictures
+    "tag": ("\ueb2a", "T"),  # paintcan: tag colours
+    "share": ("\ueb14", "S"),  # link-external: out of a box
+}
+_VIEW_MODES = ("icons", "list", "columns", "gallery")
+_VIEW_MODE_TOOLTIPS = {"icons": "as Icons", "list": "as List", "columns": "as Columns", "gallery": "as Gallery"}
+_TOOLBAR_VIEW_PREFIX = "fm:tb:view:"
+
+
+def toolbar_icon(fm, key: str) -> str:
+    """The glyph (or fallback letter) the toolbar paints for `key`."""
+    glyph, letter = _TOOLBAR_ICONS[key]
+    return glyph if (fm.pixel_badges or fm._nerd_fonts_enabled) else letter
 
 
 def unified_toolbar(fm) -> bool:
@@ -1005,7 +1031,12 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     can_forward = bool(fm.forward[index])
 
     def on_click(button_id: str, _active: bool) -> None:
-        _on_nav_click(fm, button_id)
+        if button_id.startswith(_TOOLBAR_VIEW_PREFIX):
+            fm._set_view_mode(button_id[len(_TOOLBAR_VIEW_PREFIX):])
+        elif button_id in (TOOLBAR_TAG_ID, TOOLBAR_SHARE_ID):
+            fm._on_toolbar_menu(button_id)  # icon buttons that open the same dropdowns
+        else:
+            _on_nav_click(fm, button_id)
         fm._after_event()
 
     def on_menu(menu_id: str) -> None:
@@ -1049,13 +1080,23 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         {"Label": {"text": f"   {fm._folder_label(folder)}" if title_bar else f" {fm._folder_label(folder)}", "fg": fm._status_fg}},
         "Spacer",
     ]
+    def icon_button(button_id: str, key: str, tooltip: str, *, active: bool | None = None) -> dict:
+        action = {"id": button_id, "label": "", "icon": toolbar_icon(fm, key), "tooltip": tooltip}
+        if active is not None:
+            action["is_active"] = active
+        return {"Action": action}
+
     if pane_cells >= TOOLBAR_VIEW_CELLS:
-        buttons.append(menu_button(TOOLBAR_VIEW_ID, _VIEW_MODE_TITLES.get(fm.view_mode, "View")))
+        # Finder's view switcher: one segmented control, the current view lit.
+        for mode in _VIEW_MODES:
+            buttons.append(
+                icon_button(f"{_TOOLBAR_VIEW_PREFIX}{mode}", mode, _VIEW_MODE_TOOLTIPS[mode], active=fm.view_mode == mode)
+            )
     buttons.append(menu_button(TOOLBAR_SORT_ID, "Sort"))
     if pane_cells >= TOOLBAR_FULL_CELLS:
         if fm._tags_supported:
-            buttons.append(menu_button(TOOLBAR_TAG_ID, "Tag"))
-        buttons.append(menu_button(TOOLBAR_SHARE_ID, "Share"))
+            buttons.append(icon_button(TOOLBAR_TAG_ID, "tag", "Tag"))
+        buttons.append(icon_button(TOOLBAR_SHARE_ID, "share", "Share"))
     buttons.append(menu_button(TOOLBAR_MORE_ID, "…"))
     strip = ToolbarStrip(
         buttons,
@@ -1072,7 +1113,7 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # the strip so every button in the bar is consistent. Pixel backends
         # only; the TUI ignores them.
         valign="Center" if title_bar else None,
-        button_padding=8.0 if title_bar else None,
+        button_padding=5.0 if title_bar else None,
         button_height=24.0 if title_bar else None,
     )
     if title_bar:

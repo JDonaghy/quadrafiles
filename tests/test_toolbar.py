@@ -47,7 +47,7 @@ def test_the_default_toolbar_shows_the_folder_name_and_no_ancestor_crumbs(sample
     assert "\u203a" not in after_nav, f"no breadcrumb separators in the title:\n{line}"
     assert sample_tree.name not in line, "the parent folder's crumb must not be in the toolbar"
     assert fm.address_style == "finder"
-    for button in ("Sort", "Share", "\u2026", "Search"):
+    for button in ("Sort", "[ S ]", "[ L ]", "\u2026", "Search"):
         assert button in line, f"{button!r} missing from the toolbar:\n{line}"
 
 
@@ -64,23 +64,47 @@ def test_back_and_forward_buttons_navigate(fm):
     assert fm.cursor.name == "alpha", "Forward must redo it"
 
 
-def test_the_view_dropdown_lists_the_modes_with_a_check_and_picking_one_switches(fm):
+def test_the_view_switcher_is_four_icon_buttons_and_picking_one_switches(fm):
+    """Finder's icon toolbar: one button per view mode (a letter in a terminal
+    without Nerd Fonts, the codicon glyph otherwise), the current one lit,
+    each switching the view directly -- no dropdown."""
     assert fm.view_mode == "list"
     line = _toolbar_line(fm)
-    assert "List" in line, f"the dropdown is labelled with the current view:\n{line}"
+    for letter in "ILCG":
+        assert f"[ {letter} ]" in line, f"view button {letter!r} missing:\n{line}"
 
-    _press_toolbar_button(fm, "List")
-
-    screen = fm.app.screen()
-    assert "as Gallery" in screen and "as Columns" in screen and "as Icons" in screen
-    checked = [l for l in screen.splitlines() if "\u2713" in l and "as List" in l]
-    assert checked, f"the active view must carry the check:\n{screen}"
-
-    x, y = find_row(fm, "as Gallery")
+    x, y = find_row(fm, "[ G ]")
     click(fm, x, y)
-
     assert fm.view_mode == "gallery"
-    assert "Gallery" in _toolbar_line(fm), "the button now names the new view"
+
+    x, y = find_row(fm, "[ C ]")
+    click(fm, x, y)
+    assert fm.view_mode == "columns"
+
+
+def test_the_view_buttons_light_the_current_mode_and_carry_tooltips(fm):
+    def wire():
+        node = chrome.toolbar_bar(fm, 0, fm.cursor, title_bar=True)
+        return node.build("x", {})["toolbar"]["buttons"]
+
+    for mode in ("icons", "list", "columns", "gallery"):
+        fm._set_view_mode(mode)
+        actions = {
+            b["Action"]["id"]: b["Action"] for b in wire() if isinstance(b, dict) and "Action" in b
+        }
+        for m in ("icons", "list", "columns", "gallery"):
+            button = actions[f"fm:tb:view:{m}"]
+            assert button["is_active"] is (m == mode)
+            assert button["tooltip"].startswith("as ")
+
+
+def test_with_nerd_fonts_the_toolbar_paints_codicon_glyphs_not_letters(fm):
+    assert chrome.toolbar_icon(fm, "list") == "L"
+    fm._nerd_fonts_enabled = True
+    assert chrome.toolbar_icon(fm, "list") == "\ueb17"
+    fm._nerd_fonts_enabled = False
+    fm.pixel_badges = True  # a native window bundles the codicon font
+    assert chrome.toolbar_icon(fm, "share") == "\ueb14"
 
 
 def test_the_toolbar_renders_in_list_columns_and_gallery(fm):
@@ -145,7 +169,7 @@ def test_the_share_menu_offers_copy_and_reveal(fm):
     click(fm, x, y)
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
 
-    _press_toolbar_button(fm, "Share")
+    _press_toolbar_button(fm, "[ S ]")
 
     screen = fm.app.screen()
     assert "Copy as Pathname" in screen and "Reveal" in screen, screen
@@ -184,16 +208,16 @@ def test_the_tag_button_needs_a_tag_reader_and_a_selection(sample_tree):
 
     reader = Reader()
     fm = FileManager(sample_tree, width=200, height=30, tag_reader=reader)
-    assert "Tag" in _toolbar_line(fm)
+    assert "[ T ]" in _toolbar_line(fm)
     x, y = find_row(fm, "readme.txt")
     click(fm, x, y)
 
-    _press_toolbar_button(fm, "Tag")
+    _press_toolbar_button(fm, "[ T ]")
 
     assert "Red" in fm.app.screen(), "the tag colours must be offered for the selected file"
 
     plain = FileManager(sample_tree, width=200, height=30, tag_reader=_NullTagReader())
-    assert "Tag \u25be" not in _toolbar_line(plain), "no tag button on a platform without tags"
+    assert "[ T ]" not in _toolbar_line(plain), "no tag button on a platform without tags"
 
 
 def test_a_narrow_pane_drops_the_optional_buttons_but_keeps_navigation(sample_tree):
@@ -201,7 +225,7 @@ def test_a_narrow_pane_drops_the_optional_buttons_but_keeps_navigation(sample_tr
 
     line = _toolbar_line(fm)
     assert "\u2039" in line and "Sort" in line and "Search" in line
-    assert "Share" not in line, "Share only shows in a wide pane"
+    assert "[ S ]" not in line, "Share only shows in a wide pane"
 
 
 def test_search_field_still_starts_a_search_and_goto_still_swaps_the_row(fm):
