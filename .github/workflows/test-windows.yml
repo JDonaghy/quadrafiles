@@ -37,10 +37,3 @@ jobs:
           python -c "import quadraui, quadrafiles.cli as c; print('quadraui', quadraui.__version__, 'native backend:', c._NATIVE_BACKEND)"
       - name: Black-box tests (headless TUI backend)
         run: python -m pytest -q -p no:cacheprovider --continue-on-collection-errors --tb=line
-      - name: Diagnose the known-open Windows failures (full output)
-        if: always()
-        run: |
-          python -m pytest -p no:cacheprovider -vv --tb=long \
-            "tests/test_list_tree.py::test_size_sort_reorders_within_the_expanded_level_only_and_keeps_folders_first" \
-            "tests/test_undo.py::test_undo_move_to_trash_shows_cant_undo_dialog_when_undo_not_supported" \
-            "tests/test_undo.py::test_redo_new_folder_shows_cant_redo_dialog_when_undo_not_supported" || true

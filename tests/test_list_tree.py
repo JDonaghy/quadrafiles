@@ -113,7 +113,13 @@ def test_size_sort_reorders_within_the_expanded_level_only_and_keeps_folders_fir
     fm.step(_key_event(DOWN_KEY))  # sub (folders sort first)
     fm.step(_key_event(RIGHT_KEY))  # expand it
 
-    fm.sort_col = 1  # Size
+    from quadrafiles.views.details import _visible_column_ids
+
+    # Column 0 is Name; the rest follow the (user-orderable) column order, so
+    # look Size up instead of assuming where it sits -- a fixed index was
+    # really sorting by Modified, which only passed because the files were
+    # created in size order.
+    fm.sort_col = 1 + _visible_column_ids(None, None).index("size")
     fm.sort_reverse = False
 
     # "big.txt" is also a substring of "zzz_top_big.txt" -- split each
