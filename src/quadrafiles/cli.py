@@ -302,8 +302,36 @@ def _run_native(fm: FileManager, choosedir: str | None) -> int | None:
     return 0
 
 
+_USAGE = """\
+usage: quadrafiles [PATH] [options]
+
+A Finder-style file manager: a native window when this install has one, else
+the terminal. PATH is the folder to open (default: your home folder).
+
+  --tui                      force the terminal UI
+  --native                   force a native window (error if unavailable)
+  --nerd-fonts / --no-nerd-fonts
+                             glyph icons in the terminal (auto-detected)
+  --choosedir FILE           write the final folder to FILE on exit
+  --install-desktop-entry    Linux: install the launcher entry and icon
+  --uninstall-desktop-entry  Linux: remove them again
+  --dump                     print the descriptor tree and exit
+  --headless                 debugging: run headless and print the screen
+  --version                  print the version and exit
+  -h, --help                 show this help and exit
+"""
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "-h" in argv or "--help" in argv:
+        sys.stdout.write(_USAGE)
+        return 0
+    if "--version" in argv:
+        from . import __version__
+
+        sys.stdout.write(f"quadrafiles {__version__}\n")
+        return 0
     choosedir, argv = _pop_value_flag(argv, "--choosedir")
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}

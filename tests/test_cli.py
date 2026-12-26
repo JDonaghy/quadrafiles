@@ -204,3 +204,13 @@ def test_native_unavailable_message_recommends_installing_gtk_on_the_wheel_targe
     assert "apt install libgtk-4-1" in msg
     assert "dnf install gtk4" in msg
     assert "MATURIN_PEP517_ARGS" not in msg
+
+
+def test_help_and_version_print_and_exit_without_starting_the_app(capsys):
+    from quadrafiles import __version__, cli
+
+    assert cli.main(["--help"]) == 0
+    assert "usage: quadrafiles" in capsys.readouterr().out
+    assert cli.main(["-h"]) == 0
+    assert cli.main(["--version"]) == 0
+    assert __version__ in capsys.readouterr().out

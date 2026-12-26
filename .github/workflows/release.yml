@@ -79,7 +79,7 @@ jobs:
         run: |
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install --quiet dist/*.whl
-          /tmp/smoke/bin/quadrafiles --help >/dev/null
+          /tmp/smoke/bin/quadrafiles --version
           /tmp/smoke/bin/python - <<'PY'
           import importlib.resources as r
           assert r.files("quadrafiles").joinpath("assets/quadrafiles.svg").is_file(), "icon missing from wheel"
