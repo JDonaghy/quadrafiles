@@ -6396,6 +6396,8 @@ if __name__ == "__main__":
         )  # #265: keep in sync with cli.py's own entry
         fm.native_icons = os_icons_enabled()
         fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")
+        if fm.pixel_badges:
+            details.use_native_column_weights()  # Finder-like Name/Kind widths
         fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
         try:

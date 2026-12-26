@@ -293,3 +293,18 @@ def crumb_address_bar(fm: FileManager) -> FileManager:
     fm.address_style = "crumbs"
     fm.step({"MouseMoved": {"position": {"x": 0.0, "y": 0.0}, "buttons": {}}})
     return fm
+
+
+@pytest.fixture(autouse=True)
+def _restore_column_weights():
+    """`details.use_native_column_weights()` switches process-wide state (a
+    test that drives `cli.main(["--native"])` triggers it); put the TUI
+    weights back so it can't leak into later tests in the same process."""
+    from quadrafiles.views import details
+
+    saved = (details._NAME_COLUMN_FLEX_WEIGHT, dict(details._COLUMN_SPECS), details._FIXED_COLUMN_FLEX_WEIGHTS)
+    yield
+    details._NAME_COLUMN_FLEX_WEIGHT = saved[0]
+    details._COLUMN_SPECS.clear()
+    details._COLUMN_SPECS.update(saved[1])
+    details._FIXED_COLUMN_FLEX_WEIGHTS = saved[2]

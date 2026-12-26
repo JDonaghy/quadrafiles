@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 import mimetypes
 import sys
+import dataclasses
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -1413,6 +1414,26 @@ _FIXED_COLUMN_FLEX_WEIGHTS = (
     _COLUMN_SPECS["kind"].flex,
 )
 _MODIFIED_COLUMN_INDEX = 2
+
+# Native (pixel) window: Name gets the lion's share and Kind enough for
+# "Apple Diskimage Document", Finder-style; the TUI weights above are tuned
+# for a character grid and stay as they are.
+_NATIVE_COLUMN_WEIGHTS = {"name": 2.8, "size": 0.8, "modified": 1.1, "kind": 2.2}
+
+
+def use_native_column_weights() -> None:
+    """Switch the process to the native weights. Called once, right before
+    `run_native`, so every width computation (`_column_defs` and the
+    `_modified_column_width_cells` budget alike) agrees; never called by the
+    TUI or the headless test harness."""
+    global _NAME_COLUMN_FLEX_WEIGHT, _FIXED_COLUMN_FLEX_WEIGHTS
+    _NAME_COLUMN_FLEX_WEIGHT = _NATIVE_COLUMN_WEIGHTS["name"]
+    for col_id in ("size", "modified", "kind"):
+        _COLUMN_SPECS[col_id] = dataclasses.replace(_COLUMN_SPECS[col_id], flex=_NATIVE_COLUMN_WEIGHTS[col_id])
+    _FIXED_COLUMN_FLEX_WEIGHTS = (
+        _NAME_COLUMN_FLEX_WEIGHT,
+        *(_COLUMN_SPECS[c].flex for c in ("size", "modified", "kind")),
+    )
 
 
 def _modified_column_width_cells(
