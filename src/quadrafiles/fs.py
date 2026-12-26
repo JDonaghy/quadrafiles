@@ -233,7 +233,19 @@ def _entry_is_dir(path: Path) -> bool:
     on-disk kind regardless of how the model displays it (`_copy_entry_
     to`'s own `shutil.copytree`-vs-`shutil.copy2` choice, which still
     has to walk a package's own directory tree to copy it)."""
-    return path.is_dir() and not _is_package_path(path)
+    return _safe_is_dir(path) and not _is_package_path(path)
+
+
+def _safe_is_dir(path: Path) -> bool:
+    """`Path.is_dir()` that treats an entry it cannot `stat()` as not a
+    directory. Python only swallows "doesn't exist"-style errors there, so a
+    permission-denied entry (e.g. `/mnt/c/DumpStack.log.tmp` on WSL, system
+    files on a Windows drive) used to raise and take the whole listing --
+    and the app -- down with it."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
 
 
 # Absolute, so a `mdls` shadowed earlier on `$PATH` (a Homebrew/pip
@@ -581,7 +593,7 @@ def load_children(node: Node, *, show_hidden: bool = False) -> None:
         hidden = _is_hidden(child.name, child, nautilus_hidden)
         if hidden and not show_hidden:
             continue
-        is_real_dir = child.is_dir()
+        is_real_dir = _safe_is_dir(child)
         kids.append(
             Node(
                 name=child.name,
