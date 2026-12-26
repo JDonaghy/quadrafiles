@@ -1042,11 +1042,11 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
                 "exclusive": False,
                 "items": [
                     {"Action": {"id": ADDR_BACK_ACTION, "label": "‹", "enabled": can_back, "tooltip": "Back"}},
-                    {"Action": {"id": ADDR_FORWARD_ACTION, "label": "›", "enabled": can_forward, "tooltip": "Forward"}},
+                    {"Action": {"id": ADDR_FORWARD_ACTION, "label": "   ›   " if title_bar else "›", "enabled": can_forward, "tooltip": "Forward"}},
                 ],
             }
         },
-        {"Label": {"text": f" {fm._folder_label(folder)}", "fg": fm._status_fg}},
+        {"Label": {"text": f"   {fm._folder_label(folder)}" if title_bar else f" {fm._folder_label(folder)}", "fg": fm._status_fg}},
         "Spacer",
     ]
     if pane_cells >= TOOLBAR_VIEW_CELLS:

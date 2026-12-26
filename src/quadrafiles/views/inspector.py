@@ -70,12 +70,14 @@ def shown(fm) -> bool:
     """Whether the gallery's inspector is the detail split's second pane
     right now: Gallery view, not displaced by Get Info, switched on and wide
     enough."""
-    return (
-        fm.view_mode == "gallery"
-        and not fm.info_panel_open
-        and fm.gallery_inspector_visible
-        and fits(fm)
-    )
+    if fm.info_panel_open or not fm.gallery_inspector_visible or not fits(fm):
+        return False
+    if fm.view_mode == "gallery":
+        return True
+    # Finder's Columns view ends in a preview column for the selected file;
+    # on a native window that is this inspector (the TUI keeps the plain
+    # side preview, which its own tests and users rely on).
+    return fm.view_mode == "columns" and fm.pixel_badges and fm.selected_file is not None
 
 
 def _width_chars(fm) -> int:

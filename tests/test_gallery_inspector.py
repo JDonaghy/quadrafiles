@@ -268,3 +268,22 @@ def test_clicking_markup_opens_the_default_app_elsewhere(tmp_path, monkeypatch):
 
     assert fm.actions.opened == [str(tmp_path / "pic.png")]
     assert fm.actions.opened_with == []
+
+
+def test_columns_view_ends_in_the_inspector_for_a_selected_file_on_a_native_window(sample_tree):
+    """Finder's Columns view ends in a preview column for the selected file; a
+    native window (`pixel_badges`) shows the inspector there. The TUI keeps its
+    plain side preview, and nothing selected means no extra column."""
+    fm = FileManager(sample_tree, width=160, height=34)
+    fm.view_mode = "columns"
+    fm.pixel_badges = True
+    fm.app.step()
+    assert not inspector.shown(fm)  # nothing selected yet
+    fm._select_detail(fm._row_id(next(c for c in fm.cursor.children if not c.is_dir)))
+    fm.app.step()
+    assert inspector.shown(fm)
+    assert "Information" in fm.app.screen()
+
+    fm.pixel_badges = False
+    fm.app.step()
+    assert not inspector.shown(fm)

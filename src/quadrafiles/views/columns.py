@@ -46,6 +46,7 @@ COLUMNS_SCROLL_ID = "fm:columns_scroll"
 # viewport, wide enough a typical name doesn't truncate immediately.
 _COLUMN_WIDTH_FRACTION = 1.0 / 3.0
 _MIN_COLUMN_WIDTH_CELLS = 18.0
+_NATIVE_MIN_COLUMN_WIDTH_CELLS = 26.0  # x the nominal 8px cell = 208px
 
 
 def _column_chain(fm) -> list[Node]:
@@ -118,7 +119,10 @@ def _column_width_cells(fm) -> float:
     """Width (character cells on the TUI; the backend's native unit --
     pixels -- elsewhere, same convention `details._grid_pane_width_cells`
     documents) of one column's own `Fixed` pane."""
-    return max(_MIN_COLUMN_WIDTH_CELLS, details._grid_pane_width_cells(fm) * _COLUMN_WIDTH_FRACTION)
+    # Finder's columns are ~200pt wide whatever the window: on native (stale
+    # viewport, see quadraui#3717) the fractional width came out far narrower.
+    minimum = _NATIVE_MIN_COLUMN_WIDTH_CELLS if fm.pixel_badges else _MIN_COLUMN_WIDTH_CELLS
+    return max(minimum, details._grid_pane_width_cells(fm) * _COLUMN_WIDTH_FRACTION)
 
 
 def _fixed_col_width_px(value_cells: float, char_width: float) -> int:
