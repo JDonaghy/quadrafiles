@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>quadrafiles</title>
+  <!-- folder back panel with tab -->
+  <path d="M96 290a56 56 0 0 1 56-56h226a56 56 0 0 1 40 17l54 56h340a56 56 0 0 1 56 56v416a56 56 0 0 1-56 56H152a56 56 0 0 1-56-56z" fill="#2457b8"/>
+  <!-- front panel -->
+  <path d="M64 440a56 56 0 0 1 56-56h784a56 56 0 0 1 56 56v400a56 56 0 0 1-56 56H120a56 56 0 0 1-56-56z" fill="#4a8cf0"/>
+  <path d="M64 440a56 56 0 0 1 56-56h784a56 56 0 0 1 56 56v40H64z" fill="#6aa5f8"/>
+  <!-- Q badge: ~1/3 of the icon, bold glyph so it stays legible at 32px -->
+  <circle cx="790" cy="270" r="190" fill="#ffffff"/>
+  <circle cx="790" cy="270" r="168" fill="#0f2a5e"/>
+  <circle cx="782" cy="262" r="80" fill="none" stroke="#ffffff" stroke-width="50"/>
+  <path d="M822 302L872 352" stroke="#ffffff" stroke-width="58" stroke-linecap="butt" fill="none"/>
+</svg>

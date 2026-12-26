@@ -33,10 +33,112 @@ def test_native_with_no_built_in_backend_prints_the_rebuild_hint(sample_tree, mo
 
     err = capsys.readouterr().err
     assert "terminal-only" in err
-    assert f'MATURIN_PEP517_ARGS="--features {cli._NATIVE_FEATURE}"' in err
-    assert "--no-cache-dir" in err
-    assert "quadraui.git@" in err
+    assert f"--features {cli._NATIVE_FEATURE}" in err
+    assert "@<pin>" not in err
+    assert "git+" not in err
     assert "--tui" in err
+
+
+def test_the_macos_hint_mentions_the_missing_wheel(sample_tree, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", None)
+    monkeypatch.setattr(cli, "_linux_wheel_ships_gtk", lambda: False)
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    assert "3849" in cli._native_unavailable_message()
+
+
+def test_the_wheel_target_check_accepts_aarch64(monkeypatch):
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(cli.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    assert cli._linux_wheel_ships_gtk()
+    monkeypatch.setattr(cli.platform, "libc_ver", lambda: ("glibc", "2.35"))
+    assert not cli._linux_wheel_ships_gtk()
+
+
+def _spy_modes(monkeypatch):
+    calls = []
+    monkeypatch.setattr(quadraui.QuiApp, "run_tui", lambda self, *a, **k: calls.append("tui"))
+    monkeypatch.setattr(quadraui.QuiApp, "run_native", lambda self, *a, **k: calls.append(("native", k)))
+    return calls
+
+
+def test_bare_invocation_opens_the_terminal_ui_without_a_native_backend(sample_tree, monkeypatch):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", None)
+    calls = _spy_modes(monkeypatch)
+    assert cli.main([str(sample_tree)]) == 0
+    assert calls == ["tui"]
+
+
+def test_bare_invocation_opens_a_native_window_when_the_backend_exists(sample_tree, monkeypatch):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "win")
+    calls = _spy_modes(monkeypatch)
+    assert cli.main([str(sample_tree)]) == 0
+    assert [c[0] for c in calls] == ["native"]
+    assert "app_id" not in calls[0][1]  # only passed on gtk
+
+
+def test_bare_invocation_falls_back_to_the_terminal_when_native_cannot_run(sample_tree, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "gtk")
+    calls = []
+
+    def _unsupported(self, *a, **k):
+        raise quadraui.UnsupportedError("no GTK 4.10+ runtime")
+
+    monkeypatch.setattr(quadraui.QuiApp, "run_native", _unsupported)
+    monkeypatch.setattr(quadraui.QuiApp, "run_tui", lambda self, *a, **k: calls.append("tui"))
+    assert cli.main([str(sample_tree)]) == 0
+    assert calls == ["tui"]
+    assert "falling back" in capsys.readouterr().err
+
+
+def test_headless_flag_keeps_the_debug_run(sample_tree, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "gtk")
+    calls = _spy_modes(monkeypatch)
+    assert cli.main([str(sample_tree), "--headless"]) == 0
+    assert calls == []
+    assert "folder=" in capsys.readouterr().out
+
+
+def test_gtk_native_passes_app_id_and_icon_name_when_supported(sample_tree, monkeypatch):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "gtk")
+    monkeypatch.setattr(cli, "_gtk_tray_watcher_reachable", lambda: False)
+    calls = _spy_modes(monkeypatch)
+    monkeypatch.setattr(cli, "_supports_kwarg", lambda f, name: name in ("app_id", "icon_name"))
+    assert cli.main([str(sample_tree), "--native"]) == 0
+    kwargs = calls[0][1]
+    assert kwargs["app_id"] == cli.APP_ID and kwargs["icon_name"] == cli.ICON_NAME
+
+
+def test_gtk_native_skips_identity_kwargs_the_build_lacks(sample_tree, monkeypatch):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", "gtk")
+    monkeypatch.setattr(cli, "_gtk_tray_watcher_reachable", lambda: False)
+    calls = _spy_modes(monkeypatch)
+    monkeypatch.setattr(cli, "_supports_kwarg", lambda f, name: False)
+    assert cli.main([str(sample_tree), "--native"]) == 0
+    assert "app_id" not in calls[0][1] and "icon_name" not in calls[0][1]
+
+
+def test_install_and_uninstall_desktop_entry(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert cli.main(["--install-desktop-entry"]) == 0
+    desktop = tmp_path / "applications" / f"{cli.APP_ID}.desktop"
+    text = desktop.read_text()
+    assert "Exec=" in text and "Icon=quadrafiles" in text
+    assert f"StartupWMClass={cli.APP_ID}" in text
+    assert (tmp_path / "icons/hicolor/scalable/apps/quadrafiles.svg").read_text().lstrip().startswith("<")
+    assert (tmp_path / "icons/hicolor/256x256/apps/quadrafiles.png").stat().st_size > 0
+    assert cli.main(["--uninstall-desktop-entry"]) == 0
+    assert not desktop.exists()
+    assert not (tmp_path / "icons/hicolor/scalable/apps/quadrafiles.svg").exists()
+
+
+def test_desktop_entry_refuses_politely_off_linux(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert cli.main(["--install-desktop-entry"]) == 2
+    assert "only supported on Linux" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_native_with_backend_built_but_unsupported_at_runtime_exits_cleanly(sample_tree, monkeypatch, capsys):

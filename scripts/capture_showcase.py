@@ -50,6 +50,7 @@ _ensure_importable()
 from quadraui.testing import Harness, harness  # noqa: E402
 
 from quadrafiles.app import FileManager  # noqa: E402
+from quadrafiles.places import Place, PlaceSection  # noqa: E402
 
 # --- the fixed demo folder --------------------------------------------------
 #
@@ -96,6 +97,22 @@ DEMO_NAMES = (
 )
 
 
+def _demo_sections(root: Path) -> list[PlaceSection]:
+    """A fixed, machine-independent sidebar (the real one lists this
+    machine's own places) pointing at the demo folder's own subfolders."""
+    return [
+        PlaceSection(
+            "Favorites",
+            (
+                Place("Demo", root, "folder"),
+                Place("Documents", root / "Documents", "folder"),
+                Place("Downloads", root / "Downloads", "folder"),
+                Place("Photos", root / "Photos", "folder"),
+            ),
+        )
+    ]
+
+
 # --- driving the app headlessly ---------------------------------------------
 
 _NO_MODS = {"shift": False, "ctrl": False, "alt": False, "cmd": False}
@@ -125,9 +142,33 @@ def _browse(fm: FileManager, h: Harness) -> None:
     """Step 1: the plain listing, nothing done yet."""
 
 
+def _icons(fm: FileManager, h: Harness) -> None:
+    """Icons view (View > as Icons / Cmd-or-Ctrl+1): a grid of per-type tiles."""
+    fm._set_view_mode("icons")
+    fm.app.step()
+
+
+def _list_view(fm: FileManager, h: Harness) -> None:
+    """List view (Cmd-or-Ctrl+2): the sortable Name/Modified/Size/Kind table."""
+    fm._set_view_mode("list")
+    fm.app.step()
+
+
+def _columns(fm: FileManager, h: Harness) -> None:
+    """Columns view (Cmd-or-Ctrl+3): Finder's cascading column browser, with
+    a file selected so the inspector column has something to show."""
+    fm._set_view_mode("columns")
+    report = next(c for c in fm._visible_children(fm.cursor) if c.name == "Report.pdf")
+    fm._set_selected_file(report)
+    fm.app.step()
+
+
 def _multi_select(fm: FileManager, h: Harness) -> None:
-    """Step 2: a shift-click range selection -- Finder's own "select a
-    range" gesture."""
+    """A shift-click range selection -- Finder's own "select a range"
+    gesture -- in the List view."""
+    fm.sidebar_visible = True
+    fm._set_view_mode("list")
+    fm.app.step()
     _pointer(h, "Notes.txt")
     _pointer(h, "Todo.txt", shift=True)
 
@@ -167,6 +208,7 @@ def _gallery(fm: FileManager, h: Harness) -> None:
     icon tiles with the selected one highlighted, and the inspector pane
     with the file's information."""
     fm.preview_visible = False
+    fm.sidebar_visible = False  # the inspector needs the width at 120 columns
     fm._set_view_mode("gallery")
     report = next(c for c in fm._visible_children(fm.cursor) if c.name == "Report.pdf")
     fm._set_selected_file(report)
@@ -180,12 +222,15 @@ class Step:
 
 
 TOUR: tuple[Step, ...] = (
-    Step("browse", _browse),
+    Step("browse", _browse),  # the default view (List)
+    Step("icons", _icons),
+    Step("list", _list_view),
+    Step("columns", _columns),
+    Step("gallery", _gallery),  # Gallery + the inspector pane
     Step("multi-select", _multi_select),
     Step("context-menu", _context_menu),
     Step("path-bar", _path_bar),
     Step("quick-look", _quick_look),
-    Step("gallery", _gallery),
 )
 
 
@@ -250,7 +295,7 @@ def frame_to_svg(qui, cell_w: float = _CELL_W, cell_h: float = _CELL_H) -> str:
 # --- the tour's own entry point ----------------------------------------------
 
 
-def run_tour(out_dir: Path, *, width: int = 100, height: int = 26) -> list[Path]:
+def run_tour(out_dir: Path, *, width: int = 120, height: int = 34) -> list[Path]:
     """Builds the demo folder in its own tmp dir, drives `TOUR` against it,
     and writes `out_dir/<step.name>.svg` for each step. Returns the written
     paths, in tour order."""
@@ -275,13 +320,17 @@ def run_tour(out_dir: Path, *, width: int = 100, height: int = 26) -> list[Path]
             demo_dir,
             width=width,
             height=height,
-            sections=[],
+            sections=_demo_sections(demo_dir),
             settings_path=tmp_parent / "settings.json",
         )
         h = harness(fm.app)
         try:
             for step in TOUR:
                 step.action(fm, h)
+                # Layout-dependent views (icon grid, filmstrip) size themselves
+                # from the previous frame; settle before capturing.
+                for _ in range(3):
+                    fm.app.step()
                 svg_path = out_dir / f"{step.name}.svg"
                 svg_path.write_text(frame_to_svg(fm.app.qui))
                 written.append(svg_path)
@@ -295,8 +344,8 @@ def run_tour(out_dir: Path, *, width: int = 100, height: int = 26) -> list[Path]
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="directory to write the tour's SVGs into")
-    parser.add_argument("--width", type=int, default=100, help="viewport width, in cells")
-    parser.add_argument("--height", type=int, default=26, help="viewport height, in cells")
+    parser.add_argument("--width", type=int, default=120, help="viewport width, in cells")
+    parser.add_argument("--height", type=int, default=34, help="viewport height, in cells")
     args = parser.parse_args()
 
     written = run_tour(args.out, width=args.width, height=args.height)

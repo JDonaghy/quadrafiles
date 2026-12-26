@@ -962,6 +962,14 @@ TOOLBAR_MORE_ID = "fm:tb:more"
 # room for Back/Forward and the folder title.
 TOOLBAR_VIEW_CELLS = 52
 TOOLBAR_FULL_CELLS = 64
+# TUI cell budget (see `toolbar_bar`): the search field + row padding beside
+# the strip, the always-present Back/Forward + Sort, the title's bounds, and
+# the four view icons.
+_TOOLBAR_TUI_RESERVED = 12
+_TOOLBAR_TUI_NAV_SORT_CELLS = 25
+_TOOLBAR_TUI_TITLE_MIN = 4
+_TOOLBAR_TUI_TITLE_MAX = 24
+_TOOLBAR_TUI_VIEW_CELLS = 24
 
 # Blank space between adjacent toolbar buttons, in nominal wire pixels (the
 # gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
@@ -1063,6 +1071,41 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # The unified strip spans the window (less the search field), not
         # the listing pane.
         pane_cells = fm._viewport_width / max(1.0, fm._char_width) - 24
+    # TUI only (the native layouts keep the `pane_cells` thresholds above,
+    # unchanged): a cell budget for the strip, spent in priority order --
+    # Back/Forward + Sort always, then the (ellipsised) folder title, the
+    # four view icons, Tag/Share, "...".
+    tui_budget = not fm.pixel_badges and not title_bar
+    title_text = fm._folder_label(folder)
+    show_title = True
+    show_view = pane_cells >= TOOLBAR_VIEW_CELLS
+    show_extras = pane_cells >= TOOLBAR_FULL_CELLS
+    show_more = True
+    if tui_budget:
+        remaining = int(pane_cells) - _TOOLBAR_TUI_RESERVED - _TOOLBAR_TUI_NAV_SORT_CELLS
+        want = min(len(title_text) + 1, _TOOLBAR_TUI_TITLE_MAX)
+        show_title = remaining >= _TOOLBAR_TUI_TITLE_MIN
+        room = 0
+        if show_title:
+            # The title is guaranteed a short ellipsised stub; the view
+            # icons are funded next, and the title then grows into what
+            # is left.
+            room = min(want, _TOOLBAR_TUI_TITLE_MIN)
+            remaining -= room + 1
+        show_view = remaining >= _TOOLBAR_TUI_VIEW_CELLS
+        if show_view:
+            remaining -= _TOOLBAR_TUI_VIEW_CELLS
+        if show_title:
+            grow = min(want - room, max(0, remaining - 6 * 3))
+            room += grow
+            remaining -= grow
+            if len(title_text) + 1 > room:
+                title_text = title_text[: max(1, room - 2)].rstrip() + "…"
+        n_extra = (1 if fm._tags_supported else 0) + 1
+        show_extras = remaining >= 6 * n_extra
+        if show_extras:
+            remaining -= 6 * n_extra
+        show_more = remaining >= 7
     buttons: list = [
         # Clear of the traffic lights: the engine's carve ends exactly at
         # them, and a leaf's own padding is not applied inside it.
@@ -1077,7 +1120,11 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
                 ],
             }
         },
-        {"Label": {"text": f"   {fm._folder_label(folder)}" if title_bar else f" {fm._folder_label(folder)}", "fg": fm._status_fg}},
+        *(
+            [{"Label": {"text": f"   {fm._folder_label(folder)}" if title_bar else f" {title_text}", "fg": fm._status_fg}}]
+            if show_title
+            else []
+        ),
         "Spacer",
     ]
     def icon_button(button_id: str, key: str, tooltip: str, *, active: bool | None = None) -> dict:
@@ -1086,18 +1133,19 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
             action["is_active"] = active
         return {"Action": action}
 
-    if pane_cells >= TOOLBAR_VIEW_CELLS:
+    if show_view:
         # Finder's view switcher: one segmented control, the current view lit.
         for mode in _VIEW_MODES:
             buttons.append(
                 icon_button(f"{_TOOLBAR_VIEW_PREFIX}{mode}", mode, _VIEW_MODE_TOOLTIPS[mode], active=fm.view_mode == mode)
             )
     buttons.append(menu_button(TOOLBAR_SORT_ID, "Sort"))
-    if pane_cells >= TOOLBAR_FULL_CELLS:
+    if show_extras:
         if fm._tags_supported:
             buttons.append(icon_button(TOOLBAR_TAG_ID, "tag", "Tag"))
         buttons.append(icon_button(TOOLBAR_SHARE_ID, "share", "Share"))
-    buttons.append(menu_button(TOOLBAR_MORE_ID, "…"))
+    if show_more:
+        buttons.append(menu_button(TOOLBAR_MORE_ID, "…"))
     strip = ToolbarStrip(
         buttons,
         id=f"fm:addr:{index}:toolbar",

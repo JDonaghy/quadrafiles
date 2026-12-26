@@ -34,11 +34,13 @@ get filed.
 ## quadraui dependency
 
 quadraui-py is on PyPI as `quadraui`, pinned exactly in `pyproject.toml`
-(currently `0.11.0` — check `pyproject.toml` itself for the live value, this
-note goes stale faster than that file does). Prebuilt wheels install in
-seconds — no Rust toolchain. Bump the pin to pick up new quadraui features.
-The Linux wheel is TUI-only, so `run_native` is macOS/Windows-only in
-practice.
+(check `pyproject.toml` for the live value; this note does not repeat it).
+Prebuilt wheels install in seconds, no Rust toolchain. Bump the pin
+deliberately and run the full suite. Windows and Linux (x86_64/aarch64,
+glibc 2.39+, needs a GTK 4.10+ runtime) wheels carry the native backend;
+macOS native needs a source build until quadraui#3849 ships a wheel.
+Bare `quadrafiles` opens native when available, else the TUI; `--headless`
+is the old debug run.
 
 ## Testing — black-box is the acceptance bar
 
@@ -48,7 +50,7 @@ practice.
 `tests/conftest.py`); add tests incrementally, one or a few per behavior change. Keep the
 core smoke set (`tests/test_smoke.py`) green.
 
-- Run scoped to your change: `pytest tests/test_<area>.py`. The full suite is fast.
+- Run scoped to your change: `pytest tests/test_<area>.py`. The full suite takes ~7 minutes, so run it sharded (e.g. split test files across parallel pytest processes).
 - **Native-backend behavior is verified manually, not in CI.** Window title / dirty-dot /
   tray, native file dialogs, and the OS-level effects of `open_path`/`reveal`/`move_to_trash`
   can't be asserted headless — wire them + a headless caps/no-op assertion, and note the

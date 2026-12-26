@@ -22,7 +22,7 @@ def _run_cli(out_dir: Path) -> subprocess.CompletedProcess:
         [sys.executable, str(SCRIPT), "--out", str(out_dir)],
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=300,
     )
 
 
@@ -82,7 +82,7 @@ def test_tour_neither_reads_nor_writes_the_real_settings_file(tmp_path):
             [sys.executable, str(SCRIPT), "--out", str(out_dir)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=300,
             env=env,
         )
         assert result.returncode == 0, result.stderr

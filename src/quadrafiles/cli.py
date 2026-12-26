@@ -1,5 +1,10 @@
-"""Console entry point: `quadrafiles [PATH] [--tui|--native|--dump|--reload]
-[--nerd-fonts|--no-nerd-fonts]`.
+"""Console entry point: `quadrafiles [PATH] [--tui|--native|--dump|--headless|
+--reload] [--nerd-fonts|--no-nerd-fonts]`, plus `--install-desktop-entry` /
+`--uninstall-desktop-entry` (Linux).
+
+With no mode flag the app opens a native window when this quadraui build has
+a native backend, else runs in the terminal. `--headless` is the old debug
+run (scripted keys, prints the final screen).
 
 The only platform-specific line is the `run_*` call — the same `FileManager`
 descriptor code drives every backend.
@@ -7,9 +12,11 @@ descriptor code drives every backend.
 
 from __future__ import annotations
 
+import inspect
+import os
 import platform
+import shutil
 import sys
-from importlib import metadata
 from pathlib import Path
 
 from quadraui import UnsupportedError
@@ -30,13 +37,12 @@ _NATIVE_FEATURE = {"darwin": "macos", "win32": "win"}.get(sys.platform, "gtk")
 
 
 def _linux_wheel_ships_gtk() -> bool:
-    """Whether this host matches the manylinux target quadraui's PyPI wheel
-    always ships the `gtk` feature for (quadraui#3081): x86_64, glibc 2.39+.
-    `run_native` existing (`hasattr`) says nothing on that target -- the
-    method is always present -- so a build genuinely missing the feature
-    there (e.g. an unfeatured source build) still needs a *different* fix
-    than everywhere else: install the GTK 4 runtime, not rebuild."""
-    if sys.platform != "linux" or platform.machine() not in ("x86_64", "AMD64"):
+    """Whether this host matches the manylinux target quadraui's PyPI wheels
+    ship the `gtk` feature for (quadraui#3081): x86_64 or aarch64, glibc
+    2.39+. `run_native` existing says nothing on that target -- the method is
+    always present -- so a missing GTK feature there means the GTK 4 *runtime*
+    is absent, not that a rebuild is needed."""
+    if sys.platform != "linux" or platform.machine() not in ("x86_64", "AMD64", "aarch64", "arm64"):
         return False
     libc, version = platform.libc_ver()
     if libc != "glibc" or not version:
@@ -48,27 +54,8 @@ def _linux_wheel_ships_gtk() -> bool:
     return (major, minor) >= (2, 39)
 
 
-def _quadraui_requirement() -> str:
-    """The pinned `quadraui @ git+...` requirement this install was built
-    from, so the rebuild hint names the exact commit."""
-    try:
-        for req in metadata.requires("quadrafiles") or []:
-            if "@" in req and req.split("@", 1)[0].strip() == "quadraui":
-                return req.split(";")[0].strip()
-    except metadata.PackageNotFoundError:
-        pass
-    return "quadraui @ git+https://github.com/JDonaghy/quadraui.git@<pin>#subdirectory=quadraui-py"
-
-
 def _native_unavailable_message() -> str:
-    """`--native` with no native backend built into this install
-    (`_NATIVE_BACKEND is None`). On x86_64 Linux with glibc 2.39+ the
-    published wheel always ships the `gtk` feature (quadraui#3081), so
-    landing here on that target means the GTK 4 *runtime* itself is
-    missing, not the feature -- the fix is installing it, not a rebuild.
-    Everywhere else (other architectures, older glibc, or a source build
-    with no matching Cargo feature passed to maturin) a rebuild is the
-    only way to get the feature compiled in at all."""
+    """No native backend built into this install (`_NATIVE_BACKEND is None`)."""
     if _linux_wheel_ships_gtk():
         return (
             "quadrafiles: --native needs GTK 4 installed on this machine; "
@@ -79,14 +66,136 @@ def _native_unavailable_message() -> str:
             "    sudo dnf install gtk4          # Fedora\n\n"
             "or run in the terminal with --tui.\n"
         )
+    if sys.platform == "darwin":
+        why = (
+            "no macOS wheel with the native backend is published yet "
+            "(JDonaghy/quadraui#3849), so the native window needs a quadraui "
+            "source build with the `macos` feature."
+        )
+    elif sys.platform == "win32":
+        why = "this quadraui build has no `win` native backend; build quadraui from source with the `win` feature."
+    elif sys.platform == "linux":
+        why = (
+            "the Linux GTK wheels need glibc 2.39+ on x86_64/aarch64 and a "
+            "GTK 4.10+ runtime; on other systems build quadraui from source "
+            "with the `gtk` feature."
+        )
+    else:
+        why = f"build quadraui from source with the `{_NATIVE_FEATURE}` feature."
     return (
         "quadrafiles: --native needs quadraui built with a native backend, "
         "but the installed build is terminal-only.\n"
-        "Rebuild it with the native feature for this platform:\n\n"
-        f'    MATURIN_PEP517_ARGS="--features {_NATIVE_FEATURE}" pip install '
-        f'--force-reinstall --no-deps --no-cache-dir "{_quadraui_requirement()}"\n\n'
-        "or run in the terminal with --tui.\n"
+        f"{why}\n"
+        "Source builds: see https://github.com/JDonaghy/quadraui "
+        f"(maturin, `--features {_NATIVE_FEATURE}`).\n"
+        "Or run in the terminal with --tui.\n"
     )
+
+
+# --- app identity / desktop integration -------------------------------------
+
+APP_ID = "io.github.jdonaghy.quadrafiles"  # GApplication id == .desktop name == StartupWMClass
+ICON_NAME = "quadrafiles"
+_ICON_SIZES = (16, 32, 48, 64, 128, 256, 512)
+
+
+def _supports_kwarg(func, name: str) -> bool:
+    """Whether `func` (a PyO3 method) accepts keyword `name`, read from its
+    `__text_signature__`; False when it can't be inspected."""
+    sig = getattr(func, "__text_signature__", None)
+    if not sig:
+        try:
+            return name in inspect.signature(func).parameters
+        except (TypeError, ValueError):
+            return False
+    return name in sig
+
+
+def _native_identity_kwargs(run_native) -> dict:
+    """`app_id`/`icon_name` for the GTK window (taskbar icon + .desktop
+    matching), only on a gtk build whose `run_native` takes them. macOS and
+    Windows ignore both, so they are not passed there."""
+    if _NATIVE_BACKEND != "gtk":
+        return {}
+    kwargs = {}
+    if _supports_kwarg(run_native, "app_id"):
+        kwargs["app_id"] = APP_ID
+    if _supports_kwarg(run_native, "icon_name"):
+        kwargs["icon_name"] = ICON_NAME
+    return kwargs
+
+
+def _data_home() -> Path:
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return Path(xdg) if xdg else Path.home() / ".local" / "share"
+
+
+def _desktop_entry_text() -> str:
+    exe = shutil.which("quadrafiles") or f"{sys.executable} -m quadrafiles"
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Quadrafiles\n"
+        "GenericName=File Manager\n"
+        "Comment=A Finder-style file manager built on quadraui\n"
+        f"Exec={exe} %f\n"
+        f"Icon={ICON_NAME}\n"
+        "Terminal=false\n"
+        "Categories=System;FileTools;FileManager;\n"
+        "MimeType=inode/directory;\n"
+        f"StartupWMClass={APP_ID}\n"
+    )
+
+
+def _desktop_paths(data: Path) -> list[Path]:
+    paths = [data / "applications" / f"{APP_ID}.desktop"]
+    paths += [data / "icons" / "hicolor" / f"{n}x{n}" / "apps" / f"{ICON_NAME}.png" for n in _ICON_SIZES]
+    paths.append(data / "icons" / "hicolor" / "scalable" / "apps" / f"{ICON_NAME}.svg")
+    return paths
+
+
+def install_desktop_entry(data_home: Path | None = None) -> int:
+    """Linux: install the icon set and a .desktop file under the XDG data dir."""
+    if sys.platform != "linux":
+        sys.stderr.write("quadrafiles: --install-desktop-entry is only supported on Linux.\n")
+        return 2
+    data = data_home or _data_home()
+    assets = Path(__file__).parent / "assets"
+    svg = assets / "quadrafiles.svg"
+    if not svg.exists():
+        sys.stderr.write("quadrafiles: icon assets are missing from this install.\n")
+        return 1
+    scalable = data / "icons" / "hicolor" / "scalable" / "apps"
+    scalable.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(svg, scalable / f"{ICON_NAME}.svg")
+    png_written = 0
+    for n in _ICON_SIZES:
+        src = assets / f"quadrafiles-{n}.png"
+        if src.exists():
+            dest = data / "icons" / "hicolor" / f"{n}x{n}" / "apps"
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest / f"{ICON_NAME}.png")
+            png_written += 1
+    apps = data / "applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    (apps / f"{APP_ID}.desktop").write_text(_desktop_entry_text())
+    print(f"Installed {APP_ID}.desktop and icons under {data}")
+    return 0
+
+
+def uninstall_desktop_entry(data_home: Path | None = None) -> int:
+    if sys.platform != "linux":
+        sys.stderr.write("quadrafiles: --uninstall-desktop-entry is only supported on Linux.\n")
+        return 2
+    removed = 0
+    for path in _desktop_paths(data_home or _data_home()):
+        try:
+            path.unlink()
+            removed += 1
+        except FileNotFoundError:
+            pass
+    print(f"Removed {removed} quadrafiles desktop file(s).")
+    return 0
 
 
 def _pop_value_flag(argv: list[str], name: str) -> tuple[str | None, list[str]]:
@@ -119,11 +228,91 @@ def _write_choosedir(choosedir: str | None, folder: Path) -> None:
         pass
 
 
+def _run_tui(fm: FileManager, flags: set[str], choosedir: str | None) -> int:
+    fm.enable_fs_watch()  # external edits show up with no Refresh
+    # Nerd Font glyphs if the terminal can paint them (`--nerd-fonts`/
+    # `--no-nerd-fonts` to force it; see `detect_nerd_fonts`).
+    if "--nerd-fonts" in flags:
+        nerd = True
+    elif "--no-nerd-fonts" in flags:
+        nerd = False
+    else:
+        nerd = detect_nerd_fonts()
+    fm.set_nerd_fonts(nerd)
+    fm._gui_session = False  # #92: Open in Editor/Open in Terminal's TUI-subshell half
+    _wrap_quit(fm)  # real terminal: raw mode, live redraw on key events
+    fm.start_live_title()
+    try:
+        fm.app.run_tui()
+    except _Quit:
+        pass
+    finally:
+        # Ctrl-C, or any exit `_request_quit` never saw: write whatever
+        # change the settings debounce is still holding back.
+        fm._flush_settings()
+        _write_choosedir(choosedir, fm.cursor.path)
+    return 0
+
+
+def _run_native(fm: FileManager, choosedir: str | None) -> int | None:
+    """Opens the native window. Returns the exit code, or `None` when this
+    host turned out unable to run the built backend (`UnsupportedError`) and
+    nothing was shown -- the caller decides whether to fall back."""
+    fm.enable_fs_watch()
+    _wrap_quit(fm)  # OS window: AppKit / GTK / Win32 per the built feature
+    fm.live_title = True  # `run_native(title=...)` sets the initial one
+    # Only safe to flip right here, right before the one call that actually
+    # opens a real native window -- see `FileManager.native_window_chrome`/
+    # `native_tray`'s own docs for why this reads the *built* backend.
+    fm.native_window_chrome = _NATIVE_BACKEND == "macos"
+    # On a `gtk` build, only opt into the tray when a StatusNotifierWatcher
+    # is reachable (stock GNOME has none); see `native_chrome.py`.
+    fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
+        _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
+    )
+    fm.native_icons = os_icons_enabled()
+    fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
+    if fm.pixel_badges:
+        from .views import details
+
+        details.use_native_column_weights()  # Finder-like Name/Kind widths
+    fm._apply_native_theme()  # the engine default theme otherwise shows through
+    fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
+    fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app
+    try:
+        run_native = fm.app.run_native
+        # `client_side_titlebar` only means anything on `macos` (ignored
+        # elsewhere); `app_id`/`icon_name` only on a gtk build.
+        run_native(
+            title=fm.window_title,
+            client_side_titlebar=fm.native_titlebar_search,
+            **_native_identity_kwargs(run_native),
+        )
+    except _Quit:
+        pass
+    except UnsupportedError as exc:
+        # Built in, but this host can't run it (no GTK 4.10+ runtime, ...).
+        sys.stderr.write(f"quadrafiles: {exc}\n")
+        return None
+    finally:
+        # The OS close button returns from `run_native` without going
+        # through `_request_quit`: flush the debounced settings.
+        fm._flush_settings()
+        _write_choosedir(choosedir, fm.cursor.path)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     choosedir, argv = _pop_value_flag(argv, "--choosedir")
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
+
+    if "--install-desktop-entry" in flags:
+        return install_desktop_entry()
+    if "--uninstall-desktop-entry" in flags:
+        return uninstall_desktop_entry()
+
     # No PATH: `FileManager(None)` restores #83's persisted tabs if any are
     # still there, else opens the home folder, as Finder/Explorer do.
     root = Path(args[0]).resolve() if args else None
@@ -132,13 +321,12 @@ def main(argv: list[str] | None = None) -> int:
         _dump_steps(root)
         return 0
 
-    if "--native" in flags and "--tui" not in flags and _NATIVE_BACKEND is None:
+    explicit_native = "--native" in flags and "--tui" not in flags
+    if explicit_native and _NATIVE_BACKEND is None:
         # `hasattr(QuiApp, "run_native")` can't tell "no native backend"
-        # apart from "backend built in, but this host can't run it" since
-        # quadraui#3081: the method always exists on Linux now. The *built*
-        # feature flag still can -- a host that's merely missing the GTK 4
-        # runtime (not the feature) is caught below instead, around the
-        # actual call, as `quadraui.UnsupportedError`.
+        # from "built in, but this host can't run it" (quadraui#3081): the
+        # *built* feature flag can; the missing-runtime case is caught
+        # around the actual call, as `quadraui.UnsupportedError`.
         sys.stderr.write(_native_unavailable_message())
         return 2
 
@@ -146,93 +334,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if "--reload" in flags:
         # Watch this module plus the mixin modules it is built from and
-        # re-import whichever changed on save, keeping the running
-        # session's state -- see `FileManager.enable_hot_reload`'s default.
+        # re-import whichever changed on save, keeping the session's state.
         fm.enable_hot_reload()
 
-    if "--tui" in flags or "--native" in flags:
-        # A real interactive session: external edits to the active folder
-        # show up with no Refresh. Not wired for --dump/headless, which
-        # never run long enough for a background poll to matter.
-        fm.enable_fs_watch()
+    if "--headless" in flags and not ({"--tui", "--native"} & flags):
+        _run_headless(fm)  # Python owns the loop; prints the final screen
+        return 0
 
     if "--tui" in flags:
-        # Nerd Font glyphs if the terminal can paint them (`--nerd-fonts`/
-        # `--no-nerd-fonts` to force it; see `detect_nerd_fonts`).
-        if "--nerd-fonts" in flags:
-            nerd = True
-        elif "--no-nerd-fonts" in flags:
-            nerd = False
-        else:
-            nerd = detect_nerd_fonts()
-        fm.set_nerd_fonts(nerd)
-        fm._gui_session = False  # #92: Open in Editor/Open in Terminal's TUI-subshell half
-        _wrap_quit(fm)  # real terminal: raw mode, live redraw on key events
-        fm.start_live_title()
-        try:
-            fm.app.run_tui()
-        except _Quit:
-            pass
-        finally:
-            # Ctrl-C, or any exit `_request_quit` never saw: write whatever
-            # change the settings debounce is still holding back.
-            fm._flush_settings()
-            _write_choosedir(choosedir, fm.cursor.path)
-    elif "--native" in flags:
-        _wrap_quit(fm)  # OS window: AppKit / GTK / Win32 per the built feature
-        fm.live_title = True  # `run_native(title=...)` sets the initial one
-        # Only safe to flip right here, right before the one call that
-        # actually opens a real native window -- see `FileManager.
-        # native_window_chrome`/`native_tray`'s own docs for why this reads
-        # the *built* backend (`_NATIVE_BACKEND`), not the host OS.
-        fm.native_window_chrome = _NATIVE_BACKEND == "macos"
-        # On a `gtk` build, only opt into the tray when
-        # `_gtk_tray_watcher_reachable()` finds an `org.kde.
-        # StatusNotifierWatcher` on the session bus: `GtkBackend::tray()`
-        # returns `None` every time one isn't reachable (stock GNOME, no
-        # AppIndicator extension), and the failure of the queued
-        # `set_tray_icon`/`set_tray_tooltip`/`set_tray_menu` only surfaces
-        # once `run_native`'s own event-flush applies them -- too late to
-        # keep that from taking the whole session down (see
-        # `native_chrome.py`'s own tray-bullet doc).
-        fm.native_tray = _NATIVE_BACKEND in ("gtk", "macos", "win") and (
-            _NATIVE_BACKEND != "gtk" or _gtk_tray_watcher_reachable()
-        )
-        fm.native_icons = os_icons_enabled()
-        fm.pixel_badges = _NATIVE_BACKEND in ("gtk", "macos", "win")  # #94: real OS file icons
-        if fm.pixel_badges:
-            from .views import details
+        return _run_tui(fm, flags, choosedir)
+    if explicit_native:
+        code = _run_native(fm, choosedir)
+        return 2 if code is None else code
 
-            details.use_native_column_weights()  # Finder-like Name/Kind widths
-        fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
-        fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
-        fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app, not a TUI subshell
-        try:
-            # `client_side_titlebar` only means anything on `macos` (ignored
-            # elsewhere, `run_native`'s own doc) -- passing it unconditionally
-            # keeps this one call in sync with `native_titlebar_search` above
-            # rather than duplicating the same `_NATIVE_BACKEND == "macos"`
-            # check a second time.
-            fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)
-        except _Quit:
-            pass
-        except UnsupportedError as exc:
-            # The feature is built in (`_NATIVE_BACKEND` was not `None`
-            # above) but this particular host can't actually run it -- no
-            # GTK 4.10+ runtime, a non-x86_64 machine, or a glibc older
-            # than 2.39. quadraui's own message already carries install
-            # instructions; print it plainly, no traceback.
-            sys.stderr.write(f"quadrafiles: {exc}\n")
-            return 2
-        finally:
-            # The OS close button returns from `run_native` without going
-            # through `_request_quit`: write whatever change the settings
-            # debounce is still holding back.
-            fm._flush_settings()
-            _write_choosedir(choosedir, fm.cursor.path)
-    else:
-        _run_headless(fm)  # Python owns the loop; prints the final screen
-    return 0
+    # Default: a native window when this build has one, else the terminal.
+    if _NATIVE_BACKEND is not None:
+        code = _run_native(fm, choosedir)
+        if code is not None:
+            return code
+        sys.stderr.write("quadrafiles: falling back to the terminal UI.\n")
+        # The native attempt consumed that QuiApp; start fresh for the TUI.
+        fm = FileManager(root)
+    return _run_tui(fm, flags, choosedir)
 
 
 if __name__ == "__main__":

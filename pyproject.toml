@@ -25,69 +25,17 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Desktop Environment :: File Managers",
     "Topic :: Terminals",
 ]
 
-# quadraui-py is on PyPI as `quadraui`; 0.22.0 picks up the 0.12 through
-# 0.22 changes from quadraui's CHANGELOG, including TreeTable's
-# selected_ids/selection_mode/striped/items_window + SelectionSet/
-# ContextMenuRequested/ColumnResized app-layer bindings
-# (quadraui#3291/#3295), the typed `Table` node's own on_select/
-# on_activate/on_sort/on_column_resized/on_rows_requested/on_context_menu
-# bindings (quadraui#3087), the draggable=/drop_target= kwargs +
-# on_drag_started/on_dropped callbacks (quadraui#3320/#3321/#3322/#3323)
-# #53 needs the details grid is built from (`views/details.py`'s
-# `_details_table_node`), `describe_key_binding()` (quadraui#3505, commit
-# `ba45d6d0`) -- the short English verb name for a universal `KeyBinding`
-# name that `keymap._label_for` now calls instead of hand-writing a
-# migrated command's own label -- and, new in 0.22.0:
-# TreeTableController honoring modifiers on arrow-key navigation
-# (Shift+arrow range-extends the selection, quadraui#3510);
-# `QuiAppActions.list_handlers`/`open_with` and `QuiApp.choose_handler`
-# (quadraui#3554), the "Open With" seam #99 needs -- `choose_handler` landed
-# as a *blocking* `QuiApp`-only call, not a deferred `QuiAppActions` one like
-# its two siblings, so #99 can list/apply a handler but can't yet wire an
-# "Other…" picker from inside this app's own handler (same "already
-# borrowed" wall every other direct `self.app.qui` call hits from there);
-# and `testing.Harness` no longer dropping a drag/drop-armed node from its
-# own tree (quadraui#3565).
-# Prebuilt wheels:
-# macOS/Windows (native window + TUI) and Linux (native + TUI on x86_64 with
-# glibc 2.39+, per quadraui#3081; other Linux targets are TUI-only until
-# built from source with the `gtk` feature).
-# Real OS file icons/thumbnails: this pin is the first to carry working
-# backend implementations behind the `icon_for_path`/`thumbnail_for_path`
-# seam (quadraui#3103/#3568) -- real GTK icon-theme/freedesktop
-# thumbnail-cache lookups on Linux, NSWorkspace/qlmanage on macOS,
-# SHGetFileInfoW on Windows. The shape changed along with the fix: both
-# are now module-level `quadraui.icon_for_path(path, size_px)`/
-# `thumbnail_for_path(path, size_px)` functions returning raw PNG `bytes`
-# (or `None`), not `QuiApp` methods -- `src/quadrafiles/icons.py`'s
-# `_BackendIconService` calls them directly rather than probing a live
-# `qui` handle.
-# This pin also already carries `QuiApp.backend_caps()`'s `kitty_graphics`
-# key, forceable via the `QUADRAUI_TUI_GRAPHICS` environment variable read at
-# `QuiApp` construction time (quadraui#3339, shipped in 0.18.0) --
-# `tests/test_preview_thumbnail_tui.py` uses it to black-box the TUI image
-# preview's real-pixel path headlessly, no real Kitty/Ghostty terminal
-# needed.
-# No bump was needed for #219: this pin already carries `QuiApp.
-# titlebar_control_inset()`/`run_native(client_side_titlebar=...)`
-# (quadraui#3352/#3371) and a render callback's leaf-dict `"title_bar":
-# true` key (quadraui#3353/#3374) -- both merged to `develop` well before
-# this pin's own 0.21.0 release (2026-12-19) -- so `views/chrome.py`'s
-# `title_bar_search_leaf` and `cli.py`'s `client_side_titlebar=` wiring
-# need nothing upstream this app doesn't already have installed.
-# 0.23.0 (#261) fixes `Table`/`TreeTable` header-click-to-column resolution
-# on a terminal backend (quadraui#3585): the divider grab zone the header
-# hit-test checks before a click is now at most one whole cell wide on a
-# cell-granular backend instead of a pixel-backend's generous multi-cell
-# window, so a real header click no longer resolves 4-5 cells off the
-# painted divider. Nothing in `views/details.py`'s own
-# `_on_header_clicked`/`_resolved_column_ids` changes for this --
-# `tests/test_treetable_keys.py` already covers that seam by index, not by
-# simulated screen coordinates, so this bump needs no test update either.
+# quadraui is on PyPI and pinned exactly: bump the pin deliberately and run the
+# full suite, since rendering and widget behavior can shift between releases.
+# Wheels: Windows (native + TUI); Linux x86_64/aarch64 with glibc 2.39+ (GTK
+# native + TUI); macOS native needs a source build until quadraui#3849 ships
+# a wheel.
 dependencies = [
     "quadraui==0.24.0",
 ]

@@ -157,7 +157,7 @@ def test_the_more_button_opens_exactly_the_selections_context_menu(fm):
     node = fm.selected_file
     assert node is not None and node.name == "readme.txt"
 
-    _press_toolbar_button(fm, "\u2026")
+    _press_toolbar_button(fm, "\u2026 \u25be")  # not a bare "...": a long title may end in one
 
     screen = fm.app.screen()
     assert "Duplicate" in screen and "Rename" in screen, f"the right-click menu must be up:\n{screen}"
@@ -225,7 +225,7 @@ def test_a_narrow_pane_drops_the_optional_buttons_but_keeps_navigation(sample_tr
 
     line = _toolbar_line(fm)
     assert "\u2039" in line and "Sort" in line and "Search" in line
-    assert "[ S ]" not in line, "Share only shows in a wide pane"
+    assert "[ I ]" not in line, "the view icons only show once there is room"
 
 
 def test_search_field_still_starts_a_search_and_goto_still_swaps_the_row(fm):
@@ -317,3 +317,26 @@ def test_the_toolbar_row_is_taller_on_a_real_native_window(fm):
     tui = details.toolbar_px(fm)
     fm.pixel_badges = True
     assert details.toolbar_px(fm) == int(tui * 1.5)
+
+
+@pytest.mark.parametrize("width", [60, 80, 100, 120])
+@pytest.mark.parametrize("name", ["demo", "a_very_long_folder_name_indeed_yes"])
+def test_tui_toolbar_degrades_without_cutting_a_button(tmp_path, width, name):
+    """Narrow terminals drop the optional pieces (title, view icons,
+    Tag/Share, "...") in priority order instead of clipping the strip
+    mid-button: Back/Forward, Sort and Search are always whole."""
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "a.txt").write_text("x")
+    fm = FileManager(folder, width=width, height=30, tag_reader=_NullTagReader())
+    line = _toolbar_line(fm)
+    assert "[  ‹  │  ›  ]" in line
+    assert "[ Sort ▾ ]" in line
+    assert "⌕ Search" in line
+    assert line.count("[") == line.count("]")
+    if "…" in line.replace("[ … ▾ ]", ""):  # an ellipsised title still starts with the name
+        assert name[:2] in line
+    if width >= 100:
+        assert "[ I ]" in line
+    if width <= 60:
+        assert "[ I ]" not in line

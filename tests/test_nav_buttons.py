@@ -33,7 +33,11 @@ def test_clicking_the_back_button_returns_to_the_previous_folder(sample_tree, h)
     assert fm.cursor.path == sample_tree
 
 
-def test_the_back_button_is_dimmed_with_no_history(sample_tree, h):
+def test_the_back_button_is_dimmed_with_no_history(sample_tree, h, monkeypatch):
+    # Pin the system theme: with no `$COLORFGBG` (a bare CI runner) the app
+    # never applies its own palette, so the engine's default muted colour
+    # paints instead of `fm._muted_fg`; a terminal that sets it hides that.
+    monkeypatch.setenv("COLORFGBG", "15;0")
     fm = FileManager(sample_tree, width=120, height=30)
     ui = h(fm)
 

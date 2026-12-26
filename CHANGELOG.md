@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Finder-style file manager that runs in the terminal and as a native window from the
+  same Python code on quadraui: Icons, List, Columns and Gallery (with inspector) views,
+  tabs with per-tab history, places sidebar, menu bar, icon toolbar, optional Path Bar.
+- Live search with a Where column (Spotlight on macOS), Quick Look, Get Info, Open With,
+  multi-select, drag and drop, copy/cut/paste, rename, new folder, duplicate, Move to
+  Trash with undo/redo.
+- Application icon (`src/quadrafiles/assets/quadrafiles.svg`), PNG sizes, a Windows
+  `.ico`, a macOS `.icns`, and a monochrome symbolic variant.
+- `--install-desktop-entry` / `--uninstall-desktop-entry` on Linux, and a GTK application
+  id and icon name so desktops match the window to its launcher.
+- Terminal toolbar that drops buttons gracefully as the window narrows instead of cutting
+  one in half.
+- Refreshed showcase capture script covering every view, and a README and CONTRIBUTING
+  guide for PyPI.
+
+### Changed
+- Bare `quadrafiles` opens a native window when this install has a native backend, else
+  the terminal UI (falling back with a message if the native window cannot start).
+  `--headless` is now the old debug run.
+- Per-platform native-support hints in error messages (macOS wheel status, Windows
+  source build, Linux glibc and GTK requirements).
+- Declared support for Python 3.13 and 3.14.
+
+### Fixed
+- A back-button colour test no longer depends on `$COLORFGBG`, which failed on CI.

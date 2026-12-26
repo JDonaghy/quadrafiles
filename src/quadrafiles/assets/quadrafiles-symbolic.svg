@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>quadrafiles (symbolic)</title>
+  <!-- folder outline, open at the top right where the badge sits -->
+  <path d="M560 400H140a30 30 0 0 0-30 30v370a30 30 0 0 0 30 30h744a30 30 0 0 0 30-30V440M110 430V274a30 30 0 0 1 30-30h232l60 62h60" fill="none" stroke="#000" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Q badge, glyph knocked out -->
+  <circle cx="790" cy="270" r="190" fill="#000"/>
+  <circle cx="782" cy="262" r="80" fill="none" stroke="#fff" stroke-width="50"/>
+  <path d="M822 302L872 352" stroke="#fff" stroke-width="58" stroke-linecap="butt" fill="none"/>
+</svg>
