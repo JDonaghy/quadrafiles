@@ -9,8 +9,10 @@ group formatting the old dialog's single cut-off line and `filemode`
 string didn't have."""
 
 import os
-import pwd
+import sys
 from pathlib import Path
+
+import pytest
 
 from conftest import click as _click
 from conftest import find_row as _find_row
@@ -134,6 +136,7 @@ def test_get_info_panels_close_control_closes_it(sample_tree):
     assert "Kind:" not in fm.app.screen()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX owner/mode (pwd, rw-r-----)")
 def test_get_info_panel_shows_permissions_as_rwx_with_owner_and_group(sample_tree, h):
     (sample_tree / "readme.txt").write_text("hello")
     os.chmod(sample_tree / "readme.txt", 0o640)
@@ -144,6 +147,8 @@ def test_get_info_panel_shows_permissions_as_rwx_with_owner_and_group(sample_tre
     fm.step(_accel("fm:accel:get_info_cmd"))
 
     screen = fm.app.screen()
+    import pwd
+
     owner = pwd.getpwuid(os.getuid()).pw_name
     assert "Permissions: rw-r-----" in screen
     assert owner in screen
