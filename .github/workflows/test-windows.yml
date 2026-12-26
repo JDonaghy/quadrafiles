@@ -1,0 +1,39 @@
+name: Tests (Windows)
+
+# The Linux job (`test.yml`) is the acceptance bar and gates releases. This one
+# runs the same headless black-box suite on Windows against quadraui's real
+# `win_amd64` wheel -- the platform where "native window" is the headline claim
+# and nothing else here is exercised. Kept separate from `test.yml` so it can
+# grow (or be fixed) without holding up a release.
+#
+# It runs the whole suite, sharded the way the Linux job is not (Windows
+# runners are slower), and reports; `continue-on-error` keeps a Windows-only
+# failure visible without blocking merges until the suite is known-green there.
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: black-box (windows, headless)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (pulls the pinned quadraui win_amd64 wheel)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          python -c "import quadraui, quadrafiles.cli as c; print('quadraui', quadraui.__version__, 'native backend:', c._NATIVE_BACKEND)"
+      - name: Black-box tests (headless TUI backend)
+        run: python -m pytest -q -p no:cacheprovider -x --maxfail=25 --tb=short
