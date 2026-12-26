@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  workflow_call:  # release.yml runs this same suite as its gate
 
 jobs:
   test:

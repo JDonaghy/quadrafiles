@@ -6,6 +6,10 @@ name: Release
 # recommended template:
 # https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/
 #
+# The job graph: test (the full suite, via test.yml) -> build (+ a wheel smoke
+# test) -> TestPyPI -> PyPI. A failure anywhere stops everything after it.
+# The macOS .app/.dmg job hangs off `build` only, so it never blocks PyPI.
+#
 # One-time setup this workflow depends on (not done by this file itself):
 #   - a "testpypi" and a "pypi" GitHub Environment on this repo
 #   - a trusted publisher registered on test.pypi.org and pypi.org for
@@ -28,8 +32,15 @@ on:
       - "v*"
 
 jobs:
+  # Nothing is built, let alone published, unless the same black-box suite CI
+  # runs on every push passes for the tagged commit.
+  test:
+    name: Tests
+    uses: ./.github/workflows/test.yml
+
   build:
     name: Build sdist + wheel
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +72,17 @@ jobs:
         run: python -m pip install --upgrade pip build
       - name: Build
         run: python -m build
+      - name: Smoke-test the built wheel in a clean environment
+        # Catches a wheel that builds but is broken or missing its icon
+        # assets before anything is uploaded anywhere.
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --quiet dist/*.whl
+          /tmp/smoke/bin/quadrafiles --help >/dev/null
+          /tmp/smoke/bin/python - <<'PY'
+          import importlib.resources as r
+          assert r.files("quadrafiles").joinpath("assets/quadrafiles.svg").is_file(), "icon missing from wheel"
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: dist
