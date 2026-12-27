@@ -4249,7 +4249,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         seen was on that row (a click on the button), else at the strip's left
         edge (a keyboard activation, where there is no pointer to read). The
         engine hands a `MenuButton` request no anchor rect of its own
-        (JDonaghy/quadraui#3647), so this stands in for it."""
+        (JDonaghy/quadraui#3647), so this stands in for it.
+
+        TODO(quadraui >= 0.25.2): #3647 is fixed upstream (PR #3895) but not
+        in a release yet (0.25.1 predates it). After the next bump, read the
+        anchor rect off the `MenuRequested`/`OverflowRequested` event and
+        delete this method, `_last_pointer`/`_pointer_driven` and the
+        pointer tracking in `_handle` if nothing else uses them."""
         rows = 2 + (1 if len(self.open) > 1 else 0)  # menu bar, [tab bar,] toolbar
         top = (rows - 1) * self._chrome_line_height
         bottom = rows * self._chrome_line_height

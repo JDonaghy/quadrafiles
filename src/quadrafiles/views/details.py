@@ -297,9 +297,10 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
 
     A `Right`-aligned header title (today, only "size") gets one trailing
     space baked in (`_RIGHT_ALIGN_HEADER_PAD`): the engine paints a header
-    title flush against its own column's edge -- there is no `cell_padding_x`
-    knob on the wire `tree_table_controller`/`data_table` descriptors this
-    builds for (#183) -- so a right-aligned title's last glyph otherwise
+    title flush against its own column's edge -- `DataTable` has a
+    `cell_padding_x` knob now, but the `tree_table_controller` descriptor this
+    builds for still has none (#183; requested upstream as
+    JDonaghy/quadraui#3903, after which this padding can go) -- so a right-aligned title's last glyph otherwise
     lands right on the 1px/1-cell divider rule, with nothing visually
     separating it from the next column's own title starting flush on the
     other side (`Size` immediately followed by `Modified` reads as one

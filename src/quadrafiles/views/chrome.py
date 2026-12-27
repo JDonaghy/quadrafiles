@@ -1046,7 +1046,8 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     `MenuButton` is clicked but the engine pops nothing up, so each id is
     handed to `fm._on_toolbar_menu`, which builds the menu and anchors it
     just below the strip at the last pointer position (the upstream
-    anchor-rect gap is JDonaghy/quadraui#3647; this ships today without it).
+    anchor-rect gap is JDonaghy/quadraui#3647, fixed upstream but not yet in a
+    release; see the TODO on `FileManager._toolbar_menu_anchor`).
     The search field stays the existing one-segment `StatusBar` because the
     strip's embedded `Field` has no Python callbacks yet
     (JDonaghy/quadraui#3648); its id `fm:addr:{index}:search` and its
