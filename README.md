@@ -44,7 +44,7 @@ install.
 |---|---|---|
 | **Linux** x86_64 / aarch64, glibc 2.39+ | yes | yes, via GTK. Needs a GTK 4.10+ runtime (`libgtk-4-1` on Debian/Ubuntu, `gtk4` on Fedora). Lightly tested. |
 | **Windows** | yes | yes (Win32). Lightly tested. |
-| **macOS** (Apple silicon) | yes | no wheel with the native backend is published yet ([quadraui#3849](https://github.com/JDonaghy/quadraui/issues/3849)). It works from a quadraui source build with the `macos` feature. |
+| **macOS** (Apple silicon and Intel) | yes | yes (AppKit), from the universal2 wheel. |
 | Other Linux (older glibc, musl) | yes | build quadraui from source with the `gtk` feature |
 
 Without a native backend, `quadrafiles` starts in the terminal instead and says so.
@@ -165,9 +165,8 @@ at.
 - **OS file icons are opt-in and experimental.** The default is per-type badges on every
   backend (images still show their own picture). Set `QUADRAFILES_OS_ICONS=1` on a native
   backend to try real OS icons.
-- **Windows and Linux native are lightly tested.** The terminal UI and macOS (from a
-  source build) are the most exercised paths.
-- **The macOS native wheel is not published yet** ([quadraui#3849](https://github.com/JDonaghy/quadraui/issues/3849)).
+- **Windows and Linux native are lightly tested.** The terminal UI and macOS are the
+  most exercised paths.
 - **Terminal icons need a Nerd Font** for the file-type glyphs; without one you get plain
   Unicode symbols.
 - The terminal search field is drawn text, not a full text box: you can type and use

@@ -39,11 +39,11 @@ def test_native_with_no_built_in_backend_prints_the_rebuild_hint(sample_tree, mo
     assert "--tui" in err
 
 
-def test_the_macos_hint_mentions_the_missing_wheel(sample_tree, monkeypatch, capsys):
+def test_the_macos_hint_points_at_the_pypi_wheel(sample_tree, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_NATIVE_BACKEND", None)
     monkeypatch.setattr(cli, "_linux_wheel_ships_gtk", lambda: False)
     monkeypatch.setattr(cli.sys, "platform", "darwin")
-    assert "3849" in cli._native_unavailable_message()
+    assert "pip install -U quadraui" in cli._native_unavailable_message()
 
 
 def test_the_wheel_target_check_accepts_aarch64(monkeypatch):

@@ -79,7 +79,7 @@ wheels = [
 
 [[package]]
 name = "quadrafiles"
-version = "0.1.0"
+version = "1.0.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "quadraui" },
@@ -97,22 +97,23 @@ preview = [
 requires-dist = [
     { name = "pygments", marker = "extra == 'preview'", specifier = ">=2.17" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "quadraui", specifier = "==0.23.0" },
+    { name = "quadraui", specifier = "==0.25.0" },
 ]
 provides-extras = ["dev", "preview"]
 
 [[package]]
 name = "quadraui"
-version = "0.23.0"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/80/7d/7374e28c1e960e2404fa7cb19a20a8410869ea07a7520cd37d05a190fb7d/quadraui-0.23.0.tar.gz", hash = "sha256:eb2ed374f4da0b047887ae87d3b5834cec9da370e864fbf18cb13ec1cb53a97e", size = 6046718, upload-time = "2026-12-21T15:15:57.722Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/9c/1c249fdef4ca6f47ba0b556bb7aeb30ca511c2bcd9cfb0be59632adc3189/quadraui-0.25.0.tar.gz", hash = "sha256:0ab14c3543b676d0a107334893bc4b2a58f58d94ca1ba944350bca5778b538dd", size = 6371268, upload-time = "2026-12-27T01:56:55.108Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/89/6219e89ffe574d20448d8b78a8d6974efa9ca6b1d65a123c8ad188cd9857/quadraui-0.23.0-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:f6d2a24312e7159f10570280e36305a90c7b3922a5b487a22d9c367887da6a04", size = 9176440, upload-time = "2026-12-21T15:15:36.646Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/04/aef58255418ee167d00d75a80ac9e42e6ce70eda9bd98445a366f8d72e96/quadraui-0.23.0-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ed2f08106514c2f15aff12d753f30752c49dfd2cd285442349e2e3327a2daa83", size = 10505926, upload-time = "2026-12-21T15:15:39.745Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/fc/48c81a230ef91a7370370c928684ef20375077a698e8f0417187d3feab3d/quadraui-0.23.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:371e947b21643ba9de17ba85702314fc2f1b2c2f87ef807b944a8cd3c9b1b591", size = 10560582, upload-time = "2026-12-21T15:15:42.973Z" },
-    { url = "https://files.pythonhosted.org/packages/64/3d/ecdb2ef852c9051551db43358b2c42bff1402c92fe01f0617e42e230bd26/quadraui-0.23.0-cp38-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:b06be0109eaf87c40e8fd4305d253af38bb161303a523d4669c8aebd8a732c63", size = 21015629, upload-time = "2026-12-21T15:15:47.417Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/94/44292c1139a1d0f955843a3be1ccc42046a13aa3df3b6499b4e5c09d7a9b/quadraui-0.23.0-cp38-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:acbb22c1928626c638b8e065476035e6e54dd5c1b75730891ad78feac7802576", size = 21187723, upload-time = "2026-12-21T15:15:51.948Z" },
-    { url = "https://files.pythonhosted.org/packages/15/fa/cff80d428045a673f6b5f15c4214876fad7c7dbe4bad73486e46d32c3a64/quadraui-0.23.0-cp38-abi3-win_amd64.whl", hash = "sha256:022c1df3629f4b900425c6ff0edb19785fe4a446f70d2fd23b6d7cc4c801cc7b", size = 8621893, upload-time = "2026-12-21T15:15:54.942Z" },
+    { url = "https://files.pythonhosted.org/packages/44/8f/e64ffd42d115104aef845f8fffb75fb075e95a32359cd4ac6c4a265a95d2/quadraui-0.25.0-cp38-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:1e417c81408c49bb68a68c9b39257a0cad39a2d3e5d8fc28ac7c852ee669d45f", size = 18542212, upload-time = "2026-12-27T01:56:35.716Z" },
+    { url = "https://files.pythonhosted.org/packages/93/95/0de62a7360cfaa9fba61e0f0e7a432afa531290e7373f3774ef095638bce/quadraui-0.25.0-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:048cdbe121d267d69878206cc755eee84d5f9f4caf688edd75a7c3aa4599fff9", size = 10746834, upload-time = "2026-12-27T01:56:38.617Z" },
+    { url = "https://files.pythonhosted.org/packages/93/1f/520d745148e74391ea19533032e170b7af525b2ff15298562aad3a48276b/quadraui-0.25.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e122ea55f9763930b710452dd92d2f630a77a579ee6516481fe0fc88e78c52d5", size = 10809092, upload-time = "2026-12-27T01:56:41.36Z" },
+    { url = "https://files.pythonhosted.org/packages/47/22/ce7151cf14f6fe79bdf1efff4766334afe82fbde873886d67c7bff41a65c/quadraui-0.25.0-cp38-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:05939dffdc085ef2f085d69cd38fd8ab1b036886ed6e31d45404fcba14122c21", size = 21480391, upload-time = "2026-12-27T01:56:44.394Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/b7/43f21b23a76b1aa5d9ecb956b1b4caf7cd91121f0c31ba80b0523eb68932/quadraui-0.25.0-cp38-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:f7511874e1db8f3e941b6ab720e8c1043b7f4051a9e398db9846b3c85f68a359", size = 21638405, upload-time = "2026-12-27T01:56:47.46Z" },
+    { url = "https://files.pythonhosted.org/packages/07/83/2080e4b64ed578677f85fa3ce80b92253c6e92550f21b6647345f5cd28ec/quadraui-0.25.0-cp38-abi3-win_amd64.whl", hash = "sha256:97eac7a0742946da86bf70c16d1671bb0b256d0463eda13da1123c9c72e56dc8", size = 8860548, upload-time = "2026-12-27T01:56:50.119Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/73/351bb0e13d9de6df9bd2e8a4abbb376203068327dd276d3e05780d6bfac5/quadraui-0.25.0-cp38-abi3-win_arm64.whl", hash = "sha256:c44a348f20bd8e11d6940e57fc4e45b193cec5e225dd196ed88d4723af6482a9", size = 8412956, upload-time = "2026-12-27T01:56:52.685Z" },
 ]
 
 [[package]]

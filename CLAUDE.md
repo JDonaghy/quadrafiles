@@ -38,7 +38,7 @@ quadraui-py is on PyPI as `quadraui`, pinned exactly in `pyproject.toml`
 Prebuilt wheels install in seconds, no Rust toolchain. Bump the pin
 deliberately and run the full suite. Windows and Linux (x86_64/aarch64,
 glibc 2.39+, needs a GTK 4.10+ runtime) wheels carry the native backend;
-macOS native needs a source build until quadraui#3849 ships a wheel.
+macOS (universal2) wheels carry the native backend from 0.25.0.
 Bare `quadrafiles` opens native when available, else the TUI; `--headless`
 is the old debug run.
 

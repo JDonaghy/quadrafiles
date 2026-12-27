@@ -25,9 +25,11 @@ All notable changes to this project are documented here. The format follows
 - Bare `quadrafiles` opens a native window when this install has a native backend, else
   the terminal UI (falling back with a message if the native window cannot start).
   `--headless` is now the old debug run.
-- Per-platform native-support hints in error messages (macOS wheel status, Windows
+- Per-platform native-support hints in error messages (macOS reinstall advice, Windows
   source build, Linux glibc and GTK requirements).
 - Declared support for Python 3.13 and 3.14.
+- Requires `quadraui==0.25.0`, the first release with a macOS (universal2) wheel, so
+  `pip install quadrafiles` gives a native window on macOS, Windows and Linux.
 
 ### Removed
 - The dead row-hover tooltip subsystem (tree/details pointer-hover timers, `tooltip_payload`, `hover_tooltips_enabled`): the engine no longer reports row hits, so it never showed anything. Toolbar and other widgets' own `tooltip` fields are unaffected.

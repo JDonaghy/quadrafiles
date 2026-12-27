@@ -68,9 +68,9 @@ def _native_unavailable_message() -> str:
         )
     if sys.platform == "darwin":
         why = (
-            "no macOS wheel with the native backend is published yet "
-            "(JDonaghy/quadraui#3849), so the native window needs a quadraui "
-            "source build with the `macos` feature."
+            "this quadraui install has no macOS native backend. Reinstall "
+            "from PyPI (`pip install -U quadraui`; wheels from 0.25.0 include "
+            "it) or build quadraui from source with the `macos` feature."
         )
     elif sys.platform == "win32":
         why = "this quadraui build has no `win` native backend; build quadraui from source with the `win` feature."

@@ -33,11 +33,10 @@ classifiers = [
 
 # quadraui is on PyPI and pinned exactly: bump the pin deliberately and run the
 # full suite, since rendering and widget behavior can shift between releases.
-# Wheels: Windows (native + TUI); Linux x86_64/aarch64 with glibc 2.39+ (GTK
-# native + TUI); macOS native needs a source build until quadraui#3849 ships
-# a wheel.
+# Wheels (0.25.0+): macOS universal2 and Windows (native + TUI); Linux
+# x86_64/aarch64 with glibc 2.39+ (GTK native + TUI).
 dependencies = [
-    "quadraui==0.24.0",
+    "quadraui==0.25.0",
 ]
 
 [project.optional-dependencies]
