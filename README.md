@@ -49,6 +49,17 @@ install.
 
 Without a native backend, `quadrafiles` starts in the terminal instead and says so.
 
+**macOS `.dmg`.** Each GitHub release also attaches a `Quadrafiles-<version>.dmg`. It is
+ad-hoc signed, not notarized, so macOS blocks a downloaded copy on first launch. After
+dragging it to Applications, clear the quarantine flag once and open it as normal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Quadrafiles.app
+```
+
+(Or use System Settings, Privacy & Security, "Open Anyway".) `pipx install quadrafiles`
+has no such prompt.
+
 ## Run
 
 ```bash
