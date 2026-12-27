@@ -19,7 +19,6 @@ around the `run_native` call itself could catch.
 import quadraui
 
 import pytest
-from pathlib import Path
 
 from quadrafiles import cli
 from quadrafiles.app import _key_event
@@ -128,8 +127,8 @@ def test_native_window_gets_the_app_icon_on_every_backend(sample_tree, monkeypat
     calls = _spy_modes(monkeypatch)
     monkeypatch.setattr(cli, "_supports_kwarg", lambda f, name: name == "icon")
     assert cli.main([str(sample_tree), "--native"]) == 0
-    icon = calls[0][1]["icon"]["Path"]
-    assert icon.endswith("quadrafiles-512.png") and Path(icon).stat().st_size > 0
+    png = calls[0][1]["icon"]["Bytes"]
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 1000
 
 
 def test_install_and_uninstall_desktop_entry(tmp_path, monkeypatch, capsys):

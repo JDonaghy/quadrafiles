@@ -118,9 +118,11 @@ def _native_identity_kwargs(run_native) -> dict:
     and `app_id`/`icon_name` (taskbar icon + .desktop matching) on GTK only,
     since macOS and Windows ignore both."""
     kwargs = {}
-    icon = Path(__file__).parent / "assets" / "quadrafiles-512.png"
+    icon = Path(__file__).parent / "assets" / "quadrafiles-256.png"
     if icon.is_file() and _supports_kwarg(run_native, "icon"):
-        kwargs["icon"] = {"Path": str(icon)}
+        # Bytes, not {"Path": ...}: on Windows the path form left the default
+        # window icon in place, the bytes form shows the real one.
+        kwargs["icon"] = {"Bytes": icon.read_bytes()}
     if _NATIVE_BACKEND != "gtk":
         return kwargs
     if _supports_kwarg(run_native, "app_id"):
