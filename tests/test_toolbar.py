@@ -374,12 +374,15 @@ def test_the_hoisted_toolbar_does_not_move_when_the_inspector_opens(sample_tree)
     fm.pixel_badges = True
     fm.app.step()
     assert chrome.hoisted_toolbar(fm)
-    before = fm.app.screen().splitlines()[1]
-    assert "Sort" in before and "Search" in before
+    def toolbar_line() -> str:
+        return next(ln for ln in fm.app.screen().splitlines() if "Sort" in ln)
+
+    before = toolbar_line()
+    assert "Search" in before
 
     fm._set_view_mode("gallery")
     fm.app.step()
-    assert fm.app.screen().splitlines()[1] == before
+    assert toolbar_line() == before
 
 
 def test_startup_focus_wake_then_arrow_moves_selection(tmp_path):
@@ -393,3 +396,18 @@ def test_startup_focus_wake_then_arrow_moves_selection(tmp_path):
     fm._handle({"User": STARTUP_FOCUS_WAKE})
     fm.step(_key_event({"Named": "Down"}))
     assert fm.selected_files and fm.selected_files != before  # the first arrow key moves the selection
+
+
+def test_the_menu_row_gets_vertical_padding_only_on_a_native_window(sample_tree):
+    """The menu row is half again as tall as a chrome row on a native
+    window (the labels were cramped against the title bar); the TUI keeps
+    one plain row."""
+    from quadrafiles.views import details
+
+    tui = FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
+    base = details._fixed_size_px(tui._chrome_line_height, tui._line_height)
+    assert details.title_row_px(tui) == base
+
+    native = FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
+    native.pixel_badges = True
+    assert details.title_row_px(native) == int(base * 1.5)

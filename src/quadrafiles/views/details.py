@@ -1187,13 +1187,17 @@ def hoisted_toolbar_px(fm) -> int:
 
 
 def title_row_px(fm) -> int:
-    """Height of the window's top row: one chrome row, or on a native window
-    with the unified title-bar toolbar twice that (traffic lights, buttons and
-    search all sit on it, Finder-style)."""
+    """Height of the window's top (menu) row: one chrome row on the TUI; on a
+    native window with the unified title-bar toolbar twice that (traffic
+    lights, buttons and search all sit on it, Finder-style); on any other
+    native window half again as tall, so the menu labels are not cramped
+    against the title bar and the toolbar below."""
     from . import chrome
 
     base = _fixed_size_px(fm._chrome_line_height, fm._line_height)
-    return base * 2 if chrome.unified_toolbar(fm) else base
+    if chrome.unified_toolbar(fm):
+        return base * 2
+    return int(base * 1.5) if fm.pixel_badges else base
 
 
 def bottom_row_px(fm) -> int:

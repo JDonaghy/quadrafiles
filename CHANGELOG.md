@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Native windows: the menu row has vertical padding, so the labels are no longer cramped.
+
 ## [1.0.2] - 2026-12-27
 
 ### Added

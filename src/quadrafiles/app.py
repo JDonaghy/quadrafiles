@@ -5236,6 +5236,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 top_leaf.layout["align"] = "center"  # one cross-axis rule: every child centred on the traffic lights
             else:
                 top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
+        elif self.pixel_badges:
+            # A native window's menu row: `MenuBar` paints its labels at the
+            # top of whatever height it gets, so the extra height is split
+            # into spacers above and below to centre them (vertical padding).
+            row_px = details.title_row_px(self)
+            label_px = details._fixed_size_px(self._chrome_line_height, self._line_height)
+            above = Text(" ", id="fm:menu:pad-above")
+            below = Text(" ", id="fm:menu:pad-below")
+            _set_fixed_size(above, (row_px - label_px) // 2)
+            _set_fixed_size(below, row_px - label_px - (row_px - label_px) // 2)
+            _set_fixed_size(menu_leaf, label_px)
+            top_leaf = Column(above, menu_leaf, below, gap=0.0)
         else:
             top_leaf = menu_leaf
         _set_fixed_size(top_leaf, details.title_row_px(self))
