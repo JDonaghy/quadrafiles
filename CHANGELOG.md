@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
 ### Added
 - Finder-style file manager that runs in the terminal and as a native window from the
   same Python code on quadraui: Icons, List, Columns and Gallery (with inspector) views,
