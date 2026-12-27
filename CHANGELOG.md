@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The window/Dock/taskbar icon: a pip-installed app showed the Python interpreter's icon on
+  macOS and Windows because the app icon was never passed to quadraui. It is now passed on
+  every native backend.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

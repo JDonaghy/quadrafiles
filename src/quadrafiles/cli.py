@@ -112,12 +112,17 @@ def _supports_kwarg(func, name: str) -> bool:
 
 
 def _native_identity_kwargs(run_native) -> dict:
-    """`app_id`/`icon_name` for the GTK window (taskbar icon + .desktop
-    matching), only on a gtk build whose `run_native` takes them. macOS and
-    Windows ignore both, so they are not passed there."""
-    if _NATIVE_BACKEND != "gtk":
-        return {}
+    """The window's identity: `icon` (Dock/Cmd-Tab on macOS, taskbar/Alt-Tab
+    on Windows, window icon on GTK; without it a pip-installed app shows the
+    Python interpreter's icon) on every backend whose `run_native` takes it,
+    and `app_id`/`icon_name` (taskbar icon + .desktop matching) on GTK only,
+    since macOS and Windows ignore both."""
     kwargs = {}
+    icon = Path(__file__).parent / "assets" / "quadrafiles-512.png"
+    if icon.is_file() and _supports_kwarg(run_native, "icon"):
+        kwargs["icon"] = {"Path": str(icon)}
+    if _NATIVE_BACKEND != "gtk":
+        return kwargs
     if _supports_kwarg(run_native, "app_id"):
         kwargs["app_id"] = APP_ID
     if _supports_kwarg(run_native, "icon_name"):

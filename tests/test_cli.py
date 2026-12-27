@@ -18,6 +18,9 @@ around the `run_native` call itself could catch.
 
 import quadraui
 
+import pytest
+from pathlib import Path
+
 from quadrafiles import cli
 from quadrafiles.app import _key_event
 
@@ -116,6 +119,17 @@ def test_gtk_native_skips_identity_kwargs_the_build_lacks(sample_tree, monkeypat
     monkeypatch.setattr(cli, "_supports_kwarg", lambda f, name: False)
     assert cli.main([str(sample_tree), "--native"]) == 0
     assert "app_id" not in calls[0][1] and "icon_name" not in calls[0][1]
+
+
+@pytest.mark.parametrize("backend", ["macos", "win", "gtk"])
+def test_native_window_gets_the_app_icon_on_every_backend(sample_tree, monkeypatch, backend):
+    monkeypatch.setattr(cli, "_NATIVE_BACKEND", backend)
+    monkeypatch.setattr(cli, "_gtk_tray_watcher_reachable", lambda: False)
+    calls = _spy_modes(monkeypatch)
+    monkeypatch.setattr(cli, "_supports_kwarg", lambda f, name: name == "icon")
+    assert cli.main([str(sample_tree), "--native"]) == 0
+    icon = calls[0][1]["icon"]["Path"]
+    assert icon.endswith("quadrafiles-512.png") and Path(icon).stat().st_size > 0
 
 
 def test_install_and_uninstall_desktop_entry(tmp_path, monkeypatch, capsys):
