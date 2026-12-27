@@ -6,9 +6,8 @@ name: Tests (Windows)
 # and nothing else here is exercised. Kept separate from `test.yml` so it can
 # grow (or be fixed) without holding up a release.
 #
-# It runs the whole suite, sharded the way the Linux job is not (Windows
-# runners are slower), and reports; `continue-on-error` keeps a Windows-only
-# failure visible without blocking merges until the suite is known-green there.
+# It runs the whole suite on Windows, which is slower than Linux, and fails the
+# check on any Windows-only regression (green since 1.0.0rc1).
 
 on:
   push:
@@ -21,7 +20,6 @@ jobs:
     name: black-box (windows, headless)
     runs-on: windows-latest
     timeout-minutes: 45
-    continue-on-error: true
     defaults:
       run:
         shell: bash
