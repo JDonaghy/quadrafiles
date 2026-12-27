@@ -1,0 +1,95 @@
+name: Release (Windows installer)
+
+# Builds the Windows installer (`Quadrafiles-<version>-setup.exe`) on
+# windows-latest and attaches it to the GitHub Release for the tag. Its own
+# workflow, like the macOS one: a slow or failed Windows leg must not turn the
+# PyPI release red, and it can be re-run alone, by tag, from the Actions tab.
+#
+# What it makes: PyInstaller builds dist\quadrafiles\ with two executables,
+# `quadrafiles.exe` (windowed, opens the native window; the installer's Start
+# menu and desktop shortcut) and `quadrafiles-tui.exe` (console, always the
+# terminal UI); Inno Setup (`packaging/windows/installer.iss`) wraps that into
+# a per-user installer. The installer is NOT code-signed, so Windows
+# SmartScreen warns on first run ("More info", then "Run anyway").
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build the installer for (e.g. v1.0.2), or a branch such as main for a build-only dry run (nothing is attached to a release)"
+        required: true
+
+jobs:
+  build-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install quadrafiles + PyInstaller
+        shell: bash
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q .
+          python -m pip install -q 'pyinstaller>=6'
+      - name: Build the app folder (PyInstaller)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+      - name: Smoke-test the frozen executables
+        shell: bash
+        run: |
+          ls -l dist/quadrafiles/*.exe
+          dist/quadrafiles/quadrafiles-tui.exe --version
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $v = (Get-Content build\VERSION.txt).Trim()
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem dist\Quadrafiles-*-setup.exe
+      - name: Smoke-test the installer (silent install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\Quadrafiles-*-setup.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "qf-install"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait
+          & "$dir\quadrafiles-tui.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "installed exe failed" }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Quadrafiles-*-setup.exe
+
+  github-release:
+    name: Attach Windows installer to the GitHub Release
+    needs: build-windows
+    if: startsWith(inputs.tag || github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # The macOS workflow attaches to the same release; one at a time, so
+    # neither races to create it.
+    concurrency:
+      group: gh-release-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/Quadrafiles-*-setup.exe

@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Windows installer (`Quadrafiles-<version>-setup.exe`, per-user, built by `release-windows.yml`)
+  with a console `quadrafiles-tui.exe`.
+
 ## [1.0.1] - 2026-12-27
 
 ### Fixed

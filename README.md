@@ -49,6 +49,12 @@ install.
 
 Without a native backend, `quadrafiles` starts in the terminal instead and says so.
 
+**Windows installer.** Each GitHub release also attaches `Quadrafiles-<version>-setup.exe`:
+a per-user installer (no admin prompt) that adds a Start-menu entry and an optional desktop
+shortcut, plus `quadrafiles-tui.exe` for the terminal UI. It is not code-signed, so
+SmartScreen shows "Windows protected your PC" on first run: click "More info", then "Run
+anyway". `pipx install quadrafiles` avoids that.
+
 **macOS `.dmg`.** Each GitHub release also attaches a `Quadrafiles-<version>.dmg`. It is
 ad-hoc signed, not notarized, so macOS blocks a downloaded copy on first launch. After
 dragging it to Applications, clear the quarantine flag once and open it as normal:

@@ -234,11 +234,14 @@ _THUMBNAIL_SIZE_PX = 256
 
 def os_icons_enabled() -> bool:
     """Whether the running native app should look up real OS icons. Off by
-    default: quadraui's `icon_for_path`/`thumbnail_for_path` are thread-
-    affine (a worker thread crashes with "RenderCtx is unsendable") and can
-    block ~10s per call when run from the UI thread, so (quadraui#3652) until upstream
-    offers a safe seam the per-type badges (`views/file_icon.py`) are what
-    every backend paints. Opt in with `QUADRAFILES_OS_ICONS=1` to
+    default: quadraui's `icon_for_path`/`thumbnail_for_path` must run on
+    the UI thread (the worker-thread RenderCtx panic, quadraui#3652, is fixed
+    upstream), but there they still block for seconds and return `None` for
+    folders, apps and plain files (quadraui#3799, open). Re-checked on
+    quadraui 0.25.0 on macOS: ~2 s per call for a folder/.app/.hosts, ~0.2-0.5 s
+    for a document, ~0.05 s for a PNG; `None` for the first three. So the
+    per-type badges (`views/file_icon.py`) are what every backend paints until
+    #3799 is fixed. Opt in with `QUADRAFILES_OS_ICONS=1` to
     experiment; raster images still show their own picture either way."""
     import os
 
