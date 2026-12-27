@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
 ### Fixed
 - The window/Dock/taskbar icon: a pip-installed app showed the Python interpreter's icon on
   macOS and Windows because the app icon was never passed to quadraui. It is now passed on
