@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-27
+
 ### Fixed
 - Native windows: the menu row has vertical padding, so the labels are no longer cramped.
 
