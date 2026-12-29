@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-29
+
+### Changed
+- macOS title-band toolbar: tighter spacing between the view buttons, and Back and Forward are the same size.
+
 ## [1.0.4] - 2026-12-28
 
 ### Changed

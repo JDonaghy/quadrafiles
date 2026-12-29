@@ -975,9 +975,9 @@ _TOOLBAR_TUI_VIEW_CELLS = 24
 # gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
 # imports this module).
 _TOOLBAR_ITEM_GAP_PX = 2.0
-# Padding inside each title-band button's pill (px per side). 5.0 left the four
-# view icons visibly spread out; 2.0 keeps a comfortable hit target.
-_TOOLBAR_BUTTON_PADDING_PX = 2.0
+# Padding inside each title-band button's pill (px per side). 5.0 and 2.0 both left the
+# four view icons visibly spread out.
+_TOOLBAR_BUTTON_PADDING_PX = 0.0
 _VIEW_MODE_TITLES = {"icons": "Icons", "list": "List", "columns": "Columns", "gallery": "Gallery"}
 
 
@@ -1142,8 +1142,8 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
                 "id": TOOLBAR_NAV_GROUP_ID,
                 "exclusive": False,
                 "items": [
-                    {"Action": {"id": ADDR_BACK_ACTION, "label": "‹", "enabled": can_back, "tooltip": "Back"}},
-                    {"Action": {"id": ADDR_FORWARD_ACTION, "label": "   ›   " if title_bar else "›", "enabled": can_forward, "tooltip": "Forward"}},
+                    {"Action": {"id": ADDR_BACK_ACTION, "label": "  ‹  " if title_bar else "‹", "enabled": can_back, "tooltip": "Back"}},
+                    {"Action": {"id": ADDR_FORWARD_ACTION, "label": "  ›  " if title_bar else "›", "enabled": can_forward, "tooltip": "Forward"}},
                 ],
             }
         },
