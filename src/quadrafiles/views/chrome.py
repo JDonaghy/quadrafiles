@@ -975,6 +975,9 @@ _TOOLBAR_TUI_VIEW_CELLS = 24
 # gallery/inspector spacing scale's `_SPACE_SM`; not imported -- `details`
 # imports this module).
 _TOOLBAR_ITEM_GAP_PX = 2.0
+# Padding inside each title-band button's pill (px per side). 5.0 left the four
+# view icons visibly spread out; 2.0 keeps a comfortable hit target.
+_TOOLBAR_BUTTON_PADDING_PX = 2.0
 _VIEW_MODE_TITLES = {"icons": "Icons", "list": "List", "columns": "Columns", "gallery": "Gallery"}
 
 
@@ -1185,7 +1188,7 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
         # the strip so every button in the bar is consistent. Pixel backends
         # only; the TUI ignores them.
         valign="Center" if title_bar else None,
-        button_padding=5.0 if title_bar else None,
+        button_padding=_TOOLBAR_BUTTON_PADDING_PX if title_bar else None,
         button_height=24.0 if title_bar else None,
     )
     if title_bar:
