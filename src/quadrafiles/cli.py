@@ -286,7 +286,12 @@ def _run_native(fm: FileManager, choosedir: str | None) -> int | None:
         details.use_native_column_weights()  # Finder-like Name/Kind widths
     fm._apply_native_theme()  # the engine default theme otherwise shows through
     fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
-    fm.client_side_titlebar = _NATIVE_BACKEND == "win"  # drawn title bar (quadraui 0.26): drag + window buttons
+    # Drawn Windows title bar (menu + drag gap + window buttons): built and
+    # tested headless, but quadraui 0.26.0's Windows window keeps its OS
+    # caption even with `client_side_titlebar=True` (a bare quadraui app does
+    # too: caption style still set, 31px non-client area), so enabling it now
+    # would show two sets of window buttons. Flip on once that works upstream.
+    fm.client_side_titlebar = False
     fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app
     try:
         run_native = fm.app.run_native

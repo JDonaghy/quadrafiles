@@ -5257,6 +5257,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 Button(glyph, id=f"fm:window:{name}", variant="Ghost", on_click=lambda n=name: self._window_control(n))
                 for name, glyph in WINDOW_BUTTONS
             ]
+            for button in buttons:
+                button.layout["size"] = {"Fixed": 40}  # else the row shares its width out equally
             top_leaf = Row(menu_leaf, drag, *buttons)
             top_leaf.layout["align"] = "center"
         elif self.pixel_badges:
@@ -6167,7 +6169,7 @@ if __name__ == "__main__":
             details.use_native_column_weights()  # Finder-like Name/Kind widths
         fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
-        fm.client_side_titlebar = _NATIVE_BACKEND == "win"
+        fm.client_side_titlebar = False  # see cli.py: quadraui 0.26.0's Windows caption ignores it
         try:
             fm.app.run_native(
                 title=fm.window_title, client_side_titlebar=fm.native_titlebar_search or fm.client_side_titlebar
