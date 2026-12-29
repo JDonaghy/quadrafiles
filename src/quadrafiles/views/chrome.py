@@ -1042,12 +1042,10 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     -- the path is the opt-in Path Bar's job), then right-aligned View, Sort,
     Tag, Share and "..." dropdown buttons, and the search field.
 
-    A `ToolbarStrip` (quadraui 0.23): `on_menu(id)` fires when a
-    `MenuButton` is clicked but the engine pops nothing up, so each id is
-    handed to `fm._on_toolbar_menu`, which builds the menu and anchors it
-    just below the strip at the last pointer position (the upstream
-    anchor-rect gap is JDonaghy/quadraui#3647, fixed upstream but not yet in a
-    release; see the TODO on `FileManager._toolbar_menu_anchor`).
+    A `ToolbarStrip`: `on_menu(id, rect)` fires when a `MenuButton` is
+    clicked but the engine pops nothing up, so each id is handed to
+    `fm._on_toolbar_menu`, which builds the menu and anchors it just below
+    the clicked button's own `rect` (quadraui 0.26, #3647).
     The search field stays the existing one-segment `StatusBar` because the
     strip's embedded `Field` has no Python callbacks yet
     (JDonaghy/quadraui#3648); its id `fm:addr:{index}:search` and its
@@ -1066,8 +1064,8 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
             _on_nav_click(fm, button_id)
         fm._after_event()
 
-    def on_menu(menu_id: str) -> None:
-        fm._on_toolbar_menu(menu_id)
+    def on_menu(menu_id: str, rect: dict) -> None:
+        fm._on_toolbar_menu(menu_id, rect)
         fm._after_event()
 
     def on_search_click(clicked_id: str) -> None:

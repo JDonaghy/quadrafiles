@@ -178,24 +178,30 @@ def test_the_share_menu_offers_copy_and_reveal(fm):
     assert fm.actions.revealed == [str(fm.selected_file.path)]
 
 
-def test_a_keyboard_activation_opens_the_menu_at_the_strips_left_edge(fm):
-    """No pointer at all (Enter/Space on a focused button): the engine's
-    `MenuRequested` still arrives, and the dropdown anchors deterministically
-    at the toolbar's own left edge instead of a stale pointer position."""
-    fm.step({"Toolbar": [f"fm:addr:{fm.active_tab}:toolbar", {"MenuRequested": {"id": chrome.TOOLBAR_SORT_ID}}]})
+def _menu_requested(fm, x: float, y: float = 1.0, w: float = 8.0, h: float = 1.0):
+    """The engine's `MenuRequested` for the Sort button, carrying that pill's
+    painted bounds (`rect`, quadraui 0.26 / #3647) the way a real click does."""
+    rect = {"x": x, "y": y, "width": w, "height": h}
+    fm.step(
+        {"Toolbar": [f"fm:addr:{fm.active_tab}:toolbar", {"MenuRequested": {"id": chrome.TOOLBAR_SORT_ID, "rect": rect}}]}
+    )
+
+
+def test_a_toolbar_menu_opens_just_below_the_button_that_asked_for_it(fm):
+    """The dropdown anchors on the requesting button's own `rect`, wherever
+    the pointer happens to be: the pointer is parked far from the toolbar."""
+    _hover(fm, 90.0, 20.0)  # somewhere in the file grid
+    _menu_requested(fm, 30.0)
 
     screen = fm.app.screen()
-    assert "Date Created" in screen, f"the Sort menu must open without a MouseUp:\n{screen}"
+    assert "Date Created" in screen, f"the Sort menu must open:\n{screen}"
     line = next(l for l in screen.splitlines() if "Date Created" in l)
-    assert line.index("Date Created") < 12, "anchored at the strip's left edge"
+    assert 28 <= line.index("Date Created") <= 36, "opens under the button, not at the pointer"
 
 
-def test_a_stale_pointer_off_the_toolbar_does_not_anchor_the_menu(fm):
-    _hover(fm, 90.0, 20.0)  # somewhere in the file grid
-    fm.step({"Toolbar": [f"fm:addr:{fm.active_tab}:toolbar", {"MenuRequested": {"id": chrome.TOOLBAR_SORT_ID}}]})
-
-    line = next(l for l in fm.app.screen().splitlines() if "Date Created" in l)
-    assert line.index("Date Created") < 12
+def test_the_menu_anchor_is_the_requesting_buttons_bottom_left(fm):
+    x, y, _w, _h = fm._toolbar_menu_anchor({"x": 120.0, "y": 40.0, "width": 60.0, "height": 24.0})
+    assert (x, y) == (120.0, 64.0)
 
 
 def test_the_tag_button_needs_a_tag_reader_and_a_selection(sample_tree):
@@ -411,3 +417,31 @@ def test_the_menu_row_gets_vertical_padding_only_on_a_native_window(sample_tree)
     native = FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
     native.pixel_badges = True
     assert details.title_row_px(native) == int(base * 1.5)
+
+
+def test_the_windows_title_bar_draws_window_buttons_that_drive_the_window(sample_tree):
+    """`client_side_titlebar` (Windows, quadraui 0.26): the top row carries
+    minimize / maximize / close buttons next to the menu, and pressing one
+    calls the matching window action."""
+
+    class Recorder:
+        def __init__(self, real):
+            self._real, self.calls = real, []
+
+        def __getattr__(self, name):
+            if name in ("minimize", "toggle_maximize", "close"):
+                return lambda: self.calls.append(name)
+            return getattr(self._real, name)
+
+    fm = FileManager(sample_tree, width=140, height=30, tag_reader=_NullTagReader())
+    fm.pixel_badges = True
+    fm.client_side_titlebar = True
+    fm.actions = Recorder(fm.actions)
+    fm.app.step()
+    top = next(ln for ln in fm.app.screen().splitlines() if "File" in ln)
+    assert "File" in top and "\u2013" in top and "\u25a1" in top and "\u2715" in top, top
+
+    for glyph, expected in (("\u2013", "minimize"), ("\u25a1", "toggle_maximize"), ("\u2715", "close")):
+        x, y = find_row(fm, glyph)
+        click(fm, x, y)
+        assert fm.actions.calls[-1] == expected, (glyph, fm.actions.calls)

@@ -286,6 +286,7 @@ def _run_native(fm: FileManager, choosedir: str | None) -> int | None:
         details.use_native_column_weights()  # Finder-like Name/Kind widths
     fm._apply_native_theme()  # the engine default theme otherwise shows through
     fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: title-bar-band search field
+    fm.client_side_titlebar = _NATIVE_BACKEND == "win"  # drawn title bar (quadraui 0.26): drag + window buttons
     fm._gui_session = True  # #92: Open in Terminal spawns the OS terminal app
     try:
         run_native = fm.app.run_native
@@ -293,7 +294,7 @@ def _run_native(fm: FileManager, choosedir: str | None) -> int | None:
         # elsewhere); `app_id`/`icon_name` only on a gtk build.
         run_native(
             title=fm.window_title,
-            client_side_titlebar=fm.native_titlebar_search,
+            client_side_titlebar=fm.native_titlebar_search or fm.client_side_titlebar,
             **_native_identity_kwargs(run_native),
         )
     except _Quit:

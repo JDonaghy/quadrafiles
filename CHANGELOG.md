@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Requires quadraui 0.26.0 (fixes macOS scroll direction, adds the toolbar button `rect`, tree-table `cell_padding_x` and window controls).
+- Toolbar dropdowns open under the clicked button (its reported bounds) instead of guessing from the pointer.
+- Native column gaps use the engine's cell padding instead of padding text with spaces.
+
+### Added
+- Windows: the title bar is drawn by the app (menu, drag area, minimize/maximize/close buttons), so the window always has working window controls.
+
 ## [1.0.3] - 2026-12-27
 
 ### Fixed

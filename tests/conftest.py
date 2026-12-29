@@ -303,7 +303,9 @@ def _restore_column_weights():
     from quadrafiles.views import details
 
     saved = (details._NAME_COLUMN_FLEX_WEIGHT, dict(details._COLUMN_SPECS), details._FIXED_COLUMN_FLEX_WEIGHTS)
+    pads = (details._RIGHT_ALIGN_HEADER_PAD, details._AFTER_RIGHT_PAD, details._CELL_PADDING_X)
     yield
+    details._RIGHT_ALIGN_HEADER_PAD, details._AFTER_RIGHT_PAD, details._CELL_PADDING_X = pads
     details._NAME_COLUMN_FLEX_WEIGHT = saved[0]
     details._COLUMN_SPECS.clear()
     details._COLUMN_SPECS.update(saved[1])

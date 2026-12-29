@@ -263,6 +263,12 @@ _RIGHT_ALIGN_HEADER_PAD = "   "
 # flush against the next column. A column that follows a right-aligned one
 # therefore also starts with this leading gap, which is not trimmed.
 _AFTER_RIGHT_PAD = "  "
+# Native windows get real cell padding from the engine instead (quadraui 0.26,
+# #3903: `TreeTable(cell_padding_x=...)`, pixels), so a right-aligned column
+# keeps its gap with no whitespace tricks; `use_native_column_weights` blanks
+# the two text pads above and sets this. `None` = the TUI, no engine padding.
+_CELL_PADDING_X: float | None = None
+_NATIVE_CELL_PADDING_X = 6.0
 
 # Date-valued columns this app also narrows for a tight column, the same
 # way Modified always has (`fmt.human_mtime`'s own `width_chars`) --
@@ -297,10 +303,9 @@ def _column_defs(column_ids: Sequence[str]) -> list[dict]:
 
     A `Right`-aligned header title (today, only "size") gets one trailing
     space baked in (`_RIGHT_ALIGN_HEADER_PAD`): the engine paints a header
-    title flush against its own column's edge -- `DataTable` has a
-    `cell_padding_x` knob now, but the `tree_table_controller` descriptor this
-    builds for still has none (#183; requested upstream as
-    JDonaghy/quadraui#3903, after which this padding can go) -- so a right-aligned title's last glyph otherwise
+    title flush against its own column's edge -- `TreeTable(cell_padding_x=...)` (quadraui 0.26, #3903) now does this
+    properly on a native window, which blanks this pad; the TUI keeps it
+    (#183) -- so a right-aligned title's last glyph otherwise
     lands right on the 1px/1-cell divider rule, with nothing visually
     separating it from the next column's own title starting flush on the
     other side (`Size` immediately followed by `Modified` reads as one
@@ -1449,6 +1454,10 @@ def use_native_column_weights() -> None:
     `_modified_column_width_cells` budget alike) agrees; never called by the
     TUI or the headless test harness."""
     global _NAME_COLUMN_FLEX_WEIGHT, _FIXED_COLUMN_FLEX_WEIGHTS
+    global _RIGHT_ALIGN_HEADER_PAD, _AFTER_RIGHT_PAD, _CELL_PADDING_X
+    _RIGHT_ALIGN_HEADER_PAD = ""  # the engine's cell padding replaces the text pads
+    _AFTER_RIGHT_PAD = ""
+    _CELL_PADDING_X = _NATIVE_CELL_PADDING_X
     _NAME_COLUMN_FLEX_WEIGHT = _NATIVE_COLUMN_WEIGHTS["name"]
     for col_id in ("size", "modified", "kind"):
         _COLUMN_SPECS[col_id] = dataclasses.replace(_COLUMN_SPECS[col_id], flex=_NATIVE_COLUMN_WEIGHTS[col_id])
@@ -2109,6 +2118,7 @@ def _list_leaf(
         # needs every letter, `j`/`k` included, to reach it as a plain
         # character instead of being swallowed as a navigation key first.
         vim_keys=False,
+        cell_padding_x=_CELL_PADDING_X,
         has_focus=is_active and fm.table_focus and not fm.edit_mode,
         bordered=True,
         striped=True,

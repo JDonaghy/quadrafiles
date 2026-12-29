@@ -221,7 +221,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from quadraui import QuadrauiError, QuiApp
-from quadraui.app import App, Column, Row, Split, Text
+from quadraui.app import App, Button, Column, Row, Split, Text
 
 # Unused directly in this module's own code since hot reload moved onto
 # `self.app` (`quadraui.app.App` claims the wake itself -- `_handle`'s own
@@ -397,6 +397,8 @@ from .ops import (
 # `UNDO_SUPPORTED` this same bare-name way from inside `ops.py`.
 from .tasks import TASK_WAKE, Task, TaskEngine
 
+# The drawn title bar's window buttons (`client_side_titlebar`): (name, glyph).
+WINDOW_BUTTONS = (("minimize", "\u2013"), ("maximize", "\u25a1"), ("close", "\u2715"))
 STARTUP_FOCUS_WAKE = "quadrafiles.startup_focus"  # re-seed keyboard focus once the live loop is running
 ICON_WAKE = "quadrafiles.icons"  # resolve the next few queued OS icons on the UI thread
 _ICON_BATCH = 4  # icons/thumbnails fetched per ICON_WAKE
@@ -970,6 +972,11 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # always reports the empty rect -- `FileManager` never sets
         # this itself.
         self.native_titlebar_search = False
+        # Windows (quadraui >= 0.26): `run_native(client_side_titlebar=True)`
+        # drops the OS caption, so the top row is the title bar -- menu,
+        # a draggable gap, and drawn minimize/maximize/close buttons. Off
+        # everywhere else (and on macOS the traffic lights are the OS's).
+        self.client_side_titlebar = False
         # Opt-in: whether there is a real terminal or window to title. The
         # TUI backend's `set_title` writes an OSC 0/2 escape straight to
         # stdout, so a headless run (Python driving `step`, the test suite,
@@ -4243,19 +4250,23 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             pending.skip()
         self._focus_grid()
 
-    def _toolbar_menu_anchor(self) -> tuple[float, float, float, float]:
-        """Where a toolbar dropdown (`chrome.toolbar_bar`) opens: just below
-        the toolbar row, at the pointer's own x when the last pointer position
-        seen was on that row (a click on the button), else at the strip's left
-        edge (a keyboard activation, where there is no pointer to read). The
-        engine hands a `MenuButton` request no anchor rect of its own
-        (JDonaghy/quadraui#3647), so this stands in for it.
+    def _window_control(self, name: str) -> None:
+        """A drawn title-bar button (`client_side_titlebar`) was pressed:
+        minimize / toggle maximize / close, through `self.actions` like every
+        other native-window call a handler makes."""
+        method = {"minimize": "minimize", "maximize": "toggle_maximize", "close": "close"}[name]
+        getattr(self.actions, method)()
 
-        TODO(quadraui >= 0.25.2): #3647 is fixed upstream (PR #3895) but not
-        in a release yet (0.25.1 predates it). After the next bump, read the
-        anchor rect off the `MenuRequested`/`OverflowRequested` event and
-        delete this method, `_last_pointer`/`_pointer_driven` and the
-        pointer tracking in `_handle` if nothing else uses them."""
+    def _toolbar_menu_anchor(self, rect: dict | None = None) -> tuple[float, float, float, float]:
+        """Where a toolbar dropdown (`chrome.toolbar_bar`) opens. With `rect`
+        (the clicked pill's own painted bounds, which quadraui >= 0.26 hands
+        `on_menu`/`on_overflow`, #3647) it opens just below that button.
+        Without one -- the Tag/Share icon buttons are plain `Action`s, whose
+        click carries no bounds -- it falls back to the last pointer position
+        seen on the toolbar row (a click), else the strip's left edge (a
+        keyboard activation, where there is no pointer to read)."""
+        if rect is not None:
+            return (float(rect["x"]), float(rect["y"]) + float(rect["height"]), 0.0, 0.0)
         rows = 2 + (1 if len(self.open) > 1 else 0)  # menu bar, [tab bar,] toolbar
         top = (rows - 1) * self._chrome_line_height
         bottom = rows * self._chrome_line_height
@@ -4270,7 +4281,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 return (pointer[0], pointer[1] + 0.5 * self._chrome_line_height, 0.0, 0.0)
         return (2.0, bottom, 0.0, 0.0)
 
-    def _on_toolbar_menu(self, menu_id: str) -> None:
+    def _on_toolbar_menu(self, menu_id: str, rect: dict | None = None) -> None:
         """A `chrome.toolbar_bar` `MenuButton` was clicked (or activated from
         the keyboard): put up its dropdown through the ordinary context-menu
         overlay, so a pick arrives as the same `ContextMenuItemActivated`
@@ -4278,7 +4289,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         browsed, Tag/Share on the selection (the folder itself when nothing
         is selected, for Share), and "..." is exactly the selection's
         right-click menu."""
-        anchor = self._toolbar_menu_anchor()
+        anchor = self._toolbar_menu_anchor(rect)
         nodes = self._selection_candidates()
         if menu_id == chrome.TOOLBAR_MORE_ID:
             self._request_context_menu(nodes, anchor)
@@ -5236,6 +5247,18 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
                 top_leaf.layout["align"] = "center"  # one cross-axis rule: every child centred on the traffic lights
             else:
                 top_leaf = Row(_as_title_bar_content(menu_leaf), chrome.title_bar_search_leaf(self), gutter)
+        elif self.client_side_titlebar:
+            # The drawn title bar: the menu at the leading edge (clickable, so
+            # not title-bar content), the empty gap after it marked as the
+            # window's drag/maximize zone, then the window buttons.
+            drag = _as_title_bar_content(Text(" ", id="fm:titlebar:drag"))
+            drag.layout["size"] = {"Weight": 1.0}
+            buttons = [
+                Button(glyph, id=f"fm:window:{name}", variant="Ghost", on_click=lambda n=name: self._window_control(n))
+                for name, glyph in WINDOW_BUTTONS
+            ]
+            top_leaf = Row(menu_leaf, drag, *buttons)
+            top_leaf.layout["align"] = "center"
         elif self.pixel_badges:
             # A native window's menu row: `MenuBar` paints its labels at the
             # top of whatever height it gets, so the extra height is split
@@ -6144,8 +6167,11 @@ if __name__ == "__main__":
             details.use_native_column_weights()  # Finder-like Name/Kind widths
         fm._apply_native_theme()  # the engine default theme otherwise shows through (no OS theme event arrives)
         fm.native_titlebar_search = _NATIVE_BACKEND == "macos"  # #219: keep in sync with cli.py's own entry
+        fm.client_side_titlebar = _NATIVE_BACKEND == "win"
         try:
-            fm.app.run_native(title=fm.window_title, client_side_titlebar=fm.native_titlebar_search)
+            fm.app.run_native(
+                title=fm.window_title, client_side_titlebar=fm.native_titlebar_search or fm.client_side_titlebar
+            )
         except _Quit:
             pass
     else:
