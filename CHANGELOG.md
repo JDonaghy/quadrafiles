@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-28
+
 ### Changed
 - Requires quadraui 0.26.0 (fixes macOS scroll direction, adds the toolbar button `rect`, tree-table `cell_padding_x` and window controls).
 - Toolbar dropdowns open under the clicked button (its reported bounds) instead of guessing from the pointer.
