@@ -258,7 +258,7 @@ def test_show_path_bar_puts_the_crumbs_on_the_bottom_row_and_a_crumb_navigates(s
     assert sample_tree.name in path_row and "alpha" in path_row, f"crumbs expected above the status line:\n{path_row}"
 
     depth = len(sample_tree.parts) - 1
-    fm.step({"Breadcrumbs": ["fm:addr:0", {"CrumbClicked": {"index": depth}}]})
+    fm.step({"Breadcrumbs": ["fm:pathbar:0", {"CrumbClicked": {"index": depth}}]})
     assert fm.cursor.path == sample_tree
 
     fm.step({"MenuActivated": chrome.MENU_VIEW_PATH_BAR_ID})

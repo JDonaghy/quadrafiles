@@ -5184,7 +5184,13 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             # Finder's opt-in Path Bar (View > Show Path Bar): the folder's
             # breadcrumbs on a row of their own above the status line --
             # the toolbar itself carries only the folder's name by default.
-            path_leaf = chrome.path_bar(self, self.active_tab, self.cursor)
+            # Its own id: the tab's address bar (a search tab's `StatusBar`,
+            # the classic breadcrumb row) already owns `fm:addr:<tab>`, and
+            # a duplicate leaf id makes the native renderer reject the whole
+            # frame (the app exits the moment a search tab opens).
+            path_leaf = chrome.path_bar(
+                self, self.active_tab, self.cursor, node_id=f"fm:pathbar:{self.active_tab}"
+            )
             _set_fixed_size(path_leaf, bottom_px)
             outer = Column(body, path_leaf, bottom_leaf, gap=0.0)
         else:

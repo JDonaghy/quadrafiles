@@ -297,3 +297,23 @@ def test_the_slash_filter_narrows_the_results(search_tree):
     _type(fm, ".md")
 
     assert _results(fm) == ["Report-final.md"]
+
+
+@pytest.mark.parametrize("address_style", ["finder", "classic"])
+@pytest.mark.parametrize("view_mode", ["icons", "list", "columns", "gallery"])
+def test_typing_a_search_with_the_path_bar_shown_renders(search_tree, view_mode, address_style):
+    """The frozen apps exited the moment a search tab opened with View > Show
+    Path Bar on: the bottom path bar and the search tab's own address bar
+    were both `fm:addr:<tab>`, and the engine rejects a frame with a duplicate
+    leaf id (`DecodeFailedError`). The test profile's settings file starts
+    fresh (Path Bar off), which is why nothing caught it."""
+    fm = _fm(search_tree)
+    fm.show_path_bar = True
+    fm.address_style = address_style
+    fm.view_mode = view_mode
+    click(fm, *find_row(fm, "⌕ Search")) if address_style == "finder" else fm._start_search()
+    _type(fm, "rep")  # `step` re-renders after every key; a duplicate id raises here
+    assert fm.cursor.search is not None
+    _settle(fm)
+    assert "report.txt" in _results(fm)
+    assert fm.app.screen()

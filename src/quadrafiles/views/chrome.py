@@ -911,7 +911,7 @@ def _on_nav_click(fm, clicked_id: str) -> bool:
     return False
 
 
-def path_bar(fm, index: int, folder, *, size="1fr") -> Node:
+def path_bar(fm, index: int, folder, *, size="1fr", node_id: str | None = None) -> Node:
     """The typed `Breadcrumbs` path for `folder` -- the old default address
     bar's centre, and now Finder's opt-in bottom "Path Bar" (View > Show
     Path Bar, `fm.show_path_bar`). `on_click` (a `CrumbClicked`) navigates;
@@ -937,7 +937,7 @@ def path_bar(fm, index: int, folder, *, size="1fr") -> Node:
 
     return Breadcrumbs(
         _breadcrumb_crumbs(fm, folder),
-        id=f"fm:addr:{index}",
+        id=node_id or f"fm:addr:{index}",
         on_click=on_crumb_click,
         on_edit_request=on_edit_request,
         on_crumb_menu=on_crumb_menu,
