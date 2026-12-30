@@ -83,7 +83,7 @@
 <rect x="918.0" y="90.0" width="162.0" height="18.0" fill="#000000"/>
 <rect x="0.0" y="108.0" width="27.0" height="18.0" fill="#000000"/>
 <rect x="27.0" y="108.0" width="603.0" height="18.0" fill="#1e1e1e"/>
-<text x="27.0" y="122.0" fill="#d4d4d4" xml:space="preserve" textLength="603.0" lengthAdjust="spacingAndGlyphs">Modified: Today at 7:56 PM                                         </text>
+<text x="27.0" y="122.0" fill="#d4d4d4" xml:space="preserve" textLength="603.0" lengthAdjust="spacingAndGlyphs">Modified: Today at 9:39 PM                                         </text>
 <rect x="630.0" y="108.0" width="18.0" height="18.0" fill="#000000"/>
 <rect x="648.0" y="108.0" width="9.0" height="18.0" fill="#1e1e1e"/>
 <text x="648.0" y="122.0" fill="#3c3c3c" xml:space="preserve" textLength="9.0" lengthAdjust="spacingAndGlyphs">│</text>
@@ -93,7 +93,7 @@
 <rect x="1062.0" y="108.0" width="18.0" height="18.0" fill="#000000"/>
 <rect x="0.0" y="126.0" width="27.0" height="18.0" fill="#000000"/>
 <rect x="27.0" y="126.0" width="603.0" height="18.0" fill="#1e1e1e"/>
-<text x="27.0" y="140.0" fill="#d4d4d4" xml:space="preserve" textLength="603.0" lengthAdjust="spacingAndGlyphs">Created: Today at 7:56 PM                                          </text>
+<text x="27.0" y="140.0" fill="#d4d4d4" xml:space="preserve" textLength="603.0" lengthAdjust="spacingAndGlyphs">Created: Today at 9:39 PM                                          </text>
 <rect x="630.0" y="126.0" width="18.0" height="18.0" fill="#000000"/>
 <rect x="648.0" y="126.0" width="9.0" height="18.0" fill="#1e1e1e"/>
 <text x="648.0" y="140.0" fill="#3c3c3c" xml:space="preserve" textLength="9.0" lengthAdjust="spacingAndGlyphs">│</text>
@@ -129,7 +129,7 @@
 <rect x="675.0" y="180.0" width="99.0" height="18.0" fill="#262628"/>
 <text x="675.0" y="194.0" fill="#9d9d9d" xml:space="preserve" textLength="99.0" lengthAdjust="spacingAndGlyphs">Created    </text>
 <rect x="774.0" y="180.0" width="144.0" height="18.0" fill="#262628"/>
-<text x="774.0" y="194.0" fill="#dcdce6" xml:space="preserve" textLength="144.0" lengthAdjust="spacingAndGlyphs">Today at 7:56 PM</text>
+<text x="774.0" y="194.0" fill="#dcdce6" xml:space="preserve" textLength="144.0" lengthAdjust="spacingAndGlyphs">Today at 9:39 PM</text>
 <rect x="918.0" y="180.0" width="144.0" height="18.0" fill="#262628"/>
 <rect x="1062.0" y="180.0" width="18.0" height="18.0" fill="#000000"/>
 <rect x="0.0" y="198.0" width="27.0" height="18.0" fill="#000000"/>
@@ -141,7 +141,7 @@
 <rect x="675.0" y="198.0" width="99.0" height="18.0" fill="#262628"/>
 <text x="675.0" y="212.0" fill="#9d9d9d" xml:space="preserve" textLength="99.0" lengthAdjust="spacingAndGlyphs">Modified   </text>
 <rect x="774.0" y="198.0" width="144.0" height="18.0" fill="#262628"/>
-<text x="774.0" y="212.0" fill="#dcdce6" xml:space="preserve" textLength="144.0" lengthAdjust="spacingAndGlyphs">Today at 7:56 PM</text>
+<text x="774.0" y="212.0" fill="#dcdce6" xml:space="preserve" textLength="144.0" lengthAdjust="spacingAndGlyphs">Today at 9:39 PM</text>
 <rect x="918.0" y="198.0" width="144.0" height="18.0" fill="#262628"/>
 <rect x="1062.0" y="198.0" width="18.0" height="18.0" fill="#000000"/>
 <rect x="0.0" y="216.0" width="27.0" height="18.0" fill="#000000"/>
@@ -380,6 +380,6 @@
 <rect x="0.0" y="594.0" width="54.0" height="18.0" fill="#262628"/>
 <text x="0.0" y="608.0" fill="#f5e08a" xml:space="preserve" textLength="54.0" lengthAdjust="spacingAndGlyphs"> Demo </text>
 <rect x="54.0" y="594.0" width="270.0" height="18.0" fill="#262628"/>
-<text x="54.0" y="608.0" fill="#dcdce6" xml:space="preserve" textLength="270.0" lengthAdjust="spacingAndGlyphs"> 10 items, 304.4 GB available </text>
+<text x="54.0" y="608.0" fill="#dcdce6" xml:space="preserve" textLength="270.0" lengthAdjust="spacingAndGlyphs"> 10 items, 243.0 GB available </text>
 <rect x="324.0" y="594.0" width="756.0" height="18.0" fill="#262628"/>
 </svg>
