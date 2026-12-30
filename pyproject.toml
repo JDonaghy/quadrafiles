@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "quadrafiles"
-version = "1.0.6"
+version = "1.0.7"
 description = "A cross-backend file manager built on quadraui's Python bindings — the same code runs in the terminal (TUI) and as a native desktop window."
 readme = "README.md"
 requires-python = ">=3.10"

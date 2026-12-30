@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-30
+
+### Changed
+- README screenshots regenerated from the current build (native and terminal).
+- README states the size of the code base (about 10,000 lines of Python), with `scripts/count_loc.py` to recount it.
+
 ## [1.0.6] - 2026-12-29
 
 ### Fixed
