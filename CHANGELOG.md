@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-29
+
+### Fixed
+- The app exited on the first keystroke in the search field when View > Show Path Bar was on (the Path Bar and the search tab's address bar shared one element id, which the native renderer rejects).
+
 ## [1.0.5] - 2026-12-29
 
 ### Changed
