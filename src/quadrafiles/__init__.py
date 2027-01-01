@@ -7,7 +7,7 @@ standalone, coord-managed demo (the flagship "prototype in your terminal,
 ship a native GUI for free" showcase)."""
 
 __all__ = ["FileManager", "Node", "build_root"]
-__version__ = "1.0.8"
+__version__ = "1.0.9"
 
 
 def __getattr__(name: str):
