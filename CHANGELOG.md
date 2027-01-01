@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A single-file, terminal-only Linux binary (`quadrafiles-tui-<version>-linux-x86_64` and `-aarch64`), built by `release-linux.yml` and attached to each release. No Python or GTK needed.
+
 ## [1.0.8] - 2026-12-31
 
 ### Changed

@@ -49,6 +49,11 @@ install.
 
 Without a native backend, `quadrafiles` starts in the terminal instead and says so.
 
+**Linux terminal-only binary.** Each GitHub release also attaches
+`quadrafiles-tui-<version>-linux-x86_64` and `...-linux-aarch64`: a single file that always
+starts the terminal UI and needs no Python and no GTK. Download it, `chmod +x` it and run
+it. It needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Mint 22 or later).
+
 **Windows installer.** Each GitHub release also attaches `Quadrafiles-<version>-setup.exe`:
 a per-user installer (no admin prompt) that adds a Start-menu entry and an optional desktop
 shortcut, plus `quadrafiles-tui.exe` for the terminal UI. It is not code-signed, so
