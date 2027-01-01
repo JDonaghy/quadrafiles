@@ -138,6 +138,13 @@ class Settings:
     show_hidden: bool = False
     show_extensions: bool = True
 
+    # Nerd Font icons in the terminal (`View > Use Nerd Font Icons`). Tri-state:
+    # `None` means "follow the terminal guess" (`theme.detect_nerd_fonts`), an
+    # explicit `True`/`False` is the user's remembered choice. The
+    # `--nerd-fonts`/`--no-nerd-fonts` flags and `$QUADRAFILES_NERD_FONTS` still
+    # win for one run without changing what is saved.
+    nerd_fonts: bool | None = None
+
     # Global column order/visibility (#205/#98): every folder without its
     # own `FolderView.column_order`/`.hidden_columns` override follows
     # these -- see `resolved_column_order`/`resolved_hidden_columns`.
@@ -247,6 +254,7 @@ def _settings_from_dict(raw: dict) -> Settings:
         sidebar_visible=bool(sidebar_visible) if sidebar_visible is not None else None,
         show_hidden=bool(raw.get("show_hidden", False)),
         show_extensions=bool(raw.get("show_extensions", True)),
+        nerd_fonts=raw["nerd_fonts"] if isinstance(raw.get("nerd_fonts"), bool) else None,
         column_order=DEFAULT_COLUMN_ORDER if column_order is None else tuple(column_order),
         hidden_columns=DEFAULT_HIDDEN_COLUMNS if hidden_columns is None else frozenset(hidden_columns),
     )
@@ -276,6 +284,7 @@ def _settings_to_dict(settings: Settings) -> dict:
         "sidebar_visible": settings.sidebar_visible,
         "show_hidden": settings.show_hidden,
         "show_extensions": settings.show_extensions,
+        "nerd_fonts": settings.nerd_fonts,
         "column_order": list(settings.column_order),
         "hidden_columns": sorted(settings.hidden_columns),
     }

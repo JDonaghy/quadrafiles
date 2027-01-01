@@ -98,6 +98,7 @@ MENU_VIEW_ID = "menu:view"
 MENU_VIEW_SIDEBAR_ID = "view:sidebar"
 MENU_VIEW_PREVIEW_ID = "view:preview"
 MENU_VIEW_PATH_BAR_ID = "view:path_bar"
+MENU_VIEW_NERD_FONTS_ID = "view:nerd_fonts"
 MENU_VIEW_HIDDEN_ID = "view:hidden"
 MENU_VIEW_EXTENSIONS_ID = "view:extensions"
 MENU_VIEW_SHOW_VIEW_OPTIONS_ID = "view:show_view_options"
@@ -142,6 +143,7 @@ def _menu_bar(
     preview_visible: bool,
     has_clipboard: bool,
     show_path_bar: bool = False,
+    nerd_fonts: bool | None = None,
     undo_label: str | None = None,
     redo_label: str | None = None,
     show_hidden: bool = False,
@@ -341,6 +343,20 @@ def _menu_bar(
                     "Hide Filename Extensions" if show_extensions else "Show Filename Extensions"
                 ),
                 id=MENU_VIEW_EXTENSIONS_ID,
+            ),
+            # Terminal only (`nerd_fonts` is `None` on a native window, which
+            # bundles its own icon font): a remembered choice that applies on
+            # the next launch.
+            *(
+                [
+                    MenuItem(
+                        _styled_text("Use Nerd Font Icons"),
+                        id=MENU_VIEW_NERD_FONTS_ID,
+                        checked=nerd_fonts,
+                    )
+                ]
+                if nerd_fonts is not None
+                else []
             ),
             MenuSeparator(),
             MenuItem(

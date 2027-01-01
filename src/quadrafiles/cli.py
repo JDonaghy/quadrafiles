@@ -237,14 +237,15 @@ def _write_choosedir(choosedir: str | None, folder: Path) -> None:
 
 def _run_tui(fm: FileManager, flags: set[str], choosedir: str | None) -> int:
     fm.enable_fs_watch()  # external edits show up with no Refresh
-    # Nerd Font glyphs if the terminal can paint them (`--nerd-fonts`/
-    # `--no-nerd-fonts` to force it; see `detect_nerd_fonts`).
+    # Nerd Font glyphs unless the user turned them off (View > Use Nerd Font
+    # Icons, remembered) or the terminal is known to lack them; `--nerd-fonts`/
+    # `--no-nerd-fonts` force it for one run (see `detect_nerd_fonts`).
     if "--nerd-fonts" in flags:
         nerd = True
     elif "--no-nerd-fonts" in flags:
         nerd = False
     else:
-        nerd = detect_nerd_fonts()
+        nerd = detect_nerd_fonts(saved=fm._settings.nerd_fonts)
     fm.set_nerd_fonts(nerd)
     fm._gui_session = False  # #92: Open in Editor/Open in Terminal's TUI-subshell half
     _wrap_quit(fm)  # real terminal: raw mode, live redraw on key events

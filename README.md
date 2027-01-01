@@ -82,8 +82,16 @@ quadrafiles --native        # force a native window (error if unavailable)
 
 With no folder it opens your home directory. Other flags: `--reload` (hot-reload the
 app's own source while developing), `--nerd-fonts` / `--no-nerd-fonts` (glyph icons in
-the terminal; auto-detected in Ghostty, kitty and WezTerm), `--dump` (print the
+the terminal, for one run), `--dump` (print the
 descriptor tree).
+
+**Nerd Font icons in the terminal.** The terminal UI paints Nerd Font glyphs by default
+(except in Apple Terminal, the Linux console and a native Windows console, which lack the
+symbols) and falls back to plain Unicode icons where you turn them off. If the icons show as
+empty boxes, choose View > Use Nerd Font Icons to switch them off; the choice is remembered
+and applies the next time you start quadrafiles. `--nerd-fonts` / `--no-nerd-fonts` or
+`QUADRAFILES_NERD_FONTS=1|0` override it for one run, and `"nerd_fonts"` in `settings.json`
+holds the saved choice (remove it to go back to the default).
 
 **Linux desktop entry and icon.** To get a launcher entry and the taskbar icon:
 
@@ -180,7 +188,7 @@ no backend branches in the render path, and destructive operations only go throu
 trash. [`docs/VISION.md`](docs/VISION.md) explains what the app is for and what it aims
 at.
 
-The app is about 10,000 lines of Python (version 1.0.10), counting code only: no blank
+The app is about 10,000 lines of Python (version 1.0.11), counting code only: no blank
 lines, comments or docstrings, which roughly double the raw line count. The tests add
 about 9,700 more. `python scripts/count_loc.py` recounts both; update the figures here
 now and then.

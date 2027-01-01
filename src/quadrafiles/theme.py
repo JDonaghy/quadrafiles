@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 from quadraui import InternalError
 
@@ -25,41 +26,41 @@ def _styled_text(text: str) -> dict:
     return {"spans": [{"text": text, "fg": None, "bg": None}]}
 
 
-# Terminals that ship the Nerd Font symbols built in, so codicon glyphs paint
-# whatever font the user picked. Matched as substrings of `$TERM_PROGRAM`/
-# `$TERM`, or of tmux's `client_termname`/`client_termtype` when running
-# inside tmux (which hides the outer terminal from the environment).
-_NERD_FONT_TERMINALS = ("ghostty", "kitty", "wezterm")
 NERD_FONTS_ENV = "QUADRAFILES_NERD_FONTS"
 # Read when NERD_FONTS_ENV is unset: the variable's name before the app was renamed.
 LEGACY_NERD_FONTS_ENV = "QUADRAUI_FILES_NERD_FONTS"
 
 
-def detect_nerd_fonts(env: dict[str, str] | None = None) -> bool:
-    """Whether this terminal can paint Nerd Font glyphs. A terminal can't
-    report its font, so this is a best guess: `$QUADRAFILES_NERD_FONTS`
-    (`1`/`0`) decides outright; otherwise yes for terminals that bundle the
-    symbols (Ghostty, kitty, WezTerm) -- seen through tmux too -- and no
-    otherwise, which keeps the plain-Unicode fallbacks."""
+# Terminals known to lack the Nerd Font symbols: Apple's Terminal and the bare
+# Linux console. Anywhere else the icons are assumed to paint (a Nerd Font is
+# the common choice for a terminal file manager, and the plain-Unicode icons
+# are one setting away), the same trade-off vimcode makes.
+_NO_NERD_FONT_TERMINALS = ("apple_terminal", "linux")
+
+
+def detect_nerd_fonts(
+    env: dict[str, str] | None = None, *, saved: bool | None = None, platform: str | None = None
+) -> bool:
+    """Whether to paint Nerd Font glyphs in the terminal. A terminal can't
+    report its font, so this is a policy, in order: `$QUADRAFILES_NERD_FONTS`
+    (`1`/`0`) for this run; then `saved`, the remembered choice
+    (`Settings.nerd_fonts`, set from View > Use Nerd Font Icons); then on,
+    except on a native Windows console (Consolas/Cascadia Mono ship without the
+    symbols; WSL counts as Linux and gets them) and in terminals known to
+    lack them (Apple Terminal, the Linux console)."""
     env = dict(os.environ) if env is None else env
     override = env.get(NERD_FONTS_ENV, env.get(LEGACY_NERD_FONTS_ENV))
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no", "off")
+    if saved is not None:
+        return saved
+    if (sys.platform if platform is None else platform) == "win32":
+        return False
     if env.get("GHOSTTY_RESOURCES_DIR") or env.get("KITTY_WINDOW_ID") or env.get("WEZTERM_EXECUTABLE"):
         return True
-    names = [env.get("TERM_PROGRAM", ""), env.get("TERM", "")]
-    if env.get("TMUX"):
-        try:
-            names.append(
-                subprocess.run(
-                    ["tmux", "display", "-p", "#{client_termname} #{client_termtype}"],
-                    capture_output=True, text=True, timeout=1,
-                ).stdout
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-    blob = " ".join(names).lower()
-    return any(name in blob for name in _NERD_FONT_TERMINALS)
+    names = [env.get("TERM_PROGRAM", "").lower()]
+    term = env.get("TERM", "").lower()
+    return not (names[0] in _NO_NERD_FONT_TERMINALS or term in _NO_NERD_FONT_TERMINALS)
 
 
 # --- chrome: status bar -------------------------------------------------------

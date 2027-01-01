@@ -1387,6 +1387,22 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         self._mark_settings_dirty()
 
     @property
+    def nerd_fonts_wanted(self) -> bool:
+        """What View > Use Nerd Font Icons shows as checked: the remembered
+        choice, else what this run is actually painting."""
+        saved = self._settings.nerd_fonts
+        return self._nerd_fonts_enabled if saved is None else saved
+
+    def _toggle_nerd_fonts(self) -> None:
+        """Remember the opposite choice. The terminal backend takes its icon
+        mode once, before it starts (`set_nerd_fonts`'s own doc), so this
+        applies on the next launch."""
+        self._settings.nerd_fonts = not self.nerd_fonts_wanted
+        self._mark_settings_dirty()
+        state = "on" if self._settings.nerd_fonts else "off"
+        self.message = f"Nerd Font icons {state}; takes effect next time you start quadrafiles"
+
+    @property
     def show_path_bar(self) -> bool:
         return self.model.show_path_bar
 
@@ -2800,6 +2816,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._toggle_preview()
         elif item_id == chrome.MENU_VIEW_PATH_BAR_ID:
             self.show_path_bar = not self.show_path_bar
+        elif item_id == chrome.MENU_VIEW_NERD_FONTS_ID:
+            self._toggle_nerd_fonts()
         elif item_id == MENU_VIEW_HIDDEN_ID:
             self._toggle_show_hidden()
         elif item_id == MENU_VIEW_EXTENSIONS_ID:
@@ -5209,6 +5227,7 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             preview_visible=self.preview_visible if self.view_mode != "gallery" else inspector.shown(self),
             has_clipboard=bool(self._clipboard),
             show_path_bar=self.show_path_bar,
+            nerd_fonts=None if self.pixel_badges else self.nerd_fonts_wanted,
             undo_label=self._undo_label(),
             redo_label=self._redo_label(),
             show_hidden=self.show_hidden,

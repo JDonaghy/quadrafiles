@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.11] - 2027-01-01
+
+### Changed
+- The terminal UI now paints Nerd Font icons by default, instead of only in Ghostty, kitty and WezTerm (so Windows Terminal and other terminals get them). Apple Terminal, the Linux console and a native Windows console keep the plain-Unicode icons, as before.
+
+### Added
+- View > Use Nerd Font Icons (terminal only) turns the icons off or on and remembers the choice in `settings.json` (`"nerd_fonts"`); it applies the next time you start quadrafiles. `--nerd-fonts`, `--no-nerd-fonts` and `QUADRAFILES_NERD_FONTS` still override it for one run.
+
 ## [1.0.10] - 2027-01-01
 
 ### Added
