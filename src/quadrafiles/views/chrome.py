@@ -87,6 +87,7 @@ MENU_FILE_RENAME_ID = "file:rename"
 MENU_FILE_DUPLICATE_ID = "file:duplicate"
 MENU_FILE_TRASH_ID = "file:trash"
 MENU_FILE_FIND_ID = "file:find"
+MENU_FILE_QUIT_ID = "file:quit"
 MENU_EDIT_ID = "menu:edit"
 MENU_EDIT_UNDO_ID = "edit:undo"
 MENU_EDIT_REDO_ID = "edit:redo"
@@ -259,6 +260,12 @@ def _menu_bar(
                 _styled_text("Find…"),
                 id=MENU_FILE_FIND_ID,
                 key_equivalent=keymap.key_equivalent("fm:accel:search"),
+            ),
+            MenuSeparator(),
+            MenuItem(
+                _styled_text("Quit"),
+                id=MENU_FILE_QUIT_ID,
+                key_equivalent=keymap.key_equivalent("fm:accel:quit"),
             ),
         ],
         id=MENU_FILE_ID,
@@ -1023,16 +1030,16 @@ def unified_toolbar(fm) -> bool:
 
 def hoisted_toolbar(fm) -> bool:
     """Whether the toolbar is lifted out of the listing pane into its own
-    full-width row under the menu bar. Native windows without the macOS
-    title-row strip (Windows, Linux GTK): left inside the listing pane, the
+    full-width row under the menu bar. Every host without the macOS
+    title-row strip (Windows, Linux GTK, and the terminal, where Gallery
+    squeezed the toolbar into the left pane and dropped its view buttons): left inside the listing pane, the
     toolbar shrank and its right-hand buttons jumped left whenever the
     inspector pane opened beside the listing (switching to Columns or
     Gallery) -- the button you just pressed moved. A full-width row never
     changes size with the panes below it. Same plain-folder-tab conditions as
     `unified_toolbar`."""
     return (
-        fm.pixel_badges
-        and not fm.native_titlebar_search
+        not fm.native_titlebar_search
         and fm.address_style == "finder"
         and fm.edit_mode != "goto"
         and _search_of(fm.cursor) is None
@@ -1087,9 +1094,9 @@ def toolbar_bar(fm, index: int, folder, *, title_bar: bool = False) -> Node:
     # Back/Forward + title off first, so the optional buttons are dropped
     # app-side in order Tag/Share, then View, as the pane narrows.
     pane_cells = details._grid_pane_width_cells(fm) / max(1.0, fm._char_width)
-    if title_bar:
-        # The unified strip spans the window (less the search field), not
-        # the listing pane.
+    if title_bar or hoisted_toolbar(fm):
+        # The unified (or hoisted) strip spans the window (less the search
+        # field), not the listing pane.
         pane_cells = fm._viewport_width / max(1.0, fm._char_width) - 24
     if fm.pixel_badges and not title_bar:
         # A native window without the unified title-row strip (Windows, Linux

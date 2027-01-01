@@ -320,7 +320,8 @@ def test_the_toolbar_row_is_taller_on_a_real_native_window(fm):
     exactly one chrome row on the TUI."""
     from quadrafiles.views import details
 
-    tui = details.toolbar_px(fm)
+    tui = details.hoisted_toolbar_px(fm)  # the TUI's toolbar is hoisted too (full-width row)
+    assert tui > 0
     fm.pixel_badges = True
     assert details.hoisted_toolbar_px(fm) == int(tui * 1.5)
     # ...and on a window without the title-row strip the in-pane row is gone:
@@ -445,3 +446,15 @@ def test_the_windows_title_bar_draws_window_buttons_that_drive_the_window(sample
         x, y = find_row(fm, glyph)
         click(fm, x, y)
         assert fm.actions.calls[-1] == expected, (glyph, fm.actions.calls)
+
+
+def test_gallery_in_the_terminal_keeps_the_whole_toolbar(tmp_path):
+    """The terminal's toolbar used to live inside the listing pane, so
+    Gallery's inspector squeezed it and the view switcher (as Icons/List/
+    Columns/Gallery) vanished. It is a full-width row now."""
+    (tmp_path / "a.txt").write_text("x")
+    fm = FileManager(tmp_path, width=120, height=30, sections=[], tag_reader=_NullTagReader(), settings_path=tmp_path / "s.json")
+    fm._set_view_mode("gallery")
+    fm.app.step()
+    line = next(ln for ln in fm.app.screen().splitlines() if "Sort" in ln)
+    assert "[ I ] [ L ] [ C ] [ G ]" in line

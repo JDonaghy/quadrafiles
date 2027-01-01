@@ -59,12 +59,15 @@ def test_clicking_a_section_header_collapses_and_expands_it(sidebar_fm):
 
 
 def test_tab_moves_key_focus_to_the_sidebar(sidebar_fm):
-    """Two Tabs, not one: the installed quadraui build's own `MenuBar` is a
-    tab stop itself now (its own widget-contract `Interactive` impl), ahead
-    of the sidebar tree in the natural cycle -- the first `Tab` from a
-    fresh session lands there (`fm:menubar`), which this app has no
-    `table_focus`-equivalent state for; the second reaches `fm:tree`."""
+    """Three Tabs, not one: the installed quadraui build's own `MenuBar` and
+    the toolbar strip (a full-width row above the panes) are tab stops
+    themselves (their own widget-contract `Interactive` impls), ahead of the
+    sidebar tree in the natural cycle -- the first `Tab` from a fresh session
+    lands on `fm:menubar`, the second on the toolbar, neither of which this
+    app has a `table_focus`-equivalent state for; the third reaches
+    `fm:tree`."""
     fm = sidebar_fm
+    fm.step(_key_event(TAB_KEY))
     fm.step(_key_event(TAB_KEY))
     fm.step(_key_event(TAB_KEY))
     assert fm.table_focus is False
@@ -106,7 +109,7 @@ def test_the_highlight_follows_the_place_and_clears_off_one(sidebar_fm):
     # itself, a typed `Tree` `Node` too (`views.sidebar.sidebar_leaf`),
     # so its own wire dict needs the same `.build(id, {})` call `_walk`
     # would make for it (no children slots of its own to resolve first).
-    outer = fm._render().children["items"][1]
+    outer = fm._render().children["items"][-1]
     body = outer.children["items"][0]
     tree_node = body.children["first"]
     frame = tree_node.build(tree_node.id, {})

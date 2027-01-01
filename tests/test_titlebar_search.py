@@ -138,7 +138,12 @@ def test_address_bar_row_drops_the_search_leaf_entirely_when_native_titlebar_sea
     for style, with_search in (("finder", 2), ("crumbs", 3)):
         fm.native_titlebar_search = False
         fm.address_style = style
-        without_flag = chrome.address_bar(fm, index, folder)
+        # The terminal's Finder-style toolbar is a hoisted full-width row
+        # now (`chrome.hoisted_toolbar`), built by `toolbar_bar`, not left in
+        # the listing pane's own address row.
+        without_flag = (
+            chrome.toolbar_bar(fm, index, folder) if style == "finder" else chrome.address_bar(fm, index, folder)
+        )
         assert len(without_flag.children["items"]) == with_search, style
         assert any(child.id == f"fm:addr:{index}:search" for child in without_flag.children["items"]), style
 
@@ -179,7 +184,7 @@ def test_unified_toolbar_moves_the_buttons_into_the_title_row_and_frees_the_pane
 
     fm = FileManager(sample_tree, width=120, height=24)
     assert chrome.unified_toolbar(fm) is False
-    row_before = details.toolbar_px(fm)
+    row_before = details.hoisted_toolbar_px(fm)  # the terminal's toolbar is a hoisted full-width row
     assert row_before > 0
 
     fm.native_titlebar_search = True

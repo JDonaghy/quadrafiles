@@ -454,6 +454,7 @@ from .views.chrome import (
     MENU_FILE_CLOSE_TAB_ID,
     MENU_FILE_DUPLICATE_ID,
     MENU_FILE_FIND_ID,
+    MENU_FILE_QUIT_ID,
     MENU_FILE_GET_INFO_ID,
     MENU_FILE_ID,
     MENU_FILE_NEW_FOLDER_ID,
@@ -1934,6 +1935,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         derives the preview's own (smaller, for its header and that
         split's own divider) line cap from it."""
         chrome_rows = (3 if self.show_path_bar else 2) * self._chrome_line_height / self._line_height
+        if not self.pixel_badges and chrome.hoisted_toolbar(self):
+            # The terminal's toolbar is its own full-width row above the body.
+            chrome_rows += self._chrome_line_height / self._line_height
         return max(1, int(self._viewport_height / self._line_height - chrome_rows))
 
     def _tree_painted_capacity(self) -> int:
@@ -2778,6 +2782,8 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
             self._request_delete_many(self._selection_candidates())
         elif item_id == MENU_FILE_FIND_ID:
             self._start_search()
+        elif item_id == MENU_FILE_QUIT_ID:
+            self._request_quit()
         elif item_id == MENU_EDIT_UNDO_ID:
             self._undo()
         elif item_id == MENU_EDIT_REDO_ID:

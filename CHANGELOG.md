@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.10] - 2027-01-01
+
+### Added
+- File > Quit (Ctrl-Q / ⌘Q), for Windows and Linux users who look for it in the File menu.
+
+### Changed
+- The terminal's toolbar is now a full-width row above the panes, as on Windows and Linux windows. Gallery's inspector used to squeeze it into the left pane and drop the view buttons. Tab now passes through the toolbar on its way from the menu bar to the sidebar.
+
+### Fixed
+- Opening a folder with thousands of files was very slow on a slow filesystem (a Windows drive seen from WSL took about 30 s for 5,000 files). Each entry is now stat'ed once instead of up to seven times, and on a slow filesystem the calls run in parallel: the same folder lists in about a second.
+
 ## [1.0.9] - 2027-01-01
 
 ### Added

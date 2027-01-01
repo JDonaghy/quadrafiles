@@ -526,3 +526,19 @@ def test_the_view_menu_item_says_hide_path_bar_while_it_is_showing(sample_tree):
     _focus_menu_bar(fm)
     fm.step(_alt("v"))
     assert "Hide Path Bar" in fm.app.screen()
+
+
+def test_file_menu_ends_with_quit_and_it_asks_the_app_to_quit(sample_tree):
+    """Windows/Linux users expect File > Quit (Ctrl-Q/⌘Q was already bound)."""
+    fm = FileManager(sample_tree, settings_path=sample_tree / "settings.json")
+    _open_root_tab(fm)
+    assert fm._quit_requested is False
+
+    wire = _menu_bar_wire(
+        sidebar_visible=fm.sidebar_visible, preview_visible=fm.preview_visible, has_clipboard=False, fm=fm
+    )
+    file_items = wire["menu_bar"]["items"][0]["submenu"]
+    assert [i["id"] for i in file_items if i.get("id")][-1] == "file:quit"
+    fm.step({"MenuActivated": "file:quit"})
+
+    assert fm._quit_requested is True

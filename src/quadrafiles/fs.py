@@ -16,8 +16,10 @@ import shutil
 import stat as stat_module
 import subprocess
 import sys
+import time
 import zipfile
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -567,6 +569,39 @@ def _copy_entry_to(source: Node, new_path: Path, parent: Node) -> Node:
     )
 
 
+def _stat_or_none(path: Path):
+    try:
+        return path.stat()
+    except OSError:
+        return None
+
+
+# A folder this small is never worth a thread pool.
+_PARALLEL_STAT_MIN = 64
+# Entries stat'ed one at a time to time the filesystem before deciding.
+_STAT_PROBE = 16
+# A `stat()` slower than this on average (seconds) means the filesystem is
+# round-trip bound (a Windows drive seen from WSL, a network share): fan out.
+# Local disks answer in a few microseconds, where threads only add overhead.
+_SLOW_STAT_SECONDS = 0.0002
+
+
+def _stat_all(entries: list[Path]) -> list:
+    """`stat()` of every entry (`None` where it fails), in order. On a slow
+    filesystem each call costs about a millisecond, so a folder of a few
+    thousand files took many seconds to list. The calls release the GIL: after
+    timing the first few, a slow filesystem's remaining entries are stat'ed
+    from a pool of threads; a fast one keeps the plain loop."""
+    if len(entries) < _PARALLEL_STAT_MIN:
+        return [_stat_or_none(p) for p in entries]
+    start = time.perf_counter()
+    head = [_stat_or_none(p) for p in entries[:_STAT_PROBE]]
+    if (time.perf_counter() - start) / _STAT_PROBE < _SLOW_STAT_SECONDS:
+        return head + [_stat_or_none(p) for p in entries[_STAT_PROBE:]]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return head + list(pool.map(_stat_or_none, entries[_STAT_PROBE:], chunksize=32))
+
+
 def load_children(node: Node, *, show_hidden: bool = False) -> None:
     """Read `node`'s immediate children (one level only), hidden entries
     (`_is_hidden`) dropped unless `show_hidden`, directories sorted first.
@@ -589,20 +624,22 @@ def load_children(node: Node, *, show_hidden: bool = False) -> None:
         return
     nautilus_hidden = _nautilus_hidden_names(node.path)
     kids = []
-    for child in entries:
-        hidden = _is_hidden(child.name, child, nautilus_hidden)
+    for child, st in zip(entries, _stat_all(entries)):
+        # One `stat()` per entry, shared by every field below (see `_stat_all`).
+        name = child.name
+        hidden = name.startswith(".") or name in nautilus_hidden or (st is not None and _is_hidden_by_attributes(st))
         if hidden and not show_hidden:
             continue
-        is_real_dir = _safe_is_dir(child)
+        is_real_dir = st is not None and stat_module.S_ISDIR(st.st_mode)
         kids.append(
             Node(
-                name=child.name,
+                name=name,
                 path=child,
-                is_dir=_entry_is_dir(child),
-                size_bytes=None if is_real_dir else _safe_size(child),
-                mtime=_safe_mtime(child),
-                ctime=_safe_ctime(child),
-                permissions=_safe_permissions(child),
+                is_dir=is_real_dir and not _is_package_path(child),
+                size_bytes=None if is_real_dir or st is None else st.st_size,
+                mtime=None if st is None else st.st_mtime,
+                ctime=None if st is None else st.st_ctime,
+                permissions=None if st is None else stat_module.filemode(st.st_mode),
                 parent=node,
                 hidden=hidden,
             )
