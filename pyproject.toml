@@ -36,7 +36,7 @@ classifiers = [
 # Wheels (0.25.0+): macOS universal2 and Windows (native + TUI); Linux
 # x86_64/aarch64 with glibc 2.39+ (GTK native + TUI).
 dependencies = [
-    "quadraui==0.26.0",
+    "quadraui==0.27.0",
 ]
 
 [project.optional-dependencies]

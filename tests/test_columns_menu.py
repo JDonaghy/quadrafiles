@@ -111,14 +111,15 @@ def test_header_right_click_opens_the_same_column_picker_menu(sample_tree, h):
     x, y = ui.locate_all("Modified")[0]
     pointer(ui, "Modified", button="Right")
 
-    # The box's own top-left border paints one row above the click (same
-    # as `test_context_menu.py`'s own row-right-click assertion) and
+    # The box's own top-left border paints on the click's own row (quadraui
+    # 0.27 anchors a menu at the pointer, not one row above it; same as
+    # `test_context_menu.py`'s own row-right-click assertion) and
     # within a cell of the click's own column -- not checked to the exact
     # cell: an anchor that lands precisely on a cell boundary (an even-
     # length title's own text-centre, here) rounds either side of it
     # depending on the engine's own tie-break, which this test has no
     # stake in.
-    border_row = fm.app.screen().splitlines()[int(y) - 1]
+    border_row = fm.app.screen().splitlines()[int(y)]
     assert abs(border_row.find("┌") - x) <= 1
     screen = fm.app.screen()
     for item in column_menu_items(fm):

@@ -45,13 +45,13 @@ def test_right_click_on_a_row_selects_it_and_anchors_the_menu_at_the_pointer(sam
 
     assert fm.selected_file is not None and fm.selected_file.name == "d.txt"
     lines = ui.screen().splitlines()
-    # The box's own top-left border paints one row above the pointer's own
-    # row (content starts there, chrome sits above it) and at the pointer's
-    # column -- not the keyboard path's fixed `(2, 2)` corner.
-    assert lines[int(y) - 1][math.floor(x)] == "┌"
-    # "Open" (the menu's own first real item) paints right at the pointer's
-    # row, just past the box's left border and its padding space.
-    assert lines[int(y)][math.floor(x) + 2 :].startswith("Open")
+    # The box's own top-left border paints on the pointer's own row (quadraui
+    # 0.27 anchors the menu at the pointer; 0.26 drew it one row higher) and
+    # at the pointer's column -- not the keyboard path's fixed `(2, 2)` corner.
+    assert lines[int(y)][math.floor(x)] == "┌"
+    # "Open" (the menu's own first real item) paints on the next row, just
+    # past the box's left border and its padding space.
+    assert lines[int(y) + 1][math.floor(x) + 2 :].startswith("Open")
 
 
 def test_right_click_below_last_row_opens_the_background_menu_with_no_rename(sample_tree, h):
