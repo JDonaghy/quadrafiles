@@ -319,3 +319,15 @@ def test_completed_trash_sends_a_notification_without_raising(sample_tree):
     fm.step(_key_event(ENTER_KEY))  # confirm the default "Delete" button
 
     assert not (sample_tree / "readme.txt").exists()
+
+
+def test_rename_box_shows_a_hint_on_how_to_confirm_or_cancel(tmp_path):
+    """The rename box lives on the status bar's row, away from the file; it
+    says what it is and how to leave it."""
+    (tmp_path / "a.txt").write_text("x")
+    fm = FileManager(tmp_path, width=100, height=20, settings_path=tmp_path / "settings.json")
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(F2_KEY))
+    last = fm.app.screen().splitlines()[-1]
+    assert "Rename: a.txt" in last
+    assert "Enter to confirm, Esc to cancel" in last

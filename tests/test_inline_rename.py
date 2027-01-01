@@ -37,7 +37,7 @@ def _wire_selection(fm: FileManager) -> tuple[str, int, int | None]:
     `test_f2_rename_with_a_non_ascii_name_paints_the_caret_at_the_end`
     (`tests/test_search_rename.py`) already uses for the no-selection
     caret case."""
-    node = chrome.edit_leaf(fm)
+    node = chrome.edit_field(fm)
     wire = node.build(node.id, {})
     field = wire["text_field"]
     return field["value"], field["cursor"], field.get("selection_anchor")

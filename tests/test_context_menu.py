@@ -130,3 +130,30 @@ def test_two_quick_right_clicks_select_the_row_without_opening_the_file(sample_t
 
     assert fm.actions.opened == []
     assert fm.selected_file is not None and fm.selected_file.name == "readme.txt"
+
+
+def test_right_click_on_a_row_inside_an_expanded_folder_opens_its_file_menu(tmp_path):
+    """A file nested under an expanded folder (list view) used to resolve to
+    no row at all, so its right-click fell through to the empty-space menu
+    (New Folder / Sort By, no Rename)."""
+    from test_list_tree import _make_outline_tree
+
+    from quadrafiles.app import DOWN_KEY, RIGHT_KEY
+
+    _make_outline_tree(tmp_path)
+    fm = FileManager(tmp_path, width=100, height=30, settings_path=tmp_path / "settings.json")
+    fm.step(_key_event(DOWN_KEY))
+    fm.step(_key_event(RIGHT_KEY))  # expand alpha
+    lines = fm.app.screen().splitlines()
+    y = next(i for i, line in enumerate(lines) if "inside.txt" in line)
+    position = {"x": float(lines[y].index("inside.txt")), "y": float(y)}
+
+    fm.app.push_event({"MouseDown": {"position": position, "button": "Right", "modifiers": NO_MODS}})
+    fm.app.step()
+    fm.app.push_event({"MouseUp": {"position": position, "button": "Right"}})
+    fm.app.step()
+
+    screen = fm.app.screen()
+    assert fm.selected_file is not None and fm.selected_file.name == "inside.txt"
+    assert "Rename" in screen and "Open" in screen
+    assert "Sort By" not in screen

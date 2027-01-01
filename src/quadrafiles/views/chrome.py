@@ -1413,7 +1413,11 @@ def status_leaf(fm, *, on_segment_click=None) -> dict:
     return StatusBar(left, right, id="fm:status", on_segment_click=on_segment_click)
 
 
-def edit_leaf(fm) -> Node:
+EDIT_HINT_RENAME = "Enter to confirm, Esc to cancel"
+EDIT_HINT_FILTER = "Esc to clear the filter"
+
+
+def edit_field(fm) -> Node:
     """The outer split's bottom pane while the filter/rename box is open: a
     live `quadraui.app.TextField` showing its label and buffer, swapped
     in for the status bar (JDonaghy/quadraui#3090) -- plus, for a rename
@@ -1464,15 +1468,19 @@ def edit_leaf(fm) -> Node:
         stem, _ = ops._name_stem_suffix(target)
         anchor = len(prefix.encode("utf-8"))
         cursor = anchor + len(stem.encode("utf-8"))
-    field = TextField(text, id="fm:edit", selection=(cursor, anchor), has_focus=True)
-    if not fm.edit_error:
-        return field
-    return Row(
-        field,
-        StatusBar(
-            [],
-            [_segment(fm, f" {fm.edit_error} ", accent=True, bold=True)],
-            id="fm:edit:error",
-            size="content",
-        ),
-    )
+    return TextField(text, id="fm:edit", selection=(cursor, anchor), has_focus=True)
+
+
+def edit_leaf(fm) -> Node:
+    """The bottom pane while the filter/rename box is open: `edit_field`'s
+    `TextField` plus a trailing hint (and a rejected rename's error)."""
+    field = edit_field(fm)
+    # The box sits on the status bar's own row at the bottom of the window,
+    # far from the file being renamed, so say what it is and how to leave it:
+    # an accent-coloured trailing hint (an editing mode is otherwise easy to
+    # mistake for the status line).
+    hint = EDIT_HINT_FILTER if fm.edit_mode == "filter" else EDIT_HINT_RENAME
+    segments = [_segment(fm, f" {hint} ", accent=True, bold=True)]
+    if fm.edit_error:
+        segments.append(_segment(fm, f" {fm.edit_error} ", accent=True, bold=True))
+    return Row(field, StatusBar([], segments, id="fm:edit:hint", size="content"))

@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 ### Added
 - A single-file, terminal-only Linux binary (`quadrafiles-tui-<version>-linux-x86_64` and `-aarch64`), built by `release-linux.yml` and attached to each release. No Python or GTK needed.
 
+### Changed
+- The rename (and filter) box at the bottom of the window now shows a hint: "Enter to confirm, Esc to cancel".
+
+### Fixed
+- Right-clicking a file inside an expanded folder in List view opened the empty-space menu (New Folder, Sort By, no Rename) instead of the file's menu. Clicking such a row now selects it too.
+
 ## [1.0.8] - 2026-12-31
 
 ### Changed

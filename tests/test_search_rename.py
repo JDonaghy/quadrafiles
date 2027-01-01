@@ -309,7 +309,7 @@ def test_f2_rename_with_a_non_ascii_name_paints_the_caret_at_the_end(sample_tree
     _type(fm, "café")  # "é" is one character, two UTF-8 bytes
     assert fm.edit_text == "café"
 
-    node = chrome.edit_leaf(fm)
+    node = chrome.edit_field(fm)
     wire = node.build(node.id, {})
     text = f"Rename: {fm.edit_text}"
     assert wire["text_field"]["cursor"] == len(text.encode("utf-8"))

@@ -2965,19 +2965,25 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
 
     def _row_for_id(self, folder: Node, row_id: str | None) -> Node | None:
         """The node `row_id` (a `_row_id` result) names among `folder`'s
-        own visible rows, or `None` if `row_id` is `None` or no longer
-        among them -- a filter/sort/reload change landing between a wire
-        event firing and this app handling it, same as a stale `idx` used
-        to fail the old `0 <= idx < len(children)` bounds check. Searches
-        `_visible_children(folder)`, still one folder's own direct
-        children (see that method's own doc) -- not yet a search across
-        an expanded subtree at any depth, which only matters once #132's
-        `TreeTableController` can have one open at all."""
+        own visible rows or those of any folder expanded beneath it, or
+        `None` if `row_id` is `None` or no longer among them -- a
+        filter/sort/reload change landing between a wire event firing and
+        this app handling it, same as a stale `idx` used to fail the old
+        `0 <= idx < len(children)` bounds check."""
         if row_id is None:
             return None
         for child in self._visible_children(folder):
             if self._row_id(child) == row_id:
                 return child
+        # A row nested inside an expanded folder (list view's disclosure
+        # triangles): its id is still its own path, so look through every
+        # expanded level too. Without this a right-click on such a row fell
+        # through to the empty-space menu (no Rename/Open/...) and a click
+        # on it selected nothing.
+        for level in _expanded_descendants(folder):
+            for child in self._visible_children(level):
+                if self._row_id(child) == row_id:
+                    return child
         return None
 
     def _row_id_for_idx(self, idx: int) -> str | None:
@@ -3238,12 +3244,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         Finder/Explorer-style, instead of jumping the menu to a fixed
         corner of the screen.
 
-        `row_id` is resolved through `_row_for_id`, same as `_select_detail`
-        -- still scoped to the active tab's own *direct* children (that
-        method's own doc), regardless of which grid widget the event came
-        from. A right-click on a row nested inside an expanded folder does
-        not yet resolve here -- the same depth limit `_row_for_id` already
-        has for everything else, not something new this callback adds.
+        `row_id` is resolved through `_row_for_id`, same as `_select_detail`,
+        so a row nested inside an expanded folder gets its own file menu
+        too (it used to fall through to the empty-space menu).
 
         Finder-parity for #48 too: a right-click on a row already part of
         a multi-row highlight keeps the whole highlight as the menu's own
