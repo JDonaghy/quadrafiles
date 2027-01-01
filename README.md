@@ -175,7 +175,7 @@ no backend branches in the render path, and destructive operations only go throu
 trash. [`docs/VISION.md`](docs/VISION.md) explains what the app is for and what it aims
 at.
 
-The app is about 10,000 lines of Python (version 1.0.7), counting code only: no blank
+The app is about 10,000 lines of Python (version 1.0.8), counting code only: no blank
 lines, comments or docstrings, which roughly double the raw line count. The tests add
 about 9,700 more. `python scripts/count_loc.py` recounts both; update the figures here
 now and then.

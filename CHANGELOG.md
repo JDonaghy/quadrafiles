@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-31
+
 ### Changed
 - Requires quadraui 0.27.0: toolbar tooltips in the macOS title band now appear below the button instead of over the folder title, and Columns view paints a horizontal scrollbar when the columns overflow.
 
