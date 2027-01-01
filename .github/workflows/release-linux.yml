@@ -20,6 +20,9 @@ on:
       tag:
         description: "Existing tag to build for (e.g. v1.0.8), or a branch such as main for a build-only dry run (nothing is attached to a release)"
         required: true
+      build_ref:
+        description: "Optional: build from this ref instead of the tag (e.g. main), for a release cut before this workflow existed. The binary is still attached to the release for `tag`."
+        required: false
 
 jobs:
   build-linux-tui:
@@ -37,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.build_ref || inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
