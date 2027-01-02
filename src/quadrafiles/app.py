@@ -1000,6 +1000,9 @@ class FileManager(_OpsMixin, _ThemeMixin, _NativeChromeMixin):
         # doc), `ops._OpsMixin._rows_for_drag` reads it back to resolve a
         # `DragGestureWireEvent::Dropped`'s bare `indices` to real `Node`s.
         self._drag_rows: dict[str, list[Node]] = {}
+        # The list view's first visible row, as its TreeTable last reported it
+        # (`views.details._grow_window` keeps rows loaded ahead of it).
+        self._grid_scroll: int | None = None
         # The `sidebar_visible` property's own override, once the user has
         # actually toggled it (View menu / the accelerator): `None` means
         # "no override yet, go by viewport width alone" -- see that

@@ -191,14 +191,31 @@ def _extension_collisions(children: list[Node]) -> frozenset[str]:
     make two different entries look identical. Directories are included
     as collision targets (never as entries needing their own extension
     un-hidden: `_stem` is never applied to one) since a folder named like
-    a file's stem is just as real a collision."""
+    a file's stem is just as real a collision.
+
+    Called every frame for the open folder, and the scan over a big
+    folder is the single biggest per-frame cost in Python -- so the
+    answer is memoized on the listing's own (name, is-dir) pairs, which
+    is all it depends on (a rename, add or delete changes the key)."""
+    signature = tuple((child.name, child.is_dir) for child in children)
+    cached = _COLLISION_CACHE.get(signature)
+    if cached is not None:
+        return cached
     stems: dict[str, list[Node]] = {}
     for child in children:
         key = (child.name if child.is_dir else _stem(child.name)).lower()
         stems.setdefault(key, []).append(child)
-    return frozenset(
+    result = frozenset(
         child.name.lower() for group in stems.values() if len(group) > 1 for child in group if not child.is_dir
     )
+    if len(_COLLISION_CACHE) >= _COLLISION_CACHE_SIZE:
+        _COLLISION_CACHE.pop(next(iter(_COLLISION_CACHE)))
+    _COLLISION_CACHE[signature] = result
+    return result
+
+
+_COLLISION_CACHE: dict[tuple, frozenset[str]] = {}
+_COLLISION_CACHE_SIZE = 8
 
 
 def _display_name(node: Node, *, show_extensions: bool, collisions: frozenset[str]) -> str:
@@ -1561,6 +1578,7 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
         start, count, last_focus = cached[1], cached[2], cached[3]
     else:
         start, count, last_focus = 0, min(total, _DEFAULT_GRID_WINDOW_ROWS), None
+        fm._grid_scroll = None  # a different listing: the old scroll row means nothing
     if (
         focus_idx is not None
         and focus_idx != last_focus
@@ -1569,7 +1587,44 @@ def _grid_window(fm, key: tuple, total: int, focus_idx: int | None) -> tuple[int
         start = max(0, focus_idx - count // 2)
     start = max(0, min(start, total - 1))
     count = max(1, min(count, total - start))
+    start, count = _grow_window(start, count, total, (focus_idx, fm._grid_scroll))
     fm.model.grid_window = (key, start, count, focus_idx)
+    return start, count
+
+
+# Rows kept loaded ahead of (and behind) the selection and the scroll
+# position, and the most rows one window may grow to before it re-centres.
+_WINDOW_MARGIN = 100
+_WINDOW_MAX_ROWS = 500
+
+
+def _grow_window(start: int, count: int, total: int, anchors: tuple) -> tuple[int, int]:
+    """Widen `start`/`count` so `_WINDOW_MARGIN` rows stay loaded on each
+    side of every anchor (the selected row, the first visible row).
+
+    The list's `TreeTable` only ever scrolls, or moves its cursor, over
+    the rows it has *loaded*: it asks for more (`RowsRequested`) only once
+    the scroll position has already passed the loaded edge, which it can't
+    do on its own -- so a folder of more than one window of entries stopped
+    dead at the window's last row, for the wheel and the arrow keys alike.
+    Loading ahead of where the user is keeps the edge out of reach. A window
+    that has grown past `_WINDOW_MAX_ROWS` (a long scroll) is cut back to
+    the rows around the newest anchor so a frame stays cheap."""
+    for anchor in anchors:
+        # An anchor outside the loaded rows is stale (a selection the user has
+        # scrolled far away from): it must not drag the window back to it.
+        if anchor is None or not start <= anchor < start + count:
+            continue
+        lo = max(0, anchor - _WINDOW_MARGIN)
+        hi = min(total, anchor + _WINDOW_MARGIN)
+        end = start + count
+        start = min(start, lo)
+        end = max(end, hi)
+        count = end - start
+    if count > _WINDOW_MAX_ROWS:
+        anchor = next((a for a in reversed(anchors) if a is not None), start)
+        start = max(0, min(anchor - _WINDOW_MAX_ROWS // 2, total - _WINDOW_MAX_ROWS))
+        count = min(_WINDOW_MAX_ROWS, total - start)
     return start, count
 
 
@@ -2094,6 +2149,9 @@ def _list_leaf(
         fm._set_selection(nodes)
         fm._after_event()
 
+    def on_scroll(offset: int) -> None:
+        fm._grid_scroll = int(offset)
+
     window = (
         {"start": window_start, "total": window_total}
         if window_start is not None and window_total is not None
@@ -2134,7 +2192,7 @@ def _list_leaf(
         # scrollbar to show in the first place, so off keeps the exact
         # column budget the flat table always had rather than teaching
         # the width math a second gutter to reserve.
-        show_scrollbar=False,
+        show_scrollbar=True,
         window=window,
         # #251: a row (or the current multi-selection) is both a drag
         # source and a drop target here -- dragging one file onto a
@@ -2155,6 +2213,7 @@ def _list_leaf(
         on_header_context_menu=on_header_context_menu,
         on_column_resized=on_column_resized,
         on_rows_requested=on_rows_requested,
+        on_scroll=on_scroll,
     )
 
 

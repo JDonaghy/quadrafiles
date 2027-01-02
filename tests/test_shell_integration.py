@@ -126,11 +126,11 @@ def test_open_in_editor_does_not_refresh_until_the_terminal_refresh_wake_is_deli
     fm.step(_accel("fm:accel:open_in_editor"))
 
     assert written.exists()  # the "editor" really did run already
-    assert "written-by-editor.txt" not in fm.app.screen()  # but the stale listing hasn't been reloaded yet
+    assert "written-by-" not in fm.app.screen()  # but the stale listing hasn't been reloaded yet
 
     fm.app.step()  # delivers the posted TERMINAL_REFRESH_WAKE, nothing new pushed
 
-    assert "written-by-editor.txt" in fm.app.screen()
+    assert "written-by-" in fm.app.screen()  # prefix: the scrollbar gutter can ellipsize the tail
 
 
 def test_open_in_terminal_does_not_refresh_until_the_terminal_refresh_wake_is_delivered(sample_tree, monkeypatch):

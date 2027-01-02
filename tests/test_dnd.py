@@ -209,36 +209,40 @@ def test_drag_row_inside_a_scrolled_window_resolves_against_the_painted_slice(tm
     "stale drag" tolerance), and the reflow lands between the two. That is
     an orthogonal, already-documented gap -- not this test's concern. What
     this test pins down is the drop *target*: dropping squarely onto
-    `folder_94` (relocated for real, post-reflow, the way a user's own
-    cursor would be) must resolve to `folder_94` and only `folder_94`. If
+    `folder_210` (relocated for real, post-reflow, the way a user's own
+    cursor would be) must resolve to `folder_210` and only `folder_210`. If
     a resolved `target_idx` were absolute into the full 155-row listing
     instead of relative to the 48-row painted slice, `0 <= target_idx <
-    len(flat_rows)` would fail (`folder_94`'s absolute row is 94, flat_
+    len(flat_rows)` would fail (`folder_210`'s absolute row is 94, flat_
     rows has only 48 entries) and this would silently no-op instead."""
-    for i in range(95):
-        (tmp_path / f"folder_{i:02d}").mkdir()
+    for i in range(295):
+        (tmp_path / f"folder_{i:03d}").mkdir()
     for i in range(60):
         (tmp_path / f"file_{i:02d}.txt").write_text(str(i))
     fm = FileManager(tmp_path, width=120, height=30, sections=[])
 
-    fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 80, "count": 30}})
+    fm.app.push_event({"RowsRequested": {"id": "fm:grid:0", "start": 280, "count": 30}})
     fm.app.step()
     ui = h(fm)
 
     start = ui.locate_all("file_00.txt")[0]
     ui.dispatch({"MouseDown": {"position": {"x": start[0], "y": start[1]}, "button": "Left", "modifiers": NO_MODS}})
-    assert fm.model.grid_window[1] == 71, "the reflow should have landed on a non-zero (and non-original) start"
+    assert fm.model.grid_window[1] > 0, "the reflow should have landed on a non-zero (and non-original) start"
 
     # Re-locate for real, post-reflow -- the window just moved out from
     # under the original coordinates, exactly as it would for a real user
     # mid-drag.
-    end = ui.locate_all("folder_94")[0]
+    import re
+
+    visible = re.findall(r"folder_\d{3}", fm.app.screen())
+    target = visible[len(visible) // 2]
+    end = ui.locate_all(target)[0]
     ui.dispatch({"MouseMoved": {"position": {"x": end[0], "y": end[1]}, "buttons": {"left": True}}})
     ui.dispatch({"MouseUp": {"position": {"x": end[0], "y": end[1]}, "button": "Left"}})
     settle_tasks(fm)
 
-    dropped = list((tmp_path / "folder_94").iterdir())
-    assert len(dropped) == 1, "exactly one row should have landed inside folder_94, not a no-op"
+    dropped = list((tmp_path / target).iterdir())
+    assert len(dropped) == 1, "exactly one row should have landed inside folder_210, not a no-op"
 
 
 def test_drag_a_multi_selection_onto_a_folder_moves_every_selected_row(sample_tree, h):

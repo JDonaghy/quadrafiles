@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The list view stopped at the 100th entry of a bigger folder: neither the mouse wheel nor the arrow keys could go further. It now keeps rows loaded ahead of the scroll position and the selection, so a folder of any size scrolls to the end.
+
+### Added
+- The list view has a scrollbar.
+
+### Changed
+- A little less work on every keystroke and wheel notch in a big folder (the filename-collision scan is cached), which matters most on slower machines.
+
 ## [1.0.11] - 2027-01-01
 
 ### Changed
