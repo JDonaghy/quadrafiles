@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.12] - 2027-01-01
+
 ### Fixed
 - The list view stopped at the 100th entry of a bigger folder: neither the mouse wheel nor the arrow keys could go further. It now keeps rows loaded ahead of the scroll position and the selection, so a folder of any size scrolls to the end.
 
